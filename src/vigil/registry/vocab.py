@@ -2,6 +2,20 @@
 
 from __future__ import annotations
 
+REASONS = (
+    "not-looked-at-needs-consent",
+    "not-looked-at-needs-full-disk-access",
+    "not-looked-at",
+    "held-in-vendor-account",
+    "undocumented-by-vendor",
+    "unreadable",
+    "no-reader",
+    "cannot-be-known-from-disk",
+    "no-independent-source",
+    "shared-with-another-agent",
+)
+"""Why an answer is unknown: the record format's reason vocabulary, in its order."""
+
 TIER_AGENT = "agent"
 """Can act with the user's authority, on the machine or in the user's signed-in sessions."""
 TIER_AI_APP = "ai_app"

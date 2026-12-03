@@ -7,8 +7,12 @@ machine, so they are untrusted text: a consumer places them as text, never as ma
 from __future__ import annotations
 
 import enum
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
+from types import MappingProxyType
+
+from vigil.registry.vocab import REASONS
 
 JOIN_EXACT = "exact"
 JOIN_HEURISTIC = "heuristic"
@@ -37,18 +41,24 @@ def tilde(path: str | None, home: Path) -> str | None:
 
 @dataclass(frozen=True)
 class TriValue:
-    """A tri-state with the reason that is mandatory when the state is unknown."""
+    """A tri-state; unknown needs a reason code from ``REASONS`` and may add a detail."""
 
     state: Tri
     reason: str | None = None
+    detail: str | None = None
+    """Free text for the machine report, kept apart from the reason code."""
 
     def __post_init__(self) -> None:
         if not isinstance(self.state, Tri):
             raise ValueError("state must be a Tri")
-        if self.state is Tri.UNKNOWN and not (isinstance(self.reason, str) and self.reason.strip()):
-            raise ValueError("an unknown state must say why, in a non-blank string")
-        if self.state is not Tri.UNKNOWN and self.reason is not None:
-            raise ValueError("a reason is only allowed on an unknown state")
+        if self.state is not Tri.UNKNOWN:
+            if self.reason is not None or self.detail is not None:
+                raise ValueError("a reason or detail is only allowed on an unknown state")
+            return
+        if self.reason not in REASONS:
+            raise ValueError("an unknown state needs a reason code from REASONS")
+        if self.detail is not None and not (isinstance(self.detail, str) and self.detail.strip()):
+            raise ValueError("a detail must be non-blank text")
 
 
 @dataclass(frozen=True)
@@ -66,7 +76,7 @@ class Component:
             raise ValueError(f"join must be one of {JOINS}")
 
 
-@dataclass
+@dataclass(frozen=True)
 class Agent:
     """A registry entry as found on this machine, or an unknown item found by a sweep."""
 
@@ -76,10 +86,10 @@ class Agent:
     installed: TriValue
     aliases: tuple[str, ...] = ()
     version: str | None = None
-    components: list[Component] = field(default_factory=list)
+    components: tuple[Component, ...] = ()
     anchors: tuple[str, ...] = ()
     """Absolute paths that identify this agent's processes."""
-    launchd_programs: dict[str, str] = field(default_factory=dict)
+    launchd_programs: Mapping[str, str] = field(default_factory=dict, hash=False)
     """LaunchAgent label to resolved program path, for labels the registry claims."""
     interpreter_hosted: bool = False
     """True when the agent runs as a script under a generic interpreter such as node."""
@@ -89,3 +99,6 @@ class Agent:
     def __post_init__(self) -> None:
         if not isinstance(self.installed, TriValue):
             raise ValueError("installed must be a TriValue")
+        if not (isinstance(self.components, tuple) and all(isinstance(c, Component) for c in self.components)):
+            raise ValueError("components must be a tuple of Component")
+        object.__setattr__(self, "launchd_programs", MappingProxyType(dict(self.launchd_programs)))

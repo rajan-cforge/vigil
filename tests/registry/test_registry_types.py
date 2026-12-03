@@ -131,6 +131,7 @@ class TestAgent:
         part = Component("app", "A", None, JOIN_EXACT, "bundle")
         agent = Agent("a", "A", True, TriValue(Tri.YES), components=(part,), launchd_programs={"x": "/x"})
         assert agent.components == (part,) and agent.launchd_programs == {"x": "/x"}
+        assert hash(agent) == hash(Agent("a", "A", True, TriValue(Tri.YES), components=(part,)))
 
     @pytest.mark.unhappy
     def test_agent_installed_must_be_a_tri_value(self):
