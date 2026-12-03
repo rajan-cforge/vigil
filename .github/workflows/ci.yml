@@ -64,6 +64,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 0
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.11"
@@ -71,6 +72,17 @@ jobs:
         run: python tools/check_test_names.py
       - name: Check import boundaries
         run: python tools/check_imports.py
+      - name: Check action pins
+        run: python tools/check_pins.py
+      - name: Check dependencies and lock file
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          if [ -n "$BASE_SHA" ]; then
+            python tools/check_dependencies.py --base "$BASE_SHA"
+          else
+            python tools/check_dependencies.py
+          fi
 
   test:
     name: test (${{ matrix.python-version }})
