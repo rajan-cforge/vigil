@@ -86,6 +86,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     if args.numstat_file is None and not args.base:
+        print("check_size: no --base or --numstat-file provided; nothing measured")
         return 0
     try:
         policy = json.loads(args.policy.read_text(encoding="utf-8"))
