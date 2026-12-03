@@ -1,7 +1,7 @@
 {
   "version": 1,
   "status": "NOT YET ENFORCED. Data for the deterministic checks under tools/ (to be built), run from .github/workflows/ci.yml. See docs/review-gate.md.",
-  "approvers": [],
+  "approvers": ["rajan-cforge"],
   "approval_note": "An approval counts only as an APPROVED review made on the pull request's current head commit, by an account in approvers that is not the pull request's author, whose text contains the marker. The markers are also label names, but a label only re-runs the gate; it approves nothing.",
   "changed_lines": {
     "limit": 400,
