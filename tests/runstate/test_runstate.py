@@ -390,3 +390,46 @@ def test_compute_run_states_does_not_join_descendants_across_users(registry):
 def test_compute_run_states_evidence_rejects_contradictions(state, strength, reason, processes):
     with pytest.raises(ValueError):
         runstate.RunState(state, strength, ("process-table",), reason, processes)
+
+
+@pytest.mark.happy
+def test_compute_run_states_normalizes_anchor_trailing_slashes(registry):
+    registry[0].anchors = (APP + "///",)
+    processes = [IDLE, _process(10, APP), _process(11, f"{APP}/Contents/Main"), _process(12, f"{APP}.bak/main")]
+    states = _compute(registry, processes, {})
+    assert [match.pid for match in states["desktop"].processes] == [10, 11]
+
+
+@pytest.mark.unhappy
+@pytest.mark.parametrize("anchor", ["", "/", "///"])
+def test_compute_run_states_ignores_empty_and_root_anchors(registry, anchor):
+    registry[0].anchors = (anchor,)
+    states = _compute(registry, [IDLE, _process(10, "/Example/bin/unrelated")], {})
+    assert states["desktop"].state == "unknown"
+    assert states["desktop"].reason == "no process anchors or service programs were found"
+
+
+@pytest.mark.happy
+def test_compute_run_states_attributes_descended_node_to_parent_at_likely_strength(registry):
+    states = _compute(registry, [IDLE, _process(10, APP), _process(11, NODE, 10)], {})
+    assert states["desktop"].processes == (
+        runstate.MatchedProcess(10, "exe", "exact"),
+        runstate.MatchedProcess(11, "parent", "likely"),
+    )
+    assert states["script"].state == "not-running"
+
+
+@pytest.mark.unhappy
+def test_compute_run_states_excludes_vigil_even_when_parent_chain_cycles(registry):
+    states = _compute(registry, [IDLE, _process(99, APP, 10), _process(10, APP, 99)], {}, self_pid=99)
+    assert states["desktop"].state == "not-running"
+
+
+@pytest.mark.unhappy
+def test_compute_run_states_keeps_path_ambiguity_despite_launchd_pid(registry):
+    registry[0].launchd_programs = {"example.desktop": APP}
+    registry[1].anchors = (APP,)
+    states = _compute(registry, [IDLE, _process(10, APP)], {"example.desktop": 10})
+    for agent_id in ("desktop", "helper"):
+        state = states[agent_id]
+        assert state.state == "unknown" and state.reason == "executable matches multiple agents"
