@@ -8,6 +8,7 @@ import pytest
 
 from tests.record import spec
 from tests.record.conftest import Product
+from tests.record.test_validate_line import assert_problem_form
 
 
 @pytest.mark.happy
@@ -28,6 +29,15 @@ HOSTILE_SHAPES = [
     ("flags", "not a list"),
     ("flags", [None, "serves-models"]),
     ("disclosure", {"included": "rule-shapes"}),
+    (
+        "permissions",
+        {
+            "agent": {
+                "rule_sets": {"value": [{"groups": [1]}]},
+                "widest_configured": {"value": "x", "strength": "exact"},
+            }
+        },
+    ),
 ]
 
 
@@ -39,5 +49,7 @@ def test_rollup_problems_reports_fields_of_the_wrong_type_without_raising(
     """A line is untrusted: a field of the wrong type is reported, never raised."""
     line = spec.example(1)
     line[key] = value
-    assert isinstance(product.function("rollup_problems")(line), list)
+    problems = product.function("rollup_problems")(line)
+    assert isinstance(problems, list)
+    assert_problem_form(problems)
     assert product.validate_line(json.dumps(line)) != []

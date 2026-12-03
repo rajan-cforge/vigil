@@ -765,3 +765,176 @@ def test_validate_line_accepts_an_unknown_widest_in_force(product: Product) -> N
         "reason": "unreadable",
     }
     assert product.validate_line(json.dumps(line)) == []
+
+
+def _one_instance(mode: dict, force: dict, dropped: dict | None, rule_sets: list[str]) -> dict:
+    """Return example 1 whose one instance has this starting mode, widest_in_force, range and rule sets."""
+    line = spec.example(1)
+    instance = line["run"]["instances"]["value"][0]
+    instance.update({"starting_mode": mode, "widest_in_force": force, "rule_sets": rule_sets})
+    instance.pop("dropped_in_starting_mode")
+    if dropped is not None:
+        instance["dropped_in_starting_mode"] = {"value": dropped, "strength": "exact", "basis": ["settings-file"]}
+    return line
+
+
+def _mode(value: str, strength: str = "exact") -> dict:
+    return {"value": value, "strength": strength, "basis": ["settings-file"], "determined_by": "settings-file"}
+
+
+def _force(value: str, strength: str = "exact") -> dict:
+    return {"value": value, "strength": strength, "basis": ["settings-file"]}
+
+
+def _user_set(allow: int, groups: dict[str, int]) -> dict:
+    """Return the user rule set of example 1 with this allow count and these groups."""
+    return {"scope": "user", "allow": allow, "ask": 0, "deny": 0, "groups": groups, "default_mode": "not-set"}
+
+
+def _with_user_set(line: dict, allow: int, groups: dict[str, int]) -> dict:
+    line["permissions"]["agent"]["rule_sets"]["value"][0] = _user_set(allow, groups)
+    return line
+
+
+VALID_ROLL_UPS = [
+    (
+        "an instance counting only the rule sets it names",
+        _one_instance(
+            _mode("auto", "likely"), _force("runs-other-commands", "likely"), {"low": 4, "high": 7}, ["p1/project"]
+        ),
+    ),
+    (
+        "a widest group counted exactly once",
+        _with_user_set(
+            _one_instance(_mode("auto"), _force("bare-tool-name"), {"low": 0, "high": 0}, ["user"]),
+            1,
+            {"bare-tool-name": 1},
+        ),
+    ),
+    (
+        "narrow rules only",
+        _with_user_set(
+            _one_instance(_mode("auto"), _force("narrow-rules-only"), {"low": 0, "high": 0}, ["user"]), 1, {"narrow": 1}
+        ),
+    ),
+    ("no allow rules", _one_instance(_mode("auto"), _force("no-allow-rules"), {"low": 0, "high": 0}, ["user"])),
+    (
+        "a mode that sets nothing aside",
+        _one_instance(
+            _mode("plan"), _force("interpreter-or-shell"), {"low": 0, "high": 0}, ["user", "p1/project", "p1/local"]
+        ),
+    ),
+    ("a session started in bypass mode", _one_instance(_mode("bypass"), _force("bypass-mode"), None, ["user"])),
+]
+
+
+@pytest.mark.happy
+@pytest.mark.parametrize(("label", "line"), VALID_ROLL_UPS, ids=[v[0] for v in VALID_ROLL_UPS])
+def test_validate_line_accepts_instance_roll_ups_that_follow_the_tables(
+    product: Product, label: str, line: dict
+) -> None:
+    """Each starting mode, range and widest_in_force worked out from the rule sets an instance names is valid."""
+    assert product.validate_line(json.dumps(line)) == [], label
+
+
+@pytest.mark.unhappy
+def test_validate_line_reports_widest_in_force_stronger_than_its_starting_mode_on_its_own(product: Product) -> None:
+    """With nothing else wrong, an exact widest_in_force under a likely starting mode is that one breach."""
+    line = _one_instance(
+        _mode("plan", "likely"),
+        _force("interpreter-or-shell"),
+        {"low": 0, "high": 0},
+        ["user", "p1/project", "p1/local"],
+    )
+    assert product.validate_line(json.dumps(line)) == [
+        "run.instances.value[].widest_in_force: stronger than the instance's starting_mode"
+    ]
+
+
+@pytest.mark.unhappy
+@pytest.mark.parametrize(
+    ("mode", "force"),
+    [("bypass", "interpreter-or-shell"), ("plan", "bypass-mode")],
+    ids=["bypass-start", "bypass-force"],
+)
+def test_validate_line_reports_bypass_mode_without_its_pair(product: Product, mode: str, force: str) -> None:
+    """bypass-mode is written exactly when the starting mode is bypass."""
+    line = _one_instance(_mode(mode), _force(force), None if mode == "bypass" else {"low": 0, "high": 0}, ["user"])
+    assert "run.instances.value[].widest_in_force: bypass-mode is written exactly when the starting mode is bypass" in (
+        product.validate_line(json.dumps(line))
+    )
+
+
+@pytest.mark.happy
+def test_validate_line_accepts_an_unknown_widest_configured_without_coverage(product: Product) -> None:
+    """An unknown widest_configured has nothing to compare and needs no coverage."""
+    line = spec.example(1)
+    line["permissions"]["agent"]["widest_configured"] = {"value": None, "strength": "unknown", "reason": "unreadable"}
+    assert product.validate_line(json.dumps(line)) == []
+
+
+@pytest.mark.happy
+def test_validate_line_accepts_other_as_a_program_and_a_server_program_when_included(product: Product) -> None:
+    """[other] stands in for a program that breaks the character rule; server-programs lets a program be written."""
+    line = _with_rule_shapes()
+    shapes = line["permissions"]["agent"]["rule_sets"]["value"][1]["rule_shapes"]
+    shapes[0]["count"] = 38
+    shapes.append({"list": "allow", "tool": "shell", "program": "[other]", "wide": "no", "count": 1})
+    line["disclosure"]["included"] = ["rule-shapes", "server-programs"]
+    line["connections"]["tool_servers"]["value"][0]["program"] = "node"
+    assert product.validate_line(json.dumps(line)) == []
+
+
+ONE_RULE = [
+    (
+        "a shape count that is not a number",
+        _with_rule_shapes(),
+        f"{_SHAPES}.2.count",
+        "5",
+        f"{_SHAPES.replace('.1.', '.value[].').replace('value.value', 'value')}[].count: a whole number above zero",
+    ),
+    (
+        "an undetermined part",
+        _list_with_parts("likely", "likely", "likely"),
+        "credentials.used.value.0.strength",
+        "unknown",
+        "credentials.used.value[]: a part is determined and carries its own basis",
+    ),
+    (
+        "an included list given as text",
+        _with_rule_shapes(),
+        "disclosure.included",
+        "rule-shapes",
+        "permissions.agent.rule_sets.value[].rule_shapes: present although rule-shapes is not included",
+    ),
+    (
+        "a rule-set group count that is not a number",
+        spec.example(1),
+        "permissions.agent.rule_sets.value.1.groups.narrow",
+        "1",
+        "permissions.agent.rule_sets.value[].groups: counts do not add up to the allow count",
+    ),
+]
+
+
+@pytest.mark.unhappy
+@pytest.mark.parametrize(("label", "line", "where", "value", "expected"), ONE_RULE, ids=[r[0] for r in ONE_RULE])
+def test_validate_line_names_the_one_rule_broken(
+    product: Product, label: str, line: dict, where: str, value: object, expected: str
+) -> None:
+    """A breach the other rules do not also catch is named by its own rule."""
+    line = json.loads(json.dumps(line))
+    _put(line, where, value)
+    assert expected in product.validate_line(json.dumps(line)), label
+
+
+@pytest.mark.unhappy
+@pytest.mark.parametrize(
+    "where", ["run.instances.value.0.widest_in_force.strength", "credentials.used.value.0.strength"]
+)
+def test_validate_line_does_not_raise_on_a_strength_outside_the_vocabulary(product: Product, where: str) -> None:
+    """A strength the vocabulary does not hold is reported and ranked last, never raised."""
+    line = _list_with_parts("likely", "exact", "likely")
+    _put(line, where, "certain")
+    assert "certain" not in " ".join(product.validate_line(json.dumps(line)))
+    assert product.validate_line(json.dumps(line))
