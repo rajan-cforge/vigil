@@ -122,7 +122,7 @@ def _rule_sets(line: dict) -> list[str]:
     known = {_set_name(rule_set) for rule_set in sets}
     for instance in _maps(_dig(line, "run.instances.value")):
         references = instance.get("rule_sets")
-        if not isinstance(references, list) or any(name not in known for name in references):
+        if not isinstance(references, list) or any(not isinstance(n, str) or n not in known for n in references):
             problems.append(f"{_I}.rule_sets: names a rule set the record does not carry")
     configured = _dig(line, "permissions.agent.widest_configured")
     if isinstance(configured, dict) and configured.get("strength") != "unknown":
@@ -136,7 +136,8 @@ def _rule_sets(line: dict) -> list[str]:
 
 def _shapes(line: dict, included: list) -> list[str]:
     problems: list[str] = []
-    servers = {server.get("name") for server in _maps(_dig(line, "connections.tool_servers.value"))}
+    names = [server.get("name") for server in _maps(_dig(line, "connections.tool_servers.value"))]
+    servers = {name for name in names if isinstance(name, str)}
     for rule_set in _maps(_dig(line, "permissions.agent.rule_sets.value")):
         if "rule_shapes" not in rule_set:
             continue
@@ -153,7 +154,7 @@ def _shapes(line: dict, included: list) -> list[str]:
                 problems.append(f"{_SHAPES}[].count: a whole number above zero")
             program = shape.get("program")
             if shape.get("tool") == "tool-server":
-                if program not in servers:
+                if not isinstance(program, str) or program not in servers:
                     problems.append(f"{_SHAPES}[].program: a tool-server rule carries a server's name")
             elif program not in (None, "[other]") and not (isinstance(program, str) and _PROGRAM.fullmatch(program)):
                 problems.append(f"{_SHAPES}[].program: breaks the character rule and is not [other]")
@@ -168,7 +169,9 @@ def _servers(line: dict, included: list) -> list[str]:
     for server in _maps(_dig(line, "connections.tool_servers.value")):
         name = server.get("name")
         replaced = _REPLACEMENT.fullmatch(name) if isinstance(name, str) else None
-        if replaced and (replaced.group(1) == "plugin") != (server.get("source") == "plugin"):
+        if not isinstance(name, str):
+            problems.append("connections.tool_servers.value[].name: a name is text")
+        elif replaced and (replaced.group(1) == "plugin") != (server.get("source") == "plugin"):
             problems.append("connections.tool_servers.value[].name: plugin-defined names are for plugin servers only")
         if "program" in server and "server-programs" not in included:
             problems.append(
