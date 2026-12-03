@@ -50,9 +50,24 @@ def test_parse_diff_added_lines_extracts_paths_and_new_line_numbers() -> None:
 
 
 @pytest.mark.unhappy
-def test_parse_diff_added_lines_ignores_dev_null_deleted_file() -> None:
-    diff = "diff --git a/old.py b/old.py\n--- a/old.py\n+++ /dev/null\n@@ -1,2 +0,0 @@\n-gone\n"
-    assert parse_diff_added_lines(diff) == []
+def test_parse_diff_added_lines_ignores_dev_null_and_does_not_misread_hunk_lines() -> None:
+    diff = (
+        "diff --git a/old.py b/old.py\n"
+        "--- a/old.py\n"
+        "+++ /dev/null\n"
+        "@@ -1,1 +0,0 @@\n"
+        "-gone\n"
+        "diff --git a/src/b.py b/src/b.py\n"
+        "--- a/src/b.py\n"
+        "+++ b/src/b.py\n"
+        "@@ -0,0 +1,2 @@\n"
+        "+++ /dev/null\n"
+        "+still scanned\n"
+    )
+    assert parse_diff_added_lines(diff) == [
+        ("src/b.py", 1, "++ /dev/null"),
+        ("src/b.py", 2, "still scanned"),
+    ]
 
 
 @pytest.mark.happy
