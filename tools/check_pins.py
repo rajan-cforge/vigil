@@ -8,6 +8,8 @@ from pathlib import Path
 
 _PINNED_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_./-]+)?@[0-9a-f]{40}$")
 _USES_RE = re.compile(r"^\s*(?:-\s*)?uses:\s*(.*)$")
+_ANY_USES_KEY_RE = re.compile(r"""(?:^|[\s{,\-])(?:['"]uses['"]|uses)\s*:""")
+_OTHER_SCALAR_KEY_RE = re.compile(r"^\s*(?:-\s*)?(?!uses\b)[A-Za-z0-9_-]+:\s*")
 _BLOCK_SCALAR_RE = re.compile(r"^(\s*)(?:-\s*)?[A-Za-z0-9_-]+:\s*[|>][+-]?\d*\s*(?:#.*)?$")
 _DEFAULT_POLICY = Path(".github/review-gate/policy.json")
 
@@ -74,8 +76,17 @@ def _scan_yaml_file(path: Path, repo_root: Path) -> list[str]:
             continue
         uses_match = _USES_RE.match(line)
         if uses_match is None:
+            code_part = line.split(" #", 1)[0]
+            if _ANY_USES_KEY_RE.search(code_part) and (
+                "{" in code_part or _OTHER_SCALAR_KEY_RE.match(code_part) is None
+            ):
+                violations.append(f"{rel}:{lineno}: unparseable uses key; only plain 'uses:' entries are allowed")
             continue
-        value = _clean_uses_value(uses_match.group(1))
+        raw_val = uses_match.group(1).strip()
+        if raw_val.startswith(("&", "*", "{")):
+            violations.append(f"{rel}:{lineno}: unparseable uses value (anchors, aliases, and flow forms disallowed)")
+            continue
+        value = _clean_uses_value(raw_val)
         if not is_pinned_uses(value):
             violations.append(f"{rel}:{lineno}: unpinned uses: '{value}'")
     return violations
