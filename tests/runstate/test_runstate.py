@@ -83,9 +83,12 @@ def test_compute_run_states_matches_paths_nearest_parents_and_service(registry):
     assert states["service"].processes[0].via == "launchd"
     assert states["script"].state == "not-running"
     assert states["script"].processes == ()
-    assert (states["browser"].reason, states["browser"].detail) == ("no-independent-source", "no standalone process")
+    assert (states["browser"].reason, states["browser"].detail) == (
+        "cannot-be-known-from-disk",
+        "no standalone process",
+    )
     assert (states["missing"].reason, states["missing"].detail) == (
-        "no-independent-source",
+        "cannot-be-known-from-disk",
         "no process anchors or service programs were found",
     )
 
@@ -150,30 +153,44 @@ def test_compute_run_states_opaque_interpreters(registry, exes):
         if len(exes) == 1
         else ("2 interpreter processes could not be classified")
     )
-    assert (states["script"].reason, states["script"].detail) == ("no-independent-source", expected)
+    assert (states["script"].reason, states["script"].detail) == ("not-looked-at", expected)
 
 
 @pytest.mark.unhappy
 @pytest.mark.parametrize(
-    ("launchd", "procs", "reason"),
+    ("launchd", "procs", "reason", "detail"),
     [
-        (None, [], "launchd could not be queried"),
-        ({"example.agent": 80}, [], "launchd PID is absent from the process snapshot"),
-        ({"example.agent": 80}, [_process(80, "/Example/wrong")], "launchd PID has a different executable"),
-        ({"example.agent": 80}, [_process(80, None)], "launchd PID has a different executable"),
-        ({"example.agent": 80}, [_process(80, NODE, uid=0)], "launchd PID belongs to a different user"),
-        ({"example.agent": 80}, [_process(80, APP)], "launchd PID matches a different agent's executable"),
+        (None, [], "unreadable", "launchd could not be queried"),
+        ({"example.agent": 80}, [], "unreadable", "launchd PID is absent from the process snapshot"),
+        (
+            {"example.agent": 80},
+            [_process(80, "/Example/wrong")],
+            "cannot-be-known-from-disk",
+            "launchd PID has a different executable",
+        ),
+        ({"example.agent": 80}, [_process(80, None)], "unreadable", "launchd PID executable could not be read"),
+        (
+            {"example.agent": 80},
+            [_process(80, NODE, uid=0)],
+            "cannot-be-known-from-disk",
+            "launchd PID belongs to a different user",
+        ),
+        (
+            {"example.agent": 80},
+            [_process(80, APP)],
+            "cannot-be-known-from-disk",
+            "launchd PID matches a different agent's executable",
+        ),
     ],
 )
-def test_compute_run_states_does_not_guess_service_identity(registry, launchd, procs, reason):
+def test_compute_run_states_does_not_guess_service_identity(registry, launchd, procs, reason, detail):
     if procs and procs[0].executable == APP:
         registry[3].launchd_programs["example.agent"] = APP
     state = _compute(registry, [IDLE, *procs], launchd)["service"]
-    code = "unreadable" if launchd is None else "no-independent-source"
     assert (state.state, state.reason, state.detail, state.basis) == (
         "unknown",
-        code,
         reason,
+        detail,
         ("process-table", "service-registration"),
     )
 
@@ -382,7 +399,7 @@ def test_compute_run_states_does_not_join_descendants_across_users(registry):
     states = _compute(registry, [IDLE, _process(10, APP), _process(11, NODE, 10, 0), _process(12, NODE, 11)], {})
     assert [match.pid for match in states["desktop"].processes] == [10]
     assert (states["script"].reason, states["script"].detail) == (
-        "no-independent-source",
+        "not-looked-at",
         "1 interpreter process could not be classified",
     )
 
@@ -425,7 +442,7 @@ def test_compute_run_states_ignores_empty_and_root_anchors(registry, anchor):
     states = _compute(registry, [IDLE, _process(10, "/Example/bin/unrelated")], {})
     assert states["desktop"].state == "unknown"
     assert (states["desktop"].reason, states["desktop"].detail) == (
-        "no-independent-source",
+        "cannot-be-known-from-disk",
         "no process anchors or service programs were found",
     )
 
