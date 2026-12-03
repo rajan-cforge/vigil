@@ -12,8 +12,8 @@ not yet active: the owner switches them on when the repository and its settings 
    pair of eyes and not self-approval.
 2. **Owner approval.** Every pull request needs the owner's approving review. The
    owner is the code owner for every path (`CODEOWNERS`).
-3. **Size.** At most 400 changed lines outside tests; documents count. An exception
-   needs approval from someone who is not the author, and no exception goes above 800.
+3. **Size.** At most 400 changed lines outside tests; documents count. Size exceptions
+   are not supported yet: a change over 400 lines outside tests is split.
 4. **No AI in the merge path.** Every required check is deterministic. Agents review
    each other's branches, but those reviews are written to a file and never block.
 5. **Dependencies.** The scan has no runtime dependencies. Development tools are
@@ -39,5 +39,4 @@ not yet active: the owner switches them on when the repository and its settings 
 
 ## What the implementer does not do
 
-Push to the default branch, merge their own pull request, change repository settings,
-or approve an exception to the size limit on their own work.
+Push to the default branch, merge their own pull request, or change repository settings.

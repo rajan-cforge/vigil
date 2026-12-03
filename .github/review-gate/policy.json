@@ -5,14 +5,12 @@
   "approval_note": "An approval counts only as an APPROVED review made on the pull request's current head commit, by an account in approvers that is not the pull request's author, whose text contains the marker. The markers are also label names, but a label only re-runs the gate; it approves nothing.",
   "changed_lines": {
     "limit": 400,
-    "hard_ceiling": 800,
     "exclude_prefixes": [
       "tests/"
     ],
     "exclude_files": [
       "requirements-dev.lock"
-    ],
-    "exception_marker": "review-gate/size-exception"
+    ]
   },
   "dependencies": {
     "manifest": "pyproject.toml",

@@ -19,7 +19,7 @@ standard-library scripts under `tools/`, called from `.github/workflows/ci.yml`.
 | pip `--require-hashes` | pip bundled with the pinned `setup-python` | Any package whose hash is not in `requirements-dev.lock`, or any dependency the lock omits | No, part of Python |
 | `tools/check_test_names.py`, *to build* | this repository | A public function in `src/` with no test whose name contains the function's name, or without at least one `happy` and one `unhappy` marked test | No, standard library |
 | `tools/check_imports.py`, *to build* | this repository | An import that crosses a boundary in `AGENTS.md`: a third-party import in `src/`, a forbidden module, `subprocess` outside `vigil.runstate`, or a package importing one it may not | No, standard library |
-| `tools/check_size.py`, *to build* | this repository | More than 400 changed lines outside `tests/` and `requirements-dev.lock` without the owner's size-exception approval on the head commit; more than 800 always | No, standard library |
+| `tools/check_size.py`, *to build* | this repository | More than 400 changed lines outside `tests/` and `requirements-dev.lock`. Size exceptions are not supported yet | No, standard library |
 | `tools/check_pins.py`, *to build* | this repository | Any `uses:` in a workflow or action that is not `owner/repo@<40 hex>` or a local `./path` | No, standard library |
 | `tools/check_dependencies.py`, *to build* | this repository | A non-empty `dependencies` list in `pyproject.toml`; a changed `requirements-dev.in` without a regenerated lock; a lock entry without an exact version and a hash | No, standard library |
 | `tools/check_no_values.py`, *to build* | this repository | A token-shaped string, a `NAME=value` with a credential-shaped value, an absolute home path, or a local denylist term anywhere in the change (INV-A). Reports file, line and kind, never the text | No, standard library |
@@ -34,9 +34,8 @@ Notes:
   and `AGENTS.md` are listed again in `CODEOWNERS`, so such a change is always in front of
   the owner. That is the price of having no separate workflow that runs the default
   branch's copy.
-- The size limit counts documents. An exception is an approving review by the owner, on
-  the current head commit, whose text names `review-gate/size-exception` (rule in
-  `.github/review-gate/approval.jq`, approvers in `policy.json`).
+- The size limit counts documents. Size exceptions are not supported yet: a change over
+  400 lines outside `tests/` and the lock file is split into smaller pull requests.
 - No check is switched off, loosened or bypassed to land a change (INV-F). A wrong check
   is changed in its own pull request.
 - Emergency: only the owner, with an issue opened first naming the one setting changed,
