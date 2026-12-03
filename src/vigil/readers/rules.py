@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Mapping, Sequence
+from pathlib import Path
 
 from vigil.record.vocab import RULE_GROUP_PROGRAMS, VOCABULARIES, in_vocabulary
 
@@ -19,7 +20,8 @@ _STRENGTH_ORDER: tuple[str, ...] = VOCABULARIES["strength"]
 _WIDEST_ORDER: tuple[str, ...] = VOCABULARIES["widest_configured"]
 
 _LEADING_ASSIGN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=(?:'[^']*'|\"[^\"]*\"|\S*)(?:\s+|$)")
-_WIDE_CMD_RE = re.compile(r"^([^\s:*]+)(?:\s+\*+|\*+|:\*)?$")
+_FIRST_WORD_RE = re.compile(r"^([^\s:*]+)")
+_WIDE_SUFFIX_RE = re.compile(r"^(?:\s+\*+|\*+|:\*)?$")
 _FILE_TOOL_PREFIXES: tuple[str, ...] = ("Read(", "Edit(", "Write(")
 _HOME_WIDE_PATTERNS: frozenset[str] = frozenset({"~", "~/", "~/*", "~/**"})
 _CREDENTIAL_MARKERS: tuple[str, ...] = (
@@ -54,24 +56,33 @@ def group_shell_allow_rule(rule: str) -> str:
     while (assign := _LEADING_ASSIGN_RE.match(inner)) is not None:
         inner = inner[assign.end() :]
 
-    match = _WIDE_CMD_RE.match(inner)
-    if match is None:
-        return "narrow"
-    program = match.group(1).split("/")[-1]
-    return _PROGRAM_TO_GROUP.get(program, "ungrouped")
+    first = _FIRST_WORD_RE.match(inner)
+    if first is None:
+        return "ungrouped"
+    program = first.group(1).split("/")[-1]
+    group = _PROGRAM_TO_GROUP.get(program)
+    if group is None:
+        return "ungrouped"
+    return group if _WIDE_SUFFIX_RE.match(inner[first.end() :]) is not None else "narrow"
 
 
-def _is_home_or_credential_target(target: str) -> bool:
+def _is_home_or_credential_target(target: str, *, home: Path | None = None) -> bool:
     if target in _HOME_WIDE_PATTERNS:
         return True
+    if home is not None:
+        stripped = home.as_posix().strip("/")
+        if stripped and target in {f"//{stripped}", f"//{stripped}/", f"//{stripped}/*", f"//{stripped}/**"}:
+            return True
     normalized = f"/{target.lower().replace(chr(92), '/')}/"
     return any(f"/{marker}/" in normalized for marker in _CREDENTIAL_MARKERS)
 
 
-def group_allow_rule(rule: str) -> str:
+def group_allow_rule(rule: str, *, home: Path | None = None) -> str:
     """Classify any Claude Code allow rule into a record rule group."""
     if not isinstance(rule, str):
         raise TypeError("rule must be a string")
+    if home is not None and not isinstance(home, Path):
+        raise TypeError("home must be a Path or None")
     text = rule.strip()
     if text == "Bash" or text.startswith("Bash("):
         return group_shell_allow_rule(text)
@@ -84,7 +95,7 @@ def group_allow_rule(rule: str) -> str:
         return "narrow"
     if text.endswith(")") and text.startswith(_FILE_TOOL_PREFIXES):
         target = text[text.index("(") + 1 : -1].strip()
-        if _is_home_or_credential_target(target):
+        if _is_home_or_credential_target(target, home=home):
             return "file-rule-on-home-or-credential-location"
         return "narrow"
     return "ungrouped"

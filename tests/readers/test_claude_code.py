@@ -309,9 +309,12 @@ def test_read_claude_code_rules_merges_managed_dropins_in_alphabetical_order(tmp
 def test_read_claude_code_rules_dropins_only_without_base_file(tmp_path: Path) -> None:
     dropins = tmp_path / "managed-settings.d"
     _write_json(dropins / "05-only.json", {"permissions": {"allow": ["Read"]}})
+    user = tmp_path / ".claude" / "settings.json"
+    _write_json(user, {"permissions": {"allow": ["Read(//synthetic/dev/**)"]}})
     result = read_claude_code_rules(
         managed_path=tmp_path / "managed-settings.json",
-        user_path=tmp_path / ".claude" / "settings.json",
+        user_path=user,
+        home=Path("/synthetic/dev"),
     )
     assert result["permissions.agent.rule_sets"]["value"] == [
         {
@@ -321,9 +324,17 @@ def test_read_claude_code_rules_dropins_only_without_base_file(tmp_path: Path) -
             "deny": 0,
             "groups": {"bare-tool-name": 1},
             "default_mode": "not-set",
-        }
+        },
+        {
+            "scope": "user",
+            "allow": 1,
+            "ask": 0,
+            "deny": 0,
+            "groups": {"file-rule-on-home-or-credential-location": 1},
+            "default_mode": "not-set",
+        },
     ]
-    assert result["permissions.agent.widest_configured"]["value"] == "bare-tool-name"
+    assert result["permissions.agent.widest_configured"]["value"] == "file-rule-on-home-or-credential-location"
 
 
 @pytest.mark.happy
