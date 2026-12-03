@@ -45,9 +45,9 @@ class TriValue:
     def __post_init__(self) -> None:
         if not isinstance(self.state, Tri):
             raise ValueError("state must be a Tri")
-        if self.state is Tri.UNKNOWN and not self.reason:
-            raise ValueError("an unknown state must say why")
-        if self.state is not Tri.UNKNOWN and self.reason:
+        if self.state is Tri.UNKNOWN and not (isinstance(self.reason, str) and self.reason.strip()):
+            raise ValueError("an unknown state must say why, in a non-blank string")
+        if self.state is not Tri.UNKNOWN and self.reason is not None:
             raise ValueError("a reason is only allowed on an unknown state")
 
 

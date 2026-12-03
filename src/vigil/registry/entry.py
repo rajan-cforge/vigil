@@ -24,12 +24,17 @@ _ID = re.compile(r"[a-z0-9][a-z0-9-]{1,63}")
 _CLAIM = re.compile(r"[A-Z][0-9]{1,2}")
 _RULING = re.compile(r"[a-z_ ]{5,60}, \d{4}-\d{2}-\d{2}")
 _TEAM_ID = re.compile(r"[A-Z0-9]{10}")
+_HTTPS_URL = re.compile(r"https://[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+(/\S*)?")
 _QUOTES = ('"', "“", "”")
 
 
 def _require(ok: bool, message: str) -> None:
     if not ok:
         raise ValueError(message)
+
+
+def _is_int(value: object) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool)
 
 
 def _closed_list(values: tuple[str, ...], allowed: tuple[str, ...], name: str) -> None:
@@ -95,10 +100,12 @@ class RegistryEntry:
         _closed_list(self.flags, FLAGS, "flags")
         _closed_list(self.features, FEATURES, "features")
         self._check_publisher()
+        _require(_is_int(self.ocsf_type_id), "ocsf_type_id must be an integer")
         _require(self.ocsf_type_id in OCSF_TYPE_IDS, f"ocsf_type_id must be one of {OCSF_TYPE_IDS}")
         if self.tier == TIER_AI_APP:
             _require(self.ocsf_type_id == OCSF_UNKNOWN, "an ai_app has ocsf_type_id 0")
         for port, bound in self.default_bind:
+            _require(_is_int(port), "port must be an integer")
             _require(0 < port < 65536, "port must be 1 to 65535")
             _require(bound in BIND_VALUES, f"bind must be one of {BIND_VALUES}")
 
@@ -129,8 +136,8 @@ class RegistryEntry:
         _require(bool(_TEAM_ID.fullmatch(self.team_id)), "team_id must be ten capital letters or digits")
         _require(self.publisher in PUBLISHERS, f"publisher must be one of {PUBLISHERS}")
         if self.publisher == PUBLISHER_VERIFIED:
-            https = self.publisher_source.startswith("https://")
-            _require(https, "a verified publisher needs an https publisher_source")
+            https = bool(_HTTPS_URL.fullmatch(self.publisher_source))
+            _require(https, "a verified publisher needs a full https URL with a host as publisher_source")
         else:
             _require(not self.publisher_source, "only a verified publisher has a source")
         _require(len(self.publisher_note) <= 300, "publisher_note must be at most 300 characters")
