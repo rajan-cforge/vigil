@@ -5,8 +5,8 @@ from dataclasses import FrozenInstanceError
 from pathlib import Path
 
 import pytest
-from vigil.discovery import Roots, discover
 
+from vigil.discovery import Roots, discover
 from vigil.registry import RegistryEntry, Tri, TriValue
 from vigil.runstate import ProcessInfo, compute_run_states
 
@@ -61,12 +61,14 @@ def test_roots_is_a_frozen_value(roots: Roots) -> None:
 def test_roots_rejects_relative_roots(roots: Roots) -> None:
     with pytest.raises(ValueError, match="absolute"):
         Roots(home=Path("fixture"), applications=roots.applications, brew=roots.brew)
+    with pytest.raises(ValueError, match="tuple"):
+        Roots(home=roots.home, applications=list(roots.applications), brew=roots.brew)  # type: ignore[arg-type]
 
 
 @pytest.mark.happy
 def test_discover_reads_bundle_ids_and_versions_in_xml_and_binary(roots: Roots) -> None:
     first = _app(roots.applications[0], "Renamed.app", _BUNDLE, "2.9", plistlib.FMT_XML)
-    second = _app(roots.applications[1], "Another Name.app", _BUNDLE, "2.10", plistlib.FMT_BINARY)
+    second = _app(roots.applications[1], ".Another Name.app", _BUNDLE, "2.10", plistlib.FMT_BINARY)
     _app(roots.applications[0], "Example Agent.app", "example.unrelated", "9", plistlib.FMT_XML)
 
     (agent,) = discover((_entry(bundle_ids=(_BUNDLE,)),), roots)
@@ -185,6 +187,30 @@ def test_discover_reports_no_after_readable_locations_are_checked(roots: Roots) 
     assert all(agent.installed == TriValue(Tri.NO) and agent.anchors == () for agent in agents)
 
 
+@pytest.mark.happy
+def test_discover_consumes_entry_iterables_once(roots: Roots) -> None:
+    app = _app(roots.applications[0], "Fixture.app", _BUNDLE, "1", plistlib.FMT_XML)
+    entries = (_entry(bundle_ids=(_BUNDLE,)) for _ in range(1))
+    (agent,) = discover(entries, roots)
+    assert agent.anchors == (str(app.resolve()),)
+
+
+@pytest.mark.unhappy
+def test_discover_unconfigured_application_folders_are_unknown(roots: Roots) -> None:
+    (agent,) = discover((_entry(bundle_ids=(_BUNDLE,)),), Roots(roots.home, (), roots.brew))
+    assert agent.installed.state == Tri.UNKNOWN
+    assert agent.installed.reason == "not-looked-at"
+
+
+@pytest.mark.unhappy
+def test_discover_does_not_use_app_path_as_bundle_identity(roots: Roots) -> None:
+    unrelated = _app(roots.applications[1], "Unrelated.app", "example.unrelated", "1", plistlib.FMT_XML)
+    (agent,) = discover((_entry(bundle_ids=(_BUNDLE,), paths=(str(unrelated),)),), roots)
+    assert agent.installed.state == Tri.UNKNOWN
+    assert agent.installed.reason == "not-looked-at"
+    assert not agent.anchors
+
+
 @pytest.mark.unhappy
 @pytest.mark.parametrize("failure", ["application directory", "path glob", "literal path", "nested glob"])
 def test_discover_unreadable_locations_are_unknown(roots: Roots, monkeypatch: pytest.MonkeyPatch, failure: str) -> None:
@@ -233,12 +259,13 @@ def test_discover_unreadable_bundle_does_not_turn_into_absence(roots: Roots, con
 
 
 @pytest.mark.unhappy
-def test_discover_does_not_follow_bundle_metadata_symlinks(roots: Roots) -> None:
+@pytest.mark.parametrize("link", ["Contents", "Contents/Info.plist"])
+def test_discover_does_not_follow_bundle_metadata_symlinks(roots: Roots, link: str) -> None:
     candidate = _app(roots.applications[0], "Fixture.app", _BUNDLE, "1", plistlib.FMT_XML)
-    plist = candidate / "Contents" / "Info.plist"
-    other = roots.home / "settings.plist"
-    plist.rename(other)
-    plist.symlink_to(other)
+    metadata = candidate / link
+    other = roots.home / metadata.name
+    metadata.rename(other)
+    metadata.symlink_to(other)
 
     (agent,) = discover((_entry(bundle_ids=(_BUNDLE,)),), roots)
 
