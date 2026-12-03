@@ -197,7 +197,7 @@ def test_compute_run_states_equal_anchors_and_shared_services_are_ambiguous(regi
 
 
 @pytest.mark.happy
-def test_snapshot_processes_reads_only_numeric_fields_and_executable_paths(monkeypatch):
+def test_snapshot_processes_process_info_has_only_numeric_ids_and_executable_paths(monkeypatch):
     seen = []
 
     def fake_run(argv, **options):
@@ -229,7 +229,7 @@ def test_snapshot_processes_reads_only_numeric_fields_and_executable_paths(monke
 
 
 @pytest.mark.unhappy
-def test_snapshot_processes_drops_exited_pids_and_keeps_unreadable_live_pids(monkeypatch):
+def test_snapshot_processes_process_info_omits_exited_pids_and_keeps_unreadable_live_pids(monkeypatch):
     checked = []
 
     def fake_kill(pid, signal):
@@ -431,7 +431,7 @@ def test_compute_run_states_ignores_empty_and_root_anchors(registry, anchor):
 
 
 @pytest.mark.happy
-def test_compute_run_states_attributes_descended_node_to_parent_at_likely_strength(registry):
+def test_compute_run_states_matched_process_attributes_descended_node_to_parent_at_likely_strength(registry):
     states = _compute(registry, [IDLE, _process(10, APP), _process(11, NODE, 10)], {})
     assert states["desktop"].processes == (
         runstate.MatchedProcess(10, "exe", "exact"),
@@ -447,7 +447,7 @@ def test_compute_run_states_excludes_vigil_even_when_parent_chain_cycles(registr
 
 
 @pytest.mark.unhappy
-def test_compute_run_states_keeps_path_ambiguity_despite_launchd_pid(registry):
+def test_compute_run_states_matched_process_is_absent_for_ambiguous_path_and_launchd_pid(registry):
     registry[0].launchd_programs = {"example.desktop": APP}
     registry[1].anchors = (APP,)
     states = _compute(registry, [IDLE, _process(10, APP)], {"example.desktop": 10})
@@ -461,7 +461,7 @@ def test_compute_run_states_keeps_path_ambiguity_despite_launchd_pid(registry):
 
 
 @pytest.mark.happy
-def test_compute_run_states_reason_code_can_stand_without_detail():
+def test_compute_run_states_run_state_reason_code_can_stand_without_detail():
     evidence = runstate.RunState("unknown", "unknown", ("process-table",), "unreadable")
     assert evidence.reason == "unreadable"
     assert evidence.detail is None
@@ -477,6 +477,6 @@ def test_compute_run_states_reason_code_can_stand_without_detail():
         ("not-running", "exact", None, (), "unexpected detail"),
     ],
 )
-def test_compute_run_states_rejects_invalid_reason_details(state, strength, reason, processes, detail):
+def test_compute_run_states_run_state_rejects_invalid_reason_details(state, strength, reason, processes, detail):
     with pytest.raises(ValueError, match="detail"):
         runstate.RunState(state, strength, ("process-table",), reason, processes, detail=detail)
