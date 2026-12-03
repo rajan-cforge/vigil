@@ -10,7 +10,7 @@ _PINNED_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_./-]+)?
 _USES_RE = re.compile(r"^\s*(?:-\s*)?uses:\s*(.*)$")
 _ANY_USES_KEY_RE = re.compile(r"""(?:^|[\s{,\-])(?:['"]uses['"]|uses)\s*:""")
 _OTHER_SCALAR_KEY_RE = re.compile(r"^\s*(?:-\s*)?(?!uses\b)[A-Za-z0-9_-]+:\s*")
-_BLOCK_SCALAR_RE = re.compile(r"^(\s*)(?:-\s*)?[A-Za-z0-9_-]+:\s*[|>][+-]?\d*\s*(?:#.*)?$")
+_BLOCK_SCALAR_RE = re.compile(r"^(\s*)(?:-\s*)?(?!uses\s*:)[A-Za-z0-9_-]+:\s*[|>][+-]?\d*\s*(?:#.*)?$")
 _DEFAULT_POLICY = Path(".github/review-gate/policy.json")
 
 
