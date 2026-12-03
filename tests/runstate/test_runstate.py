@@ -409,25 +409,44 @@ def test_compute_run_states_does_not_join_descendants_across_users(registry):
 
 @pytest.mark.unhappy
 @pytest.mark.parametrize(
-    ("state", "strength", "reason", "processes"),
+    ("state", "strength", "reason", "processes", "diagnostic"),
     [
-        ("maybe", "unknown", None, None),
-        ("unknown", "unknown", None, None),
-        ("unknown", "unknown", "", None),
-        ("unknown", "unknown", " \n\t", None),
-        ("unknown", "unknown", "outside-vocabulary", None),
-        ("unknown", "exact", "unreadable", None),
-        ("unknown", "unknown", "unreadable", ()),
-        ("not-running", "exact", "unexpected", ()),
-        ("not-running", "exact", None, None),
-        ("not-running", "unknown", None, ()),
-        ("running", "exact", None, ()),
-        ("not-running", "exact", None, (runstate.MatchedProcess(12, "exe", "exact"),)),
+        ("maybe", "unknown", None, None, "invalid run-state"),
+        ("not-running", "exact", "unexpected", (), "known run-state requires exact process evidence"),
+        ("not-running", "exact", None, None, "known run-state requires exact process evidence"),
+        ("not-running", "unknown", None, (), "known run-state requires exact process evidence"),
+        ("running", "exact", None, (), "process evidence contradicts run-state"),
+        (
+            "not-running",
+            "exact",
+            None,
+            (runstate.MatchedProcess(12, "exe", "exact"),),
+            "process evidence contradicts run-state",
+        ),
     ],
 )
-def test_compute_run_states_evidence_rejects_contradictions(state, strength, reason, processes):
-    with pytest.raises(ValueError):
+def test_compute_run_states_evidence_rejects_contradictions(state, strength, reason, processes, diagnostic):
+    with pytest.raises(ValueError) as error:
         runstate.RunState(state, strength, ("process-table",), reason, processes)
+    assert str(error.value) == diagnostic
+
+
+@pytest.mark.unhappy
+@pytest.mark.parametrize(
+    ("strength", "reason", "processes"),
+    [
+        ("unknown", None, None),
+        ("unknown", "", None),
+        ("unknown", " \n\t", None),
+        ("unknown", "outside-vocabulary", None),
+        ("exact", "unreadable", None),
+        ("unknown", "unreadable", ()),
+    ],
+)
+def test_compute_run_states_run_state_diagnoses_invalid_unknown_evidence(strength, reason, processes):
+    with pytest.raises(ValueError) as error:
+        runstate.RunState("unknown", strength, ("process-table",), reason, processes)
+    assert str(error.value) == "unknown run-state requires a reason code from REASONS and unavailable process evidence"
 
 
 @pytest.mark.happy
@@ -498,8 +517,9 @@ def test_compute_run_states_run_state_reason_code_can_stand_without_detail():
     ],
 )
 def test_compute_run_states_run_state_rejects_invalid_reason_details(state, strength, reason, processes, detail):
-    with pytest.raises(ValueError, match="detail"):
+    with pytest.raises(ValueError) as error:
         runstate.RunState(state, strength, ("process-table",), reason, processes, detail=detail)
+    assert str(error.value) == "a detail must be non-blank text on an unknown run-state"
 
 
 @pytest.mark.happy
