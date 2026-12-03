@@ -30,7 +30,7 @@ def test_default_claude_code_paths_returns_documented_locations(tmp_path: Path) 
 
 @pytest.mark.unhappy
 def test_default_claude_code_paths_rejects_non_path() -> None:
-    with pytest.raises(TypeError, match="Path"):
+    with pytest.raises(TypeError, match=r"^home must be a Path$"):
         default_claude_code_paths("synthetic-home")  # type: ignore[arg-type]
 
 
@@ -79,7 +79,7 @@ def test_read_claude_code_rules_reads_managed_and_user_without_leaking_text(tmp_
         {
             "permissions": {
                 "defaultMode": "auto",
-                "allow": [sentinel_rule, "Read", "mcp__docs"],
+                "allow": [sentinel_rule, "Bash(node *)", "Read", "mcp__docs"],
             }
         },
     )
@@ -100,10 +100,10 @@ def test_read_claude_code_rules_reads_managed_and_user_without_leaking_text(tmp_
             },
             {
                 "scope": "user",
-                "allow": 3,
+                "allow": 4,
                 "ask": 0,
                 "deny": 0,
-                "groups": {"interpreter-or-shell": 1, "bare-tool-name": 1, "whole-tool-server": 1},
+                "groups": {"interpreter-or-shell": 2, "bare-tool-name": 1, "whole-tool-server": 1},
                 "default_mode": "auto",
             },
         ],
@@ -264,7 +264,7 @@ def test_read_claude_code_rules_one_readable_one_unreadable(tmp_path: Path) -> N
 
 @pytest.mark.unhappy
 def test_read_claude_code_rules_rejects_non_path_arguments(tmp_path: Path) -> None:
-    with pytest.raises(TypeError, match="Path"):
+    with pytest.raises(TypeError, match=r"^managed_path and user_path must be Path instances$"):
         read_claude_code_rules(managed_path="not-a-path", user_path=tmp_path / "u.json")  # type: ignore[arg-type]
-    with pytest.raises(TypeError, match="Path"):
+    with pytest.raises(TypeError, match=r"^managed_path and user_path must be Path instances$"):
         read_claude_code_rules(managed_path=tmp_path / "m.json", user_path="not-a-path")  # type: ignore[arg-type]

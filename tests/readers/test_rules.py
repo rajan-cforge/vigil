@@ -71,11 +71,11 @@ def test_group_shell_allow_rule_non_wide_is_narrow(rule: str) -> None:
 
 @pytest.mark.unhappy
 def test_group_shell_allow_rule_rejects_non_string_and_non_bash() -> None:
-    with pytest.raises(TypeError, match="string"):
+    with pytest.raises(TypeError, match=r"^rule must be a string$"):
         group_shell_allow_rule(123)  # type: ignore[arg-type]
-    with pytest.raises(ValueError, match="Bash"):
+    with pytest.raises(ValueError, match=r"^rule is not a Bash allow rule$"):
         group_shell_allow_rule("Read")
-    with pytest.raises(ValueError, match="Bash"):
+    with pytest.raises(ValueError, match=r"^rule is not a Bash allow rule$"):
         group_shell_allow_rule("Bash(python3")
 
 
@@ -96,6 +96,8 @@ def test_group_allow_rule_covers_all_categories() -> None:
     assert group_allow_rule("Read(~)") == "file-rule-on-home-or-credential-location"
     assert group_allow_rule("Read(~/**)") == "file-rule-on-home-or-credential-location"
     assert group_allow_rule("Edit(~/.ssh/*)") == "file-rule-on-home-or-credential-location"
+    assert group_allow_rule(r"Read(~\.ssh\config)") == "file-rule-on-home-or-credential-location"
+    assert group_allow_rule("Read(~/.ssh/(x))") == "file-rule-on-home-or-credential-location"
     assert group_allow_rule("Write(.env)") == "file-rule-on-home-or-credential-location"
     assert group_allow_rule("Read(~/.config/gcloud/*)") == "file-rule-on-home-or-credential-location"
     assert group_allow_rule("Read(~/Library/Keychains/*)") == "file-rule-on-home-or-credential-location"
@@ -107,9 +109,9 @@ def test_group_allow_rule_covers_all_categories() -> None:
 
 @pytest.mark.unhappy
 def test_group_allow_rule_rejects_non_string_and_broken_bash() -> None:
-    with pytest.raises(TypeError, match="string"):
+    with pytest.raises(TypeError, match=r"^rule must be a string$"):
         group_allow_rule(None)  # type: ignore[arg-type]
-    with pytest.raises(ValueError, match="Bash"):
+    with pytest.raises(ValueError, match=r"^rule is not a Bash allow rule$"):
         group_allow_rule("Bash(unclosed")
 
 
@@ -169,12 +171,31 @@ def test_compute_widest_configured_narrow_empty_strength_and_partial() -> None:
     }
 
     zero_group = compute_widest_configured(
-        [{"allow": 1, "groups": {"unrestricted-shell": 0, "narrow": 1}}],
+        [{"allow": 1, "groups": {"unrestricted-shell": 0, "narrow": 1}}, {"allow": 0, "groups": {}}],
         strengths=("exact",),
         basis=("settings-file",),
         coverage="complete",
     )
     assert zero_group["value"] == "narrow-rules-only"
+
+    accumulated = compute_widest_configured(
+        [
+            {"allow": 1, "groups": {"interpreter-or-shell": 1}},
+            {"allow": 0, "groups": {"interpreter-or-shell": 0}},
+        ],
+        strengths=("exact",),
+        basis=("settings-file",),
+        coverage="complete",
+    )
+    assert accumulated["value"] == "interpreter-or-shell"
+
+    defaults_only = compute_widest_configured(
+        [{}],
+        strengths=("exact",),
+        basis=("settings-file",),
+        coverage="complete",
+    )
+    assert defaults_only["value"] == "no-allow-rules"
 
     unknown = compute_widest_configured(
         [{"allow": 1, "groups": {"bare-tool-name": 1}}],
@@ -189,21 +210,21 @@ def test_compute_widest_configured_narrow_empty_strength_and_partial() -> None:
 
 @pytest.mark.unhappy
 def test_compute_widest_configured_validates_inputs() -> None:
-    with pytest.raises(ValueError, match="strength"):
+    with pytest.raises(ValueError, match=r"^strengths must be non-empty valid strength values$"):
         compute_widest_configured([], strengths=(), basis=("settings-file",))
-    with pytest.raises(ValueError, match="strength"):
+    with pytest.raises(ValueError, match=r"^strengths must be non-empty valid strength values$"):
         compute_widest_configured([], strengths=("bogus",), basis=("settings-file",))
-    with pytest.raises(ValueError, match="reason"):
+    with pytest.raises(ValueError, match=r"^unknown strength requires a valid reason$"):
         compute_widest_configured([], strengths=("unknown",), basis=("settings-file",))
-    with pytest.raises(ValueError, match="basis"):
+    with pytest.raises(ValueError, match=r"^basis must be non-empty valid basis values$"):
         compute_widest_configured([], strengths=("exact",), basis=())
-    with pytest.raises(ValueError, match="basis"):
+    with pytest.raises(ValueError, match=r"^basis must be non-empty valid basis values$"):
         compute_widest_configured([], strengths=("exact",), basis=("not-a-basis",))
-    with pytest.raises(ValueError, match="coverage"):
+    with pytest.raises(ValueError, match=r"^coverage must be a valid coverage value$"):
         compute_widest_configured([], strengths=("exact",), basis=("settings-file",), coverage="half")
-    with pytest.raises(ValueError, match="missing"):
+    with pytest.raises(ValueError, match=r"^partial coverage requires valid missing reasons$"):
         compute_widest_configured([], strengths=("exact",), basis=("settings-file",), coverage="partial")
-    with pytest.raises(ValueError, match="missing"):
+    with pytest.raises(ValueError, match=r"^partial coverage requires valid missing reasons$"):
         compute_widest_configured(
             [],
             strengths=("exact",),
@@ -211,7 +232,7 @@ def test_compute_widest_configured_validates_inputs() -> None:
             coverage="partial",
             missing=("project",),
         )
-    with pytest.raises(ValueError, match="complete"):
+    with pytest.raises(ValueError, match=r"^complete coverage must not carry missing reasons$"):
         compute_widest_configured(
             [],
             strengths=("exact",),
@@ -219,37 +240,37 @@ def test_compute_widest_configured_validates_inputs() -> None:
             coverage="complete",
             missing=("no-reader",),
         )
-    with pytest.raises(ValueError, match="rule set"):
+    with pytest.raises(ValueError, match=r"^malformed rule set entry$"):
         compute_widest_configured(
             [{"allow": -1, "groups": {}}],
             strengths=("exact",),
             basis=("settings-file",),
         )
-    with pytest.raises(ValueError, match="rule set"):
+    with pytest.raises(ValueError, match=r"^malformed rule set entry$"):
         compute_widest_configured(
             [{"allow": True, "groups": {}}],
             strengths=("exact",),
             basis=("settings-file",),
         )
-    with pytest.raises(ValueError, match="rule set"):
+    with pytest.raises(ValueError, match=r"^malformed rule set entry$"):
         compute_widest_configured(
             [{"allow": 1, "groups": []}],
             strengths=("exact",),
             basis=("settings-file",),
         )
-    with pytest.raises(ValueError, match="rule group"):
+    with pytest.raises(ValueError, match=r"^malformed rule group count$"):
         compute_widest_configured(
             [{"allow": 1, "groups": {"not-a-group": 1}}],
             strengths=("exact",),
             basis=("settings-file",),
         )
-    with pytest.raises(ValueError, match="rule group"):
+    with pytest.raises(ValueError, match=r"^malformed rule group count$"):
         compute_widest_configured(
             [{"allow": 1, "groups": {"narrow": -1}}],
             strengths=("exact",),
             basis=("settings-file",),
         )
-    with pytest.raises(ValueError, match="rule group"):
+    with pytest.raises(ValueError, match=r"^malformed rule group count$"):
         compute_widest_configured(
             [{"allow": 1, "groups": {"narrow": True}}],
             strengths=("exact",),
