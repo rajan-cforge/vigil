@@ -392,3 +392,11 @@ def test_validate_line_refuses_a_line_longer_in_characters_without_encoding_it(p
     assert product.validate_line(_NoEncode("x" * (1024 * 1024 + 1))) == ["line: longer than the line-size limit"]
     with pytest.raises(AssertionError, match="was encoded"):
         product.validate_line(_NoEncode("x" * (1024 * 1024)))
+
+
+@pytest.mark.unhappy
+def test_validate_line_counts_the_limit_in_bytes_not_characters(product: Product) -> None:
+    """Within the limit in characters but over it in UTF-8 bytes is too long, and refused before parsing."""
+    text = json.dumps(spec.example(2))[:-1] + ', "pad": "' + "é" * 600_000 + '"}'
+    assert len(text) <= 1024 * 1024 < len(text.encode("utf-8"))
+    assert product.validate_line(text) == ["line: longer than the line-size limit"]
