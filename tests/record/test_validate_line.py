@@ -938,3 +938,17 @@ def test_validate_line_does_not_raise_on_a_strength_outside_the_vocabulary(produ
     _put(line, where, "zq-strongest")
     assert "zq-strongest" not in " ".join(product.validate_line(json.dumps(line)))
     assert product.validate_line(json.dumps(line))
+
+
+@pytest.mark.unhappy
+def test_validate_line_checks_every_rule_set_after_a_malformed_shapes_list(product: Product) -> None:
+    """A rule_shapes value that is not a list of maps does not stop the rule sets after it being checked."""
+    line = _with_rule_shapes()
+    sets = line["permissions"]["agent"]["rule_sets"]["value"]
+    sets[1]["rule_shapes"] = "not a list"
+    sets[2]["rule_shapes"] = []
+    problems = product.validate_line(json.dumps(line))
+    assert "permissions.agent.rule_sets.value[].rule_shapes: a list of maps" in problems
+    assert (
+        "permissions.agent.rule_sets.value[].rule_shapes: the allow shapes do not add up to the allow count" in problems
+    )
