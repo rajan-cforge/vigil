@@ -339,10 +339,10 @@ def _leaf_paths(node: object, prefix: tuple = ()) -> list[tuple]:
 @pytest.mark.unhappy
 @pytest.mark.parametrize("number", sorted(spec.examples()))
 def test_validate_line_never_raises_on_a_container_where_any_field_should_be(product: Product, number: int) -> None:
-    """Any field of a worked example replaced by a list, a map or a nested one is reported or accepted, not raised."""
+    """Any field replaced by a container, a number or a boolean is reported or accepted, never raised."""
     base = spec.example(number)
     for where in _leaf_paths(base):
-        for bad in ([], {}, [["x"]], {"k": [1]}, [{"a": 1}]):
+        for bad in ([], {}, [["x"]], {"k": [1]}, [{"a": 1}], 0, 7, -1, True, False):
             line = json.loads(json.dumps(base))
             node = line
             for key in where[:-1]:
@@ -400,3 +400,72 @@ def test_validate_line_counts_the_limit_in_bytes_not_characters(product: Product
     text = json.dumps(spec.example(2))[:-1] + ', "pad": "' + "é" * 600_000 + '"}'
     assert len(text) <= 1024 * 1024 < len(text.encode("utf-8"))
     assert product.validate_line(text) == ["line: longer than the line-size limit"]
+
+
+@pytest.mark.unhappy
+@pytest.mark.parametrize("included", [5, 1.5, True, "host-name", {"host-name": 1}])
+def test_validate_line_reports_an_included_list_that_is_not_a_list(product: Product, included: object) -> None:
+    """disclosure.included of any other JSON type gives the common-field problem and never raises."""
+    line = spec.example(1)
+    line["disclosure"]["included"] = included
+    assert "disclosure.included: must be a list of names" in product.validate_line(json.dumps(line))
+
+
+@pytest.mark.unhappy
+@pytest.mark.parametrize(
+    ("number", "where"),
+    [
+        (1, "record_type"),
+        (1, "install.kind.value"),
+        (1, "run.running.value"),
+        (1, "ai_agent.uid"),
+        (1, "ai_agent.version"),
+        (2, "exposure.listening.value.0.port"),
+        (1, "context.user_uid"),
+        (7, "scan_coverage.readers.processes.state"),
+    ],
+)
+@pytest.mark.parametrize("container", [[], {}, ["agent"], {"value": "agent"}])
+def test_validate_line_reports_a_container_where_a_single_value_belongs(
+    product: Product, number: int, where: str, container: object
+) -> None:
+    """A list or a map in a field that holds one vocabulary value, shape or number is reported."""
+    line = spec.example(number)
+    _put(line, where, container)
+    problems = product.validate_line(json.dumps(line))
+    shown = where.replace("value.0", "value[]").replace("readers.processes", "readers.*")
+    assert [p for p in problems if p.startswith(shown + ":")], problems
+    assert_problem_form(problems)
+
+
+@pytest.mark.unhappy
+@pytest.mark.parametrize(
+    ("where", "shown"),
+    [
+        ("run", "run.*"),
+        ("connections.tool_servers.value.0", "connections.tool_servers.value[].*"),
+        ("permissions.agent.rule_sets.value.1.groups", "permissions.agent.rule_sets.value[].groups.*"),
+        ("activity.tool_uses.value", "activity.tool_uses.value.*"),
+    ],
+)
+def test_validate_line_never_repeats_a_map_key_the_format_does_not_define(
+    product: Product, where: str, shown: str
+) -> None:
+    """A plain lower-case key that is not a field or vocabulary word is shown as *, never repeated."""
+    line = spec.example(1)
+    target = line
+    for part in where.split("."):
+        target = target[int(part)] if isinstance(target, list) else target[part]
+    target["acme_internal_project"] = True
+    problems = product.validate_line(json.dumps(line))
+    assert problems and not [p for p in problems if "acme_internal_project" in p]
+    assert [p for p in problems if p.startswith(shown)], problems
+
+
+@pytest.mark.unhappy
+@pytest.mark.parametrize("constant", [float("nan"), float("inf"), float("-inf")], ids=["nan", "inf", "minus-inf"])
+def test_validate_line_refuses_nan_and_infinity(product: Product, constant: float) -> None:
+    """NaN, Infinity and -Infinity are not JSON; a line holding one is refused when it is parsed."""
+    line = spec.example(1)
+    line["install"]["copies"]["value"] = constant
+    assert product.validate_line(json.dumps(line)) == ["line: holds nan or infinity, which json does not allow"]
