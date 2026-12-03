@@ -495,6 +495,23 @@ the reader knows, is a defect in the writer and is an invalid value. The four co
 | `flags` | `serves-models`, `reads-other-agents-credentials`, `listens-and-reads-screen`, `runs-agents-in-containers` |
 | `scan_coverage.readers` state | `ran`, `skipped`, `failed` |
 
+### Reason codes
+
+What each `reason` value means. The list itself is the `reason` row above.
+
+| Reason | Meaning |
+|---|---|
+| `not-looked-at-needs-consent` | The source exists; reading it needs the user's consent |
+| `not-looked-at-needs-full-disk-access` | The source exists; reading it needs Full Disk Access |
+| `not-looked-at` | Vigil deliberately does not read the source, such as process arguments |
+| `held-in-vendor-account` | The answer lives in the vendor's account, not on the machine |
+| `undocumented-by-vendor` | No vendor documentation names where the answer is kept |
+| `unreadable` | Vigil tried to read the source and failed |
+| `no-reader` | No reader exists yet for this source |
+| `cannot-be-known-from-disk` | What the machine shows cannot settle the answer |
+| `no-independent-source` | No source outside the machine confirms the claim, such as a publisher's Team ID |
+| `shared-with-another-agent` | The evidence belongs to two agents and cannot be split |
+
 ### Rule groups
 
 A shell rule is grouped by the first word of its command after any leading
