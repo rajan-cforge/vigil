@@ -54,12 +54,28 @@ def test_check_manifest_dependencies_accepts_empty_list(tmp_path: Path) -> None:
 
 
 @pytest.mark.unhappy
-def test_check_manifest_dependencies_rejects_non_empty_or_missing(tmp_path: Path) -> None:
+def test_check_manifest_dependencies_rejects_non_empty_dynamic_optional_or_missing(tmp_path: Path) -> None:
     assert len(check_manifest_dependencies(tmp_path / "missing.toml")) == 1
     manifest = _write(tmp_path / "pyproject.toml", '[project]\nname = "vigil"\ndependencies = ["requests>=2"]\n')
     violations = check_manifest_dependencies(manifest)
     assert len(violations) == 1
     assert "dependencies" in violations[0]
+
+    dynamic_manifest = _write(
+        tmp_path / "dynamic.toml",
+        '[project]\nname = "vigil"\ndynamic = ["dependencies", "optional-dependencies"]\n',
+    )
+    dyn_violations = check_manifest_dependencies(dynamic_manifest)
+    assert len(dyn_violations) == 2
+    assert any("dynamic" in v for v in dyn_violations)
+
+    opt_manifest = _write(
+        tmp_path / "opt.toml",
+        '[project]\nname = "vigil"\ndependencies = []\n\n[project.optional-dependencies]\nextra = ["httpx"]\n',
+    )
+    opt_violations = check_manifest_dependencies(opt_manifest)
+    assert len(opt_violations) == 1
+    assert "optional-dependencies" in opt_violations[0]
 
 
 @pytest.mark.happy
@@ -93,11 +109,18 @@ def test_check_dependencies_passes_when_valid_and_lock_regenerated(tmp_path: Pat
 
 
 @pytest.mark.unhappy
-def test_check_dependencies_fails_when_lock_input_changed_without_lock(tmp_path: Path) -> None:
+def test_check_dependencies_fails_when_lock_input_changed_without_lock_or_policy_missing_keys(
+    tmp_path: Path,
+) -> None:
     _setup_valid_repo(tmp_path)
     violations = check_dependencies(tmp_path, changed_files={"requirements-dev.in"})
     assert len(violations) == 1
     assert "requirements-dev.lock" in violations[0]
+
+    bad_policy = _write(tmp_path / "bad_policy.json", json.dumps({"dependencies": {"manifest": "pyproject.toml"}}))
+    policy_violations = check_dependencies(tmp_path, policy_path=bad_policy)
+    assert len(policy_violations) == 1
+    assert "lock_input" in policy_violations[0] or "lock_file" in policy_violations[0]
 
 
 @pytest.mark.happy
