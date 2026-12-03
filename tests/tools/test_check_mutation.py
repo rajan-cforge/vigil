@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -37,32 +38,50 @@ def test_find_sensitive_modules_returns_empty_when_none_present(tmp_path: Path) 
 
 
 @pytest.mark.happy
-def test_parse_mutmut_results_groups_mutants_by_status() -> None:
+def test_parse_mutmut_results_handles_real_3_10_method_names_and_all_statuses() -> None:
     text = (
-        "vigil.runstate.x_snap__mutmut_1: killed\n"
-        "vigil.runstate.x_snap__mutmut_2: survived\n"
-        "vigil.record.x_write__mutmut_1: killed\n"
-        "vigil.record.x_write__mutmut_2: timeout\n"
+        "    vigil.runstate.x\u01c1RunState\u01c1__post_init____mutmut_5: killed\n"
+        "    vigil.runstate.calc.x\u01c1Box\u01c1double__mutmut_1: survived\n"
+        "    vigil.runstate.x__subtree__mutmut_3: timeout\n"
+        "    vigil.record.x_write__mutmut_1: no tests\n"
+        "    vigil.record.x_write__mutmut_2: check was interrupted by user\n"
+        "    vigil.record.x_write__mutmut_3: not checked\n"
+        "    vigil.record.x_write__mutmut_4: skipped\n"
+        "    vigil.record.x_write__mutmut_5: suspicious\n"
+        "    vigil.record.x_write__mutmut_6: caught by type check\n"
+        "    vigil.record.x_write__mutmut_7: segfault\n"
     )
     parsed = parse_mutmut_results(text)
-    assert parsed["killed"] == ["vigil.runstate.x_snap__mutmut_1", "vigil.record.x_write__mutmut_1"]
-    assert parsed["survived"] == ["vigil.runstate.x_snap__mutmut_2"]
-    assert parsed["timeout"] == ["vigil.record.x_write__mutmut_2"]
+    assert parsed["killed"] == ["vigil.runstate.x\u01c1RunState\u01c1__post_init____mutmut_5"]
+    assert parsed["survived"] == ["vigil.runstate.calc.x\u01c1Box\u01c1double__mutmut_1"]
+    assert parsed["check was interrupted by user"] == ["vigil.record.x_write__mutmut_2"]
+    assert parsed["caught by type check"] == ["vigil.record.x_write__mutmut_6"]
+    assert len(parsed) == 10
 
 
 @pytest.mark.unhappy
-def test_parse_mutmut_results_rejects_empty_or_unrecognized_output() -> None:
+def test_parse_mutmut_results_fails_closed_on_empty_bad_line_or_unknown_status() -> None:
     with pytest.raises(ValueError, match="mutmut"):
         parse_mutmut_results("   \n")
-    with pytest.raises(ValueError, match="mutmut"):
-        parse_mutmut_results("unexpected line without status\n")
+    with pytest.raises(ValueError, match="unrecognized"):
+        parse_mutmut_results(
+            "    vigil.runstate.m_1: killed\n    garbage line without colon\n"
+        )
+    with pytest.raises(ValueError, match="status"):
+        parse_mutmut_results(
+            "    vigil.runstate.m_1: killed\n    vigil.runstate.m_2: invented status\n"
+        )
 
 
 @pytest.mark.happy
 def test_check_mutation_score_passes_at_or_above_threshold() -> None:
     results = {
         "killed": [f"vigil.runstate.m_{i}" for i in range(8)],
-        "survived": ["vigil.runstate.m_8", "vigil.runstate.m_9", "vigil.registry.ignored_1"],
+        "survived": [
+            "vigil.runstate.calc.x\u01c1Box\u01c1double__mutmut_1",
+            "vigil.runstate.m_9",
+            "vigil.registry.ignored_1",
+        ],
     }
     assert check_mutation_score(results, min_score=80.0, module_prefixes=["vigil.runstate"]) == []
 
@@ -71,13 +90,13 @@ def test_check_mutation_score_passes_at_or_above_threshold() -> None:
 def test_check_mutation_score_fails_below_threshold_or_with_zero_mutants() -> None:
     low = {
         "killed": [f"vigil.runstate.m_{i}" for i in range(7)],
-        "survived": ["vigil.runstate.m_7", "vigil.runstate.m_8"],
+        "survived": ["vigil.runstate.calc.x\u01c1Box\u01c1double__mutmut_1", "vigil.runstate.m_8"],
         "timeout": ["vigil.runstate.m_9"],
     }
     violations = check_mutation_score(low, min_score=80.0, module_prefixes=["vigil.runstate"])
     assert len(violations) == 1
     assert "70.0%" in violations[0]
-    assert "vigil.runstate.m_7" in violations[0]
+    assert "vigil.runstate.calc.x\u01c1Box\u01c1double__mutmut_1" in violations[0]
 
     empty_violations = check_mutation_score(low, min_score=80.0, module_prefixes=["vigil.record"])
     assert len(empty_violations) == 1
@@ -85,7 +104,7 @@ def test_check_mutation_score_fails_below_threshold_or_with_zero_mutants() -> No
 
 
 @pytest.mark.happy
-def test_main_skips_when_no_sensitive_modules_and_passes_valid_results(
+def test_main_skips_when_no_sensitive_modules_and_prints_unkilled_even_on_pass(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     assert main(["--src", str(tmp_path / "src")]) == 0
@@ -95,25 +114,43 @@ def test_main_skips_when_no_sensitive_modules_and_passes_valid_results(
     _write(src / "vigil" / "runstate" / "__init__.py", "from __future__ import annotations\n")
     results_file = tmp_path / "results.txt"
     results_file.write_text(
-        "\n".join(f"vigil.runstate.m_{i}: killed" for i in range(4)) + "\nvigil.runstate.m_4: survived\n",
+        "\n".join(f"    vigil.runstate.x_f__mutmut_{i}: killed" for i in range(4))
+        + "\n    vigil.runstate.calc.x\u01c1Box\u01c1double__mutmut_1: survived\n",
         encoding="utf-8",
     )
-    assert main(["--src", str(src), "--results-file", str(results_file)]) == 0
+    rc = main(["--src", str(src), "--results-file", str(results_file)])
+    out = capsys.readouterr().out
+    assert rc == 0
+    assert "80.0%" in out
+    assert "vigil.runstate.calc.x\u01c1Box\u01c1double__mutmut_1: survived" in out
 
 
 @pytest.mark.unhappy
-def test_main_returns_one_when_score_below_threshold_or_file_missing(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+def test_main_returns_one_on_low_score_missing_file_or_timeout(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     src = tmp_path / "src"
     _write(src / "vigil" / "runstate" / "__init__.py", "from __future__ import annotations\n")
     assert main(["--src", str(src), "--results-file", str(tmp_path / "missing.txt")]) == 1
+    capsys.readouterr()
 
     results_file = tmp_path / "results.txt"
     results_file.write_text(
-        "vigil.runstate.m_1: killed\nvigil.runstate.m_2: survived\n",
+        "    vigil.runstate.x_f__mutmut_1: killed\n"
+        "    vigil.runstate.calc.x\u01c1Box\u01c1double__mutmut_1: survived\n",
         encoding="utf-8",
     )
     rc = main(["--src", str(src), "--results-file", str(results_file)])
+    out = capsys.readouterr().out
     assert rc == 1
-    assert "50.0%" in capsys.readouterr().out
+    assert "50.0%" in out
+    assert "vigil.runstate.calc.x\u01c1Box\u01c1double__mutmut_1: survived" in out
+
+    def _raise_timeout(*_args: object, **_kwargs: object) -> object:
+        raise subprocess.TimeoutExpired(cmd=["mutmut"], timeout=5)
+
+    monkeypatch.setattr(subprocess, "run", _raise_timeout)
+    rc_timeout = main(["--src", str(src), "--run"])
+    out_timeout = capsys.readouterr().out
+    assert rc_timeout == 1
+    assert "timed out" in out_timeout.lower()
