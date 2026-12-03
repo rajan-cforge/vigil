@@ -213,6 +213,8 @@ def vocabulary_problems(line: dict) -> list[str]:
             continue
         if row == spec.POWERS_ROW and node == "other":
             continue
+        if node is None and _is_unknown_answer_value(line, path):
+            continue
         if row and not (isinstance(node, str) and shapes[row].match(node)):
             problems.append(f"{path}: not of the shape the {row!r} row gives")
         low, high = spec.port_range()
@@ -220,6 +222,14 @@ def vocabulary_problems(line: dict) -> list[str]:
             problems.append(f"{path}: not a whole number in the range the port row gives")
     problems.extend(_agent_type_problems(line))
     return problems
+
+
+def _is_unknown_answer_value(line: dict, path: str) -> bool:
+    """Say whether a path is the value of an answer outside lists whose strength is unknown."""
+    if "[]" in path or not path.endswith(".value"):
+        return False
+    answer = dig(line, path.removesuffix(".value"))
+    return isinstance(answer, dict) and answer.get("strength") == "unknown"
 
 
 def _agent_type_problems(line: dict) -> list[str]:
@@ -523,7 +533,7 @@ def field_set_problems(line: dict, features: object = None) -> list[str]:
     for key in sorted(keys):
         missing = _excused(line, key, feature_fields([key]) - present)
         problems.extend(f"{name}: brought in by feature {key}, but missing" for name in sorted(missing))
-    extra = present - always - feature_fields(keys) - set(written["agent_when_running"])
+    extra = present - always - feature_fields(keys)
     problems.extend(f"{name}: written although no listed feature brings it in" for name in sorted(extra))
     exception = spec.signature_exception()
     if dig(line, f"{exception['when_field']}.value") == exception["when_value"]:
@@ -578,6 +588,8 @@ def schema_problems(line: dict) -> list[str]:
     for path, node in walk(line):
         if isinstance(node, bool):
             problems.append(f"{path}: a boolean; the record never carries one")
+        if isinstance(node, dict) and "value" in node and "strength" not in node:
+            problems.append(f"{path}: an answer without a strength")
         if not isinstance(node, dict) or "strength" not in node:
             continue
         if "value" in node:
