@@ -231,6 +231,157 @@ def test_read_claude_code_rules_malformed_schema_is_unknown(tmp_path: Path, payl
     assert result["permissions.agent.widest_configured"] == expected
 
 
+@pytest.mark.happy
+def test_read_claude_code_rules_merges_managed_dropins_in_alphabetical_order(tmp_path: Path) -> None:
+    managed = tmp_path / "managed-settings.json"
+    dropins = tmp_path / "managed-settings.d"
+    _write_json(
+        managed,
+        {
+            "permissions": {
+                "defaultMode": "default",
+                "allow": ["Bash(git *)", "Bash(find . -name x)"],
+                "ask": ["Bash(rm *)"],
+                "deny": ["Bash(sudo *)"],
+            }
+        },
+    )
+    _write_json(
+        dropins / "10-first.json",
+        {
+            "permissions": {
+                "defaultMode": "plan",
+                "allow": ["Bash(git *)", "Bash(python3 *)"],
+                "deny": ["Bash(curl *)"],
+            }
+        },
+    )
+    _write_json(
+        dropins / "20-second.json",
+        {
+            "permissions": {
+                "defaultMode": "auto",
+                "allow": ["Read(//synthetic/dev/**)"],
+                "ask": ["Bash(rm *)", "Bash(ssh *)"],
+            }
+        },
+    )
+    # Hidden dot-files and non-JSON files in managed-settings.d are ignored.
+    _write_json(dropins / ".hidden.json", {"permissions": {"allow": ["Bash(*)"]}})
+    (dropins / "README.txt").write_text("ignored", encoding="utf-8")
+
+    result = read_claude_code_rules(
+        managed_path=managed,
+        user_path=tmp_path / ".claude" / "settings.json",
+        home=Path("/synthetic/dev"),
+    )
+    assert result["permissions.agent.rule_sets"] == {
+        "value": [
+            {
+                "scope": "managed",
+                "allow": 4,
+                "ask": 2,
+                "deny": 2,
+                "groups": {
+                    "runs-other-commands": 1,
+                    "ungrouped": 1,
+                    "interpreter-or-shell": 1,
+                    "file-rule-on-home-or-credential-location": 1,
+                },
+                "default_mode": "auto",
+            }
+        ],
+        "strength": "exact",
+        "basis": ["settings-file"],
+        "coverage": "partial",
+        "missing": ["no-reader"],
+    }
+    assert result["permissions.agent.widest_configured"] == {
+        "value": "interpreter-or-shell",
+        "strength": "exact",
+        "basis": ["settings-file"],
+        "coverage": "partial",
+        "missing": ["no-reader"],
+    }
+
+
+@pytest.mark.happy
+def test_read_claude_code_rules_dropins_only_without_base_file(tmp_path: Path) -> None:
+    dropins = tmp_path / "managed-settings.d"
+    _write_json(dropins / "05-only.json", {"permissions": {"allow": ["Read"]}})
+    result = read_claude_code_rules(
+        managed_path=tmp_path / "managed-settings.json",
+        user_path=tmp_path / ".claude" / "settings.json",
+    )
+    assert result["permissions.agent.rule_sets"]["value"] == [
+        {
+            "scope": "managed",
+            "allow": 1,
+            "ask": 0,
+            "deny": 0,
+            "groups": {"bare-tool-name": 1},
+            "default_mode": "not-set",
+        }
+    ]
+    assert result["permissions.agent.widest_configured"]["value"] == "bare-tool-name"
+
+
+@pytest.mark.happy
+def test_read_claude_code_rules_explicit_utf8_encoding(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    user = tmp_path / ".claude" / "settings.json"
+    user.parent.mkdir(parents=True, exist_ok=True)
+    user.write_bytes('{"note": "caf\u00e9", "permissions": {"allow": ["Read"]}}'.encode("utf-8"))
+    orig_read_text = Path.read_text
+
+    def strict_read_text(self: Path, encoding: str | None = None, errors: str | None = None) -> str:
+        return orig_read_text(self, encoding="ascii" if encoding is None else encoding, errors=errors)
+
+    monkeypatch.setattr(Path, "read_text", strict_read_text)
+    result = read_claude_code_rules(managed_path=tmp_path / "missing.json", user_path=user)
+    assert result["permissions.agent.widest_configured"]["value"] == "bare-tool-name"
+
+
+@pytest.mark.unhappy
+def test_read_claude_code_rules_unreadable_dropin_dir_is_unknown(tmp_path: Path) -> None:
+    # Placing a regular file at managed-settings.d triggers OSError on iterdir().
+    (tmp_path / "managed-settings.d").write_text("not a dir", encoding="utf-8")
+    result = read_claude_code_rules(
+        managed_path=tmp_path / "managed-settings.json",
+        user_path=tmp_path / ".claude" / "settings.json",
+    )
+    expected = {"value": None, "strength": "unknown", "reason": "unreadable"}
+    assert result["permissions.agent.rule_sets"] == expected
+    assert result["permissions.agent.widest_configured"] == expected
+
+
+@pytest.mark.unhappy
+def test_read_claude_code_rules_unreadable_dropin_file_marks_partial_unreadable(tmp_path: Path) -> None:
+    managed = tmp_path / "managed-settings.json"
+    _write_json(managed, {"permissions": {"allow": ["Bash(git *)"]}})
+    dropins = tmp_path / "managed-settings.d"
+    dropins.mkdir()
+    (dropins / "10-broken.json").write_text("{broken", encoding="utf-8")
+    result = read_claude_code_rules(managed_path=managed, user_path=tmp_path / ".claude" / "settings.json")
+    assert result["permissions.agent.rule_sets"]["value"] == [
+        {
+            "scope": "managed",
+            "allow": 1,
+            "ask": 0,
+            "deny": 0,
+            "groups": {"runs-other-commands": 1},
+            "default_mode": "not-set",
+        }
+    ]
+    assert result["permissions.agent.rule_sets"]["missing"] == ["no-reader", "unreadable"]
+    assert result["permissions.agent.widest_configured"] == {
+        "value": "runs-other-commands",
+        "strength": "exact",
+        "basis": ["settings-file"],
+        "coverage": "partial",
+        "missing": ["no-reader", "unreadable"],
+    }
+
+
 @pytest.mark.unhappy
 def test_read_claude_code_rules_one_readable_one_unreadable(tmp_path: Path) -> None:
     managed = tmp_path / "managed-settings.json"
@@ -256,9 +407,11 @@ def test_read_claude_code_rules_one_readable_one_unreadable(tmp_path: Path) -> N
         "missing": ["no-reader", "unreadable"],
     }
     assert result["permissions.agent.widest_configured"] == {
-        "value": None,
-        "strength": "unknown",
-        "reason": "unreadable",
+        "value": "bare-tool-name",
+        "strength": "exact",
+        "basis": ["settings-file"],
+        "coverage": "partial",
+        "missing": ["no-reader", "unreadable"],
     }
 
 
@@ -268,3 +421,9 @@ def test_read_claude_code_rules_rejects_non_path_arguments(tmp_path: Path) -> No
         read_claude_code_rules(managed_path="not-a-path", user_path=tmp_path / "u.json")  # type: ignore[arg-type]
     with pytest.raises(TypeError, match=r"^managed_path and user_path must be Path instances$"):
         read_claude_code_rules(managed_path=tmp_path / "m.json", user_path="not-a-path")  # type: ignore[arg-type]
+    with pytest.raises(TypeError, match=r"^home must be a Path or None$"):
+        read_claude_code_rules(
+            managed_path=tmp_path / "m.json",
+            user_path=tmp_path / "u.json",
+            home="/synthetic/dev",  # type: ignore[arg-type]
+        )

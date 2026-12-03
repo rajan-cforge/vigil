@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 
 from vigil.readers.rules import compute_widest_configured, group_allow_rule, group_shell_allow_rule
@@ -44,10 +46,23 @@ def test_group_shell_allow_rule_strips_leading_assignments_and_path() -> None:
 
 
 @pytest.mark.happy
-def test_group_shell_allow_rule_wide_unknown_program_is_ungrouped() -> None:
-    assert group_shell_allow_rule("Bash(find:*)") == "ungrouped"
-    assert group_shell_allow_rule("Bash(sed *)") == "ungrouped"
-    assert group_shell_allow_rule("Bash(ls)") == "ungrouped"
+@pytest.mark.parametrize(
+    "rule",
+    [
+        "Bash(find . -name x)",
+        "Bash(find *)",
+        "Bash(find:*)",
+        "Bash(sed *)",
+        "Bash(sed -n 1p)",
+        "Bash(echo hello)",
+        "Bash(ls)",
+        "Bash(* --version)",
+        "Bash(   )",
+        "Bash(ONLY=value)",
+    ],
+)
+def test_group_shell_allow_rule_unlisted_program_is_ungrouped_in_any_form(rule: str) -> None:
+    assert group_shell_allow_rule(rule) == "ungrouped"
 
 
 @pytest.mark.happy
@@ -59,13 +74,10 @@ def test_group_shell_allow_rule_wide_unknown_program_is_ungrouped() -> None:
         "Bash(git diff *)",
         "Bash(python3 script.py)",
         "Bash(FOO=1 python3 script.py)",
-        "Bash(* --version)",
         "Bash(python3:subcmd)",
-        "Bash(   )",
-        "Bash(ONLY=value)",
     ],
 )
-def test_group_shell_allow_rule_non_wide_is_narrow(rule: str) -> None:
+def test_group_shell_allow_rule_listed_program_non_wide_is_narrow(rule: str) -> None:
     assert group_shell_allow_rule(rule) == "narrow"
 
 
@@ -106,11 +118,22 @@ def test_group_allow_rule_covers_all_categories() -> None:
     assert group_allow_rule("Read()") == "narrow"
     assert group_allow_rule("WebFetch(domain:example.com)") == "ungrouped"
 
+    home = Path("/synthetic/dev")
+    assert group_allow_rule("Read(//synthetic/dev)", home=home) == "file-rule-on-home-or-credential-location"
+    assert group_allow_rule("Edit(//synthetic/dev/)", home=home) == "file-rule-on-home-or-credential-location"
+    assert group_allow_rule("Write(//synthetic/dev/*)", home=home) == "file-rule-on-home-or-credential-location"
+    assert group_allow_rule("Read(//synthetic/dev/**)", home=home) == "file-rule-on-home-or-credential-location"
+    assert group_allow_rule("Read(//synthetic/dev/repo/app.py)", home=home) == "narrow"
+    assert group_allow_rule("Read(//other/dir/**)", home=home) == "narrow"
+    assert group_allow_rule("Read(//synthetic/dev)", home=Path("/")) == "narrow"
+
 
 @pytest.mark.unhappy
 def test_group_allow_rule_rejects_non_string_and_broken_bash() -> None:
     with pytest.raises(TypeError, match=r"^rule must be a string$"):
         group_allow_rule(None)  # type: ignore[arg-type]
+    with pytest.raises(TypeError, match=r"^home must be a Path or None$"):
+        group_allow_rule("Read(~)", home="/synthetic/dev")  # type: ignore[arg-type]
     with pytest.raises(ValueError, match=r"^rule is not a Bash allow rule$"):
         group_allow_rule("Bash(unclosed")
 
