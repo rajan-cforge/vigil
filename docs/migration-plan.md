@@ -108,7 +108,10 @@ already in the lock. Nothing is carried over: the earlier repository's CI script
 
 The function part of the old `registry.py` (about 300 lines), minus `_add_asset_components`
 and `_web_agents`, which read the old database. One pull request if it measures under 400.
-Owner to be assigned.
+Owner: Claude.
+
+Open research item: whether Claude Code installed through npm is still a current install
+method, and if so its install path, so that the registry can anchor it.
 
 ## Step 5. The record: vocabularies, validator, reader, writer (Claude)
 
@@ -120,18 +123,39 @@ committed first (ruling of 2026-12-03). No `xfail`, no `skip`.
 
 | PR | Content |
 | --- | --- |
-| 5a | Vocabularies and the line validator, with the Track B tests that need only the document, the vocabularies or `validate_line` |
+| 5a-1 | The vocabularies, with the Track B tests that need only the document or the vocabularies |
+| 5a-2 to 5a-4 | The line validator, in three stacked pull requests (table below) |
 | 5b | The file reader with its limits, with the Track B reader tests |
 | 5c | The writer: identifiers, file naming, atomic write, disclosure list. It takes findings plus the machine mapping and never reads the machine |
 
-No estimate for 5a to 5c: that code does not exist yet. Each open writer decision in the
+No estimate for 5a-2 to 5c: that code does not exist yet. Each open writer decision in the
 record format is ruled before the pull request that needs it.
+
+### The line validator, in three pull requests
+
+Approved 2026-12-03: the validator is split into three stacked pull requests, each catching
+whole kinds of breach, never part of one. Each brings its rows of Track B's `MUTATIONS`
+(`tests/record/mutations.py`, 54 in all) with the tests, committed first. 5a-2 also brings the
+test that a line which is not one JSON object is reported; 5a-3 the composite-strength test.
+
+| PR | Kind of breach | Breaches caught (labels in `MUTATIONS`) |
+| --- | --- | --- |
+| 5a-2 | Answer objects (11) | a boolean for a yes/no answer; an unknown answer with a value; an unknown answer without a reason; a null value on an answer that is not unknown; an answer without a strength; an empty basis; a path as a basis; a reason outside the vocabulary; a word standing in for unknown; a not-applicable reason; complete coverage on an answer that is not composite |
+| 5a-2 | Common fields and identifiers (3) | a machine id of the wrong shape; a missing common field; an upper-case derived id |
+| 5a-2 | Vocabulary values and shapes (10) | a value outside its vocabulary; a listening owner outside the vocabulary; a reader state outside the vocabulary; a registry id of the wrong shape; a version of the wrong shape; a team id of the wrong shape; a port outside its range; an ai_app that is not type 0; a rule-set reference of the wrong form; a project reference of the wrong form |
+| 5a-2 | Text limits (4) | a name over the cap; a string over the cap that is not a name; a control character in a name; a time of day |
+| 5a-3 | Coverage of lists and composites (6) | a list answer without coverage; activity.tool_uses without coverage; partial coverage without missing; widest_configured without coverage; a whole that is not the weakest part; a flag whose basis is not the registry |
+| 5a-3 | Rule groups and starting modes (7) | widest_in_force stronger than its starting mode; permissions.agent.starting_mode beside instances; a dropped range that is not the table's; widest_configured that is not the widest group; a dropped range for a session started in bypass mode; a dropped range for a session whose starting mode is unknown; rule shapes without the include name |
+| 5a-3 | Tool-server names (2) | a plugin-defined name on a server that is not a plugin's; a user-defined name on a plugin's server |
+| 5a-4 | Field sets (6) | a field no table names; one field of a feature left out; an always-written agent field left out; an item record without flags; an ai_app field from a feature that does not apply to apps; partly sandboxed without component counts |
+| 5a-4 | Signature fields (2) | a team id beside an unsigned signature; a signature without one of its companions |
+| 5a-4 | Versions and activity window (3) | an ai_agent.version that is not the highest on disk; an activity window other than the document's; a credentials.used window other than the document's |
 
 ## Step 5s. The scan package (`vigil.scan`)
 
 `vigil.scan` owns `write_scan`: it runs the readers on the machine mapping and hands their
 findings to the writer (ruling of 2026-12-03). It may import any `vigil` package; nothing
-imports it. Owner to be assigned.
+imports it. Owner: Claude.
 
 Track B's end-to-end tests, the ones that call `write_scan` on a fixture machine, and the
 tests that check the fixture machine itself, move to `tests/scan/` with that fixture

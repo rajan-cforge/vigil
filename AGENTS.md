@@ -68,7 +68,7 @@ tests/<package>/   mirrors src/vigil/<package>/
 
 | Owner | Owns (code and its tests) |
 | --- | --- |
-| Claude | `src/vigil/registry/`, `src/vigil/record/` (writer and validator, with the reader), `tests/__init__.py` (empty; no other agent adds it) |
+| Claude | `src/vigil/registry/`, `src/vigil/record/` (writer and validator, with the reader), `src/vigil/scan/`, `tests/scan/`, `tests/__init__.py` (empty; no other agent adds it) |
 | Codex | `src/vigil/runstate/` |
 | Antigravity | `tools/`, `.github/workflows/ci.yml` |
 | The owner | Everything else: `AGENTS.md`, `CLAUDE.md`, `docs/`, `pyproject.toml`, `requirements-dev.*`, `CODEOWNERS`, `.github/review-gate/` |
