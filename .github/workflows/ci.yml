@@ -83,6 +83,26 @@ jobs:
           else
             python tools/check_dependencies.py
           fi
+      - name: Check changed-line size limit
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_AUTHOR: ${{ github.event.pull_request.user.login }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          if [ -n "$BASE_SHA" ]; then
+            python tools/check_size.py --base "$BASE_SHA" --author "$PR_AUTHOR" --head "$PR_HEAD"
+          else
+            python tools/check_size.py
+          fi
+      - name: Check for credential values and paths (INV-A)
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          if [ -n "$BASE_SHA" ]; then
+            python tools/check_no_values.py --base "$BASE_SHA"
+          else
+            python tools/check_no_values.py
+          fi
 
   test:
     name: test (${{ matrix.python-version }})
