@@ -13,6 +13,8 @@ from tools.check_mutation import (
     parse_mutmut_results,
 )
 
+_FN_BODY = "from __future__ import annotations\n\ndef f() -> int:\n    return 1\n"
+
 
 def _write(path: Path, text: str) -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -21,16 +23,20 @@ def _write(path: Path, text: str) -> Path:
 
 
 @pytest.mark.happy
-def test_find_sensitive_modules_includes_readers_init_and_submodules(tmp_path: Path) -> None:
+def test_find_sensitive_modules_includes_readers_init_and_skips_functionless(tmp_path: Path) -> None:
     src = tmp_path / "src"
-    _write(src / "vigil" / "registry" / "types.py", "from __future__ import annotations\n")
-    _write(src / "vigil" / "runstate" / "__init__.py", "from __future__ import annotations\n")
-    _write(src / "vigil" / "record" / "writer.py", "from __future__ import annotations\n")
-    _write(src / "vigil" / "readers" / "example" / "__init__.py", "from __future__ import annotations\n")
-    _write(src / "vigil" / "readers" / "example" / "settings.py", "from __future__ import annotations\n")
+    _write(src / "vigil" / "registry" / "types.py", _FN_BODY)
+    _write(src / "vigil" / "runstate" / "__init__.py", _FN_BODY)
+    _write(src / "vigil" / "record" / "writer.py", _FN_BODY)
+    _write(src / "vigil" / "readers" / "__init__.py", "")
+    _write(src / "vigil" / "readers" / "const.py", "from __future__ import annotations\nX = 1\n")
+    _write(src / "vigil" / "readers" / "example" / "__init__.py", _FN_BODY)
+    _write(src / "vigil" / "readers" / "example" / "settings.py", _FN_BODY)
+    _write(src / "vigil" / "readers" / "x_files.py", _FN_BODY)
     assert find_sensitive_modules(src) == [
         "vigil.readers.example",
         "vigil.readers.example.settings",
+        "vigil.readers.x_files",
         "vigil.record",
         "vigil.runstate",
     ]
@@ -39,17 +45,20 @@ def test_find_sensitive_modules_includes_readers_init_and_submodules(tmp_path: P
 @pytest.mark.unhappy
 def test_find_sensitive_modules_returns_empty_when_none_present(tmp_path: Path) -> None:
     src = tmp_path / "src"
-    _write(src / "vigil" / "registry" / "types.py", "from __future__ import annotations\n")
+    _write(src / "vigil" / "registry" / "types.py", _FN_BODY)
+    _write(src / "vigil" / "readers" / "__init__.py", "")
     assert find_sensitive_modules(src) == []
     assert find_sensitive_modules(tmp_path / "missing") == []
 
 
 @pytest.mark.happy
-def test_mutant_module_extracts_module_before_mutmut_function_or_method() -> None:
+def test_mutant_module_extracts_module_before_last_mutmut_component() -> None:
     assert mutant_module("vigil.runstate.x\u01c1RunState\u01c1__post_init____mutmut_5") == "vigil.runstate"
     assert mutant_module("vigil.runstate.calc.x\u01c1Box\u01c1double__mutmut_1") == "vigil.runstate.calc"
     assert mutant_module("vigil.readers.example.x_load__mutmut_1") == "vigil.readers.example"
     assert mutant_module("vigil.readers.example.settings.x_read__mutmut_2") == "vigil.readers.example.settings"
+    assert mutant_module("vigil.readers.x_files.x_read__mutmut_1") == "vigil.readers.x_files"
+    assert mutant_module("vigil.readers.x_files.x\u01c1Reader\u01c1load__mutmut_1") == "vigil.readers.x_files"
 
 
 @pytest.mark.unhappy
@@ -93,13 +102,14 @@ def test_parse_mutmut_results_fails_closed_on_empty_bad_line_or_unknown_status()
 
 
 @pytest.mark.happy
-def test_check_mutation_score_scores_readers_init_and_submodule_separately() -> None:
+def test_check_mutation_score_scores_readers_init_submodule_and_x_files_separately() -> None:
     results = {
         "killed": [
             *[f"vigil.record.x_w__mutmut_{i}" for i in range(10)],
             *[f"vigil.runstate.x_s__mutmut_{i}" for i in range(8)],
             *[f"vigil.readers.example.x_init__mutmut_{i}" for i in range(4)],
             *[f"vigil.readers.example.settings.x_read__mutmut_{i}" for i in range(4)],
+            "vigil.readers.x_files.x_read__mutmut_1",
         ],
         "survived": [
             "vigil.runstate.calc.x\u01c1Box\u01c1double__mutmut_1",
@@ -109,14 +119,18 @@ def test_check_mutation_score_scores_readers_init_and_submodule_separately() -> 
             "vigil.registry.x_ignored__mutmut_1",
         ],
     }
-    targets = ["vigil.record", "vigil.runstate", "vigil.readers.example", "vigil.readers.example.settings"]
+    targets = [
+        "vigil.record",
+        "vigil.runstate",
+        "vigil.readers.example",
+        "vigil.readers.example.settings",
+        "vigil.readers.x_files",
+    ]
     assert check_mutation_score(results, min_score=80.0, module_prefixes=targets) == []
 
 
 @pytest.mark.unhappy
 def test_check_mutation_score_enforces_per_target_exact_match_and_flags_untargeted() -> None:
-    # vigil.record 100%, vigil.runstate 33.3%, readers.example 100%, readers.example.settings 50%,
-    # plus an untargeted mutant under vigil.readers.orphan.
     results = {
         "killed": [
             *[f"vigil.record.x_w__mutmut_{i}" for i in range(95)],
@@ -147,33 +161,41 @@ def test_check_mutation_score_enforces_per_target_exact_match_and_flags_untarget
 
 
 @pytest.mark.happy
-def test_main_skips_when_no_sensitive_modules_and_prints_unkilled_even_on_pass(
+def test_main_skips_empty_readers_init_with_notice_and_prints_unkilled_on_pass(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     assert main(["--src", str(tmp_path / "src")]) == 0
     assert "skipping" in capsys.readouterr().out
 
     src = tmp_path / "src"
-    _write(src / "vigil" / "runstate" / "__init__.py", "from __future__ import annotations\n")
+    _write(src / "vigil" / "readers" / "__init__.py", "")
+    _write(src / "vigil" / "readers" / "pkg" / "__init__.py", "")
+    _write(src / "vigil" / "readers" / "x_files.py", _FN_BODY)
+    _write(src / "vigil" / "runstate" / "__init__.py", _FN_BODY)
     results_file = tmp_path / "results.txt"
     results_file.write_text(
         "\n".join(f"    vigil.runstate.x_f__mutmut_{i}: killed" for i in range(4))
-        + "\n    vigil.runstate.calc.x\u01c1Box\u01c1double__mutmut_1: survived\n",
+        + "\n    vigil.runstate.calc.x\u01c1Box\u01c1double__mutmut_1: survived\n"
+        + "    vigil.readers.x_files.x_f__mutmut_1: killed\n",
         encoding="utf-8",
     )
     rc = main(["--src", str(src), "--results-file", str(results_file)])
     out = capsys.readouterr().out
     assert rc == 0
+    assert "vigil.readers" in out and "skipping" in out
+    assert "vigil.readers.pkg" in out
+    assert "vigil.readers.x_files: 100.0%" in out
     assert "80.0%" in out
     assert "vigil.runstate.calc.x\u01c1Box\u01c1double__mutmut_1: survived" in out
 
 
 @pytest.mark.unhappy
-def test_main_returns_one_on_low_score_exit_code_2_or_timeout(
+def test_main_fails_on_function_module_with_zero_mutants_exit_code_2_stdout_tail_and_timeout(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     src = tmp_path / "src"
-    _write(src / "vigil" / "runstate" / "__init__.py", "from __future__ import annotations\n")
+    _write(src / "vigil" / "runstate" / "__init__.py", _FN_BODY)
+    _write(src / "vigil" / "readers" / "untested.py", _FN_BODY)
     assert main(["--src", str(src), "--results-file", str(tmp_path / "missing.txt")]) == 1
     capsys.readouterr()
 
@@ -187,16 +209,36 @@ def test_main_returns_one_on_low_score_exit_code_2_or_timeout(
     out = capsys.readouterr().out
     assert rc == 1
     assert "50.0%" in out
+    assert "vigil.readers.untested: no mutants recorded" in out
     assert "vigil.runstate.calc.x\u01c1Box\u01c1double__mutmut_1: survived" in out
 
+    noisy_stdout = "\n".join(f"stdout-line-{i}" for i in range(1, 26))
+
     def _return_exit_2(*_args: object, **_kwargs: object) -> subprocess.CompletedProcess[str]:
-        return subprocess.CompletedProcess(args=["mutmut"], returncode=2, stdout="", stderr="bad args")
+        return subprocess.CompletedProcess(args=["mutmut"], returncode=2, stdout=noisy_stdout, stderr="bad args")
 
     monkeypatch.setattr(subprocess, "run", _return_exit_2)
     rc_exit2 = main(["--src", str(src), "--run"])
     out_exit2 = capsys.readouterr().out
     assert rc_exit2 == 1
     assert "exit 2" in out_exit2
+    assert "bad args" in out_exit2
+    assert "stdout-line-6" in out_exit2
+    assert "stdout-line-25" in out_exit2
+    assert "stdout-line-5\n" not in out_exit2
+
+    calls = iter(
+        [
+            subprocess.CompletedProcess(args=["mutmut"], returncode=0, stdout="", stderr=""),
+            subprocess.CompletedProcess(args=["mutmut"], returncode=1, stdout="results-out-line", stderr="results-err"),
+        ]
+    )
+    monkeypatch.setattr(subprocess, "run", lambda *_a, **_kw: next(calls))
+    rc_res_fail = main(["--src", str(src), "--run"])
+    out_res_fail = capsys.readouterr().out
+    assert rc_res_fail == 1
+    assert "results-err" in out_res_fail
+    assert "results-out-line" in out_res_fail
 
     def _raise_timeout(*_args: object, **_kwargs: object) -> object:
         raise subprocess.TimeoutExpired(cmd=["mutmut"], timeout=5)
