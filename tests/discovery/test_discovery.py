@@ -142,8 +142,9 @@ def test_discover_unsearched_subfolder_beyond_depth_limit_is_unknown(
 def test_discover_does_not_search_inside_bundles_or_follow_subfolder_symlinks(roots: Roots) -> None:
     outer = _app(roots.applications[0], "Host.app", "example.host", "1", plistlib.FMT_XML)
     nested = outer / "Contents" / "Resources"
-    _app(nested, "Fixture.app", _BUNDLE, "1", plistlib.FMT_BINARY)
+    nested_app = _app(nested, "Fixture.app", _BUNDLE, "1", plistlib.FMT_BINARY)
     (roots.applications[0] / "Resources").symlink_to(nested, target_is_directory=True)
+    (roots.applications[0] / "Nested Alias.app").symlink_to(nested_app, target_is_directory=True)
 
     (agent,) = discover((_entry(bundle_ids=(_BUNDLE,)),), roots)
 
