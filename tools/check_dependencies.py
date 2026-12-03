@@ -51,10 +51,22 @@ def check_manifest_dependencies(manifest_path: Path) -> list[str]:
     project = data.get("project")
     if not isinstance(project, dict):
         return [f"{manifest_path}: missing [project] table"]
+    violations: list[str] = []
     deps = project.get("dependencies", [])
     if not isinstance(deps, list) or len(deps) > 0:
-        return [f"{manifest_path}: project.dependencies must be empty (standard library only)"]
-    return []
+        violations.append(f"{manifest_path}: project.dependencies must be empty (standard library only)")
+    dynamic = project.get("dynamic", [])
+    if isinstance(dynamic, list):
+        for field in ("dependencies", "optional-dependencies"):
+            if field in dynamic:
+                violations.append(f"{manifest_path}: project.dynamic may not declare '{field}'")
+    else:
+        violations.append(f"{manifest_path}: project.dynamic must be a list")
+    optional = project.get("optional-dependencies")
+    if optional is not None:
+        if not isinstance(optional, dict) or any(not isinstance(v, list) or len(v) > 0 for v in optional.values()):
+            violations.append(f"{manifest_path}: project.optional-dependencies must be empty")
+    return violations
 
 
 def check_lock_file(lock_path: Path, lock_input_path: Path | None = None) -> list[str]:
@@ -136,9 +148,13 @@ def check_dependencies(
     if not isinstance(deps_cfg, dict):
         return [f"policy {resolved_policy} is missing dependencies section"]
 
-    manifest_rel = deps_cfg.get("manifest", "pyproject.toml")
-    lock_input_rel = deps_cfg.get("lock_input", "requirements-dev.in")
-    lock_file_rel = deps_cfg.get("lock_file", "requirements-dev.lock")
+    required_keys = ("manifest", "lock_input", "lock_file")
+    missing_keys = [k for k in required_keys if not isinstance(deps_cfg.get(k), str) or not deps_cfg.get(k)]
+    if missing_keys:
+        return [f"policy {resolved_policy} dependencies section missing required key(s): {', '.join(missing_keys)}"]
+    manifest_rel = str(deps_cfg["manifest"])
+    lock_input_rel = str(deps_cfg["lock_input"])
+    lock_file_rel = str(deps_cfg["lock_file"])
 
     violations = check_manifest_dependencies(repo_root / manifest_rel)
     violations.extend(check_lock_file(repo_root / lock_file_rel, repo_root / lock_input_rel))
