@@ -25,14 +25,16 @@ def test_find_public_symbols_finds_functions_and_classes_and_skips_private(tmp_p
         src / "vigil" / "sample.py",
         "from __future__ import annotations\n\n"
         "def _private() -> None:\n    pass\n\n"
-        "class _Internal:\n    pass\n\n"
+        "class _Internal:\n    def hidden_method(self) -> None:\n        pass\n\n"
         "def parse_line(text: str) -> str:\n    return text\n\n"
         "async def load_snapshot() -> int:\n    return 1\n\n"
-        "class RunState:\n    def method(self) -> None:\n        pass\n",
+        "class RunState:\n"
+        "    def _priv_method(self) -> None:\n        pass\n"
+        "    def method(self) -> None:\n        pass\n",
     )
     found = find_public_symbols(src)
     names = [name for _, _, name in found]
-    assert names == ["parse_line", "load_snapshot", "RunState"]
+    assert names == ["parse_line", "load_snapshot", "RunState", "method"]
 
 
 @pytest.mark.happy
@@ -62,12 +64,21 @@ def test_find_test_cases_reads_function_and_class_markers_only(tmp_path: Path) -
         "async def test_alpha_bad() -> None:\n    pass\n\n"
         "@pytest.mark.happy\n"
         "class TestBeta:\n"
-        "    def test_beta_ok(self) -> None:\n        pass\n",
+        "    def test_beta_ok(self) -> None:\n        pass\n\n"
+        "@pytest.mark.parametrize(\n"
+        "    'val',\n"
+        "    [\n"
+        "        pytest.param(1, marks=pytest.mark.happy),\n"
+        "        pytest.param(0, marks=[pytest.mark.unhappy]),\n"
+        "    ],\n"
+        ")\n"
+        "def test_param_marked(val: int) -> None:\n    pass\n",
     )
     cases = dict(find_test_cases(tests))
     assert cases["test_alpha_ok"] == frozenset({"happy"})
     assert cases["test_alpha_bad"] == frozenset({"unhappy"})
     assert cases["test_beta_ok"] == frozenset({"happy"})
+    assert {"happy", "unhappy"} <= cases["test_param_marked"]
 
 
 @pytest.mark.unhappy
@@ -95,7 +106,9 @@ def test_check_test_names_passes_for_public_functions_and_classes(tmp_path: Path
     _write(
         src / "vigil" / "mod.py",
         "from __future__ import annotations\n\n"
-        "class RegistryEntry:\n    pass\n\n"
+        "class RegistryEntry:\n"
+        "    @property\n"
+        "    def aliases(self) -> tuple[str, ...]:\n        return ()\n\n"
         "def compute_state() -> int:\n    return 0\n",
     )
     _write(
@@ -103,6 +116,10 @@ def test_check_test_names_passes_for_public_functions_and_classes(tmp_path: Path
         "from __future__ import annotations\nimport pytest\n\n"
         "@pytest.mark.happy\ndef test_registry_entry_valid() -> None:\n    pass\n\n"
         "@pytest.mark.unhappy\ndef test_registry_entry_invalid() -> None:\n    pass\n\n"
+        "@pytest.mark.parametrize(\n"
+        "    'x',\n"
+        "    [pytest.param(1, marks=pytest.mark.happy), pytest.param(2, marks=pytest.mark.unhappy)],\n"
+        ")\ndef test_aliases_cases(x: int) -> None:\n    pass\n\n"
         "@pytest.mark.happy\ndef test_compute_state_valid() -> None:\n    pass\n\n"
         "@pytest.mark.unhappy\ndef test_compute_state_invalid() -> None:\n    pass\n",
     )
@@ -121,7 +138,7 @@ def test_check_test_names_flags_missing_class_tests_and_ignores_module_pytestmar
     _write(
         src / "vigil" / "mod.py",
         "from __future__ import annotations\n\n"
-        "class UntestedBox:\n    pass\n\n"
+        "class UntestedBox:\n    def untested_method(self) -> None:\n        pass\n\n"
         "def no_tests_fn() -> None:\n    pass\n\n"
         "def happy_only_fn() -> None:\n    pass\n\n"
         "def modmark_only_fn() -> None:\n    pass\n",
@@ -136,10 +153,11 @@ def test_check_test_names_flags_missing_class_tests_and_ignores_module_pytestmar
     violations = check_test_names(src, tests)
     joined = "\n".join(violations)
     assert "UntestedBox" in joined
+    assert "untested_method" in joined
     assert "no_tests_fn" in joined
     assert "happy_only_fn" in joined
     assert "modmark_only_fn" in joined
-    assert len(violations) == 4
+    assert len(violations) == 5
 
 
 @pytest.mark.unhappy

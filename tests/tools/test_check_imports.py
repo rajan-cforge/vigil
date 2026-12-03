@@ -92,6 +92,7 @@ def test_check_file_imports_rejects_dynamic_exec_import_and_os_process_calls(tmp
         "def f(x: str) -> None:\n"
         "    eval(x)\n"
         "    exec(x)\n"
+        "    compile(x, '<f>', 'exec')\n"
         "    __import__(x)\n"
         "    importlib.import_module(x)\n"
         "    os.system(x)\n"
@@ -106,6 +107,7 @@ def test_check_file_imports_rejects_dynamic_exec_import_and_os_process_calls(tmp
     for token in (
         "eval",
         "exec",
+        "compile",
         "__import__",
         "importlib.import_module",
         "os.system",
