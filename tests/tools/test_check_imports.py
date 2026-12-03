@@ -37,9 +37,28 @@ def test_check_file_imports_allows_allowlisted_stdlib_and_permitted_boundaries(t
         "from vigil.registry import data\n"
         "from ..registry import types\n",
     )
+    disc = _write(
+        src / "vigil" / "discovery" / "macos.py",
+        "from __future__ import annotations\n"
+        "import plistlib\n"
+        "from pathlib import Path\n"
+        "from vigil.registry import KNOWN_AGENTS\n"
+        "from . import helpers\n",
+    )
+    rdr = _write(
+        src / "vigil" / "readers" / "claude_code.py",
+        "from __future__ import annotations\n"
+        "import json\n"
+        "from vigil.registry import Agent\n"
+        "from vigil.record.vocab import RULE_GROUP_PROGRAMS\n"
+        "from vigil.record import vocab\n"
+        "from .rules import group_rule\n",
+    )
     assert check_file_imports(reg, src, area="src") == []
     assert check_file_imports(rec, src, area="src") == []
     assert check_file_imports(run, src, area="src") == []
+    assert check_file_imports(disc, src, area="src") == []
+    assert check_file_imports(rdr, src, area="src") == []
 
 
 @pytest.mark.unhappy
@@ -152,6 +171,76 @@ def test_check_file_imports_rejects_cross_package_and_unlisted_subpackages(tmp_p
     unlisted_violations = check_file_imports(unlisted, src, area="src")
     assert len(unlisted_violations) == 1
     assert "vigil.mystery" in unlisted_violations[0]
+
+
+@pytest.mark.unhappy
+def test_check_file_imports_enforces_discovery_and_readers_boundaries_and_no_env_or_argv(tmp_path: Path) -> None:
+    src = tmp_path / "src"
+    bad_disc = _write(
+        src / "vigil" / "discovery" / "bad.py",
+        "from __future__ import annotations\n"
+        "import subprocess\n"
+        "import ctypes\n"
+        "import os\n"
+        "import sys\n"
+        "from os import getenv\n"
+        "from sys import argv\n"
+        "from vigil.record.vocab import VOCABULARIES\n"
+        "from vigil.runstate import compute_run_states\n"
+        "from vigil.readers import rules\n"
+        "def f() -> object:\n"
+        "    os.system('x')\n"
+        "    return (os.environ, sys.argv, getenv, argv)\n",
+    )
+    disc_v = check_file_imports(bad_disc, src, area="src")
+    disc_text = "\n".join(disc_v)
+    for token in (
+        "subprocess",
+        "ctypes",
+        "vigil.record.vocab",
+        "vigil.runstate",
+        "vigil.readers",
+        "os.system",
+        "os.environ",
+        "os.getenv",
+        "sys.argv",
+    ):
+        assert token in disc_text
+
+    bad_rdr = _write(
+        src / "vigil" / "readers" / "bad.py",
+        "from __future__ import annotations\n"
+        "import subprocess\n"
+        "import ctypes\n"
+        "import os as _os\n"
+        "import sys as _sys\n"
+        "import vigil.record\n"
+        "from vigil.record import writer\n"
+        "from vigil.record.writer import write\n"
+        "from vigil.runstate import snapshot_processes\n"
+        "from vigil.discovery import macos\n"
+        "def g() -> object:\n"
+        "    _os.execvp('x', ['x'])\n"
+        "    _os.spawnvp(0, 'x', ['x'])\n"
+        "    return (_os.environ, _os.getenv('K'), _sys.argv, _sys.orig_argv)\n",
+    )
+    rdr_v = check_file_imports(bad_rdr, src, area="src")
+    rdr_text = "\n".join(rdr_v)
+    for token in (
+        "subprocess",
+        "ctypes",
+        "vigil.record",
+        "vigil.record.writer",
+        "vigil.runstate",
+        "vigil.discovery",
+        "os.execvp",
+        "os.spawnvp",
+        "os.environ",
+        "os.getenv",
+        "sys.argv",
+        "sys.orig_argv",
+    ):
+        assert token in rdr_text
 
 
 @pytest.mark.unhappy
