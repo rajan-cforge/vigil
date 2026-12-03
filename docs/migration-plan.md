@@ -5,7 +5,8 @@ What is carried over from the earlier repository, from where exactly, and in wha
 Rules for every step:
 
 - Each pull request is at most 400 changed lines outside `tests/` and the lock file;
-  documents count. An exception, approved by the owner, can go to 800 and never beyond.
+  documents count. Size exceptions are not supported yet: a change over 400 lines outside
+  tests is split.
 - Nothing is copied wholesale except the two approved documents (Phase 0). Code is ported:
   read line by line, cut to what the scan needs, and reviewed as new code. Anything that
   depends on the old database, proxy, collector or dashboard is left behind.

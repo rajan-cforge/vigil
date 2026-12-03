@@ -1,5 +1,5 @@
-# The one rule for every approval the gate asks for (size exception,
-# dependency change, gate change). To be used by the size check under tools/ (docs/review-gate.md).
+# The one rule for every approval the gate asks for (dependency change, gate change).
+# Size exceptions are not supported yet (docs/review-gate.md).
 #
 # Input: the pull request's reviews as GitHub lists them (chronological order,
 # per the REST reference), reduced by the gate to state, commit_id, user.login
