@@ -7,6 +7,7 @@ import subprocess
 from collections import defaultdict
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from typing import Literal, Protocol
 
 from vigil.registry import REASONS
@@ -17,6 +18,7 @@ _UID_MASK = 2**32 - 1
 _NODE_FAMILY = re.compile(r"(?:node|bun|deno)[0-9.]*", re.IGNORECASE)
 _LAUNCHD_PID = re.compile(rb"[1-9][0-9]*|-")
 _LAUNCHD_STATUS = re.compile(rb"-?[0-9]+")
+_MONTHS = "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split()
 _Uncertainty = tuple[str, str]
 
 
@@ -41,21 +43,23 @@ class _Agent(Protocol):
 
 @dataclass(frozen=True)
 class ProcessInfo:
-    """One process's IDs and executable path, with None for an unreadable path."""
+    """A process's IDs, executable path, and start in epoch seconds when available."""
 
     pid: int
     ppid: int
     uid: int
     executable: str | None
+    started_at: int | None = None
 
 
 @dataclass(frozen=True)
 class MatchedProcess:
-    """An attributed PID with the strength and basis of its attribution."""
+    """An attributed PID, its start in epoch seconds, and the evidence for the match."""
 
     pid: int
     via: Literal["exe", "launchd", "parent"]
     strength: Literal["exact", "likely"]
+    started_at: int | None = None
 
 
 @dataclass(frozen=True)
@@ -87,10 +91,10 @@ class RunState:
             raise ValueError("a detail must be non-blank text on an unknown run-state")
 
 
-def _read_output(argv: list[str]) -> bytes | None:
+def _read_output(argv: list[str], *, env: dict[str, str] | None = None) -> bytes | None:
     try:
         result = subprocess.run(  # noqa: S603 - both callers use fixed absolute system commands.
-            argv, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=5, check=False
+            argv, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=5, check=False, env=env
         )
     except (OSError, subprocess.SubprocessError):
         return None
@@ -112,30 +116,43 @@ def _load_executable_reader() -> Callable[[int], str | None]:
     return executable
 
 
+def _start_seconds(value: bytes) -> int | None:
+    # macOS ps uses the C locale's date format and emits whole seconds.
+    try:
+        _, month, day, clock, year = value.decode("ascii").split()
+        hour, minute, second = map(int, clock.split(":"))
+        started = datetime(int(year), _MONTHS.index(month) + 1, int(day), hour, minute, second, tzinfo=UTC)
+    except ValueError:
+        return None
+    seconds = int(started.timestamp())
+    return seconds if seconds > 0 else None
+
+
 def snapshot_processes() -> tuple[ProcessInfo, ...] | None:
     """Read the macOS process table and same-user executable paths without arguments."""
     try:
         executable = _load_executable_reader()
     except (OSError, AttributeError):
         return None
-    output = _read_output(["/bin/ps", "-axww", "-o", "pid=,ppid=,uid="])
+    output = _read_output(["/bin/ps", "-axww", "-o", "pid=,ppid=,uid=,lstart="], env={"LC_ALL": "C", "TZ": "UTC0"})
     if output is None:
         return None
 
-    rows: dict[int, tuple[int, int]] = {}
+    rows: dict[int, tuple[int, int, int | None]] = {}
     try:
         for line in output.splitlines():
-            pid, ppid, uid = map(int, line.split())
+            pid_field, ppid_field, uid_field, *stamp = line.split(maxsplit=3)
+            pid, ppid, uid = map(int, (pid_field, ppid_field, uid_field))
             if not 0 < pid <= 2**31 - 1 or ppid < 0 or not -(2**31) <= uid <= _UID_MASK or pid in rows:
                 return None
             # macOS ps prints some unsigned UIDs as signed integers.
-            rows[pid] = (ppid, uid & _UID_MASK)
+            rows[pid] = (ppid, uid & _UID_MASK, _start_seconds(stamp[0]) if stamp else None)
     except ValueError:
         return None
 
     my_uid = os.getuid()
     processes = []
-    for pid, (ppid, uid) in rows.items():
+    for pid, (ppid, uid, started_at) in rows.items():
         path = executable(pid) if uid == my_uid else None
         if uid == my_uid and path is None:
             try:
@@ -144,7 +161,7 @@ def snapshot_processes() -> tuple[ProcessInfo, ...] | None:
                 continue
             except PermissionError:
                 pass
-        processes.append(ProcessInfo(pid, ppid, uid, path))
+        processes.append(ProcessInfo(pid, ppid, uid, path, started_at))
     return tuple(processes)
 
 
@@ -245,6 +262,7 @@ def _direct_matches(
     path_owners: Mapping[int, set[str]],
     service_owners: Mapping[int, set[str]],
     doubts: dict[str, _Uncertainty],
+    processes: Mapping[int, ProcessInfo],
 ) -> tuple[dict[int, tuple[str, MatchedProcess]], set[int]]:
     matches: dict[int, tuple[str, MatchedProcess]] = {}
     ambiguous: set[int] = set()
@@ -257,7 +275,9 @@ def _direct_matches(
                 ambiguous.add(pid)
                 doubts.update(dict.fromkeys(agents, ("shared-with-another-agent", detail)))
             elif pid not in ambiguous:
-                matches.setdefault(pid, (next(iter(agents)), MatchedProcess(pid, via, "exact")))
+                matches.setdefault(
+                    pid, (next(iter(agents)), MatchedProcess(pid, via, "exact", processes[pid].started_at))
+                )
     return matches, ambiguous
 
 
@@ -316,7 +336,7 @@ def compute_run_states(
     }
     paths = _path_owners(candidates, anchors_by_agent)
     services, doubts = _launchd_owners(agents, launchd_pids, by_pid, excluded, uid, paths)
-    direct, ambiguous = _direct_matches(paths, services, doubts)
+    direct, ambiguous = _direct_matches(paths, services, doubts, candidates)
     descended = _descendant_matches(direct, children, (by_pid.keys() - candidates.keys()) | ambiguous)
 
     found: dict[str, list[MatchedProcess]] = defaultdict(list)
@@ -328,7 +348,7 @@ def compute_run_states(
     # A Node agent started by another agent is attributed to its parent as likely.
     # Ancestry identifies the parent, while the child's script identity stays unknown.
     for pid, owner in descended.items():
-        found[owner].append(MatchedProcess(pid, "parent", "likely"))
+        found[owner].append(MatchedProcess(pid, "parent", "likely", by_pid[pid].started_at))
 
     unreadable = opaque = 0
     for pid, process in candidates.items():
