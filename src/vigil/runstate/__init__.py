@@ -173,9 +173,11 @@ def _subtree(root: int, children: Mapping[int, list[int]]) -> set[int]:
     return seen
 
 
-def _path_owners(processes: Mapping[int, ProcessInfo], agents: Sequence[_Agent]) -> dict[int, set[str]]:
+def _path_owners(
+    processes: Mapping[int, ProcessInfo], anchors_by_agent: Mapping[str, tuple[str, ...]]
+) -> dict[int, set[str]]:
     anchors = sorted(
-        ((path, agent.id) for agent in agents for path in agent.anchors),
+        ((path, agent_id) for agent_id, paths in anchors_by_agent.items() for path in paths),
         key=lambda entry: len(entry[0]),
         reverse=True,
     )
@@ -295,7 +297,10 @@ def compute_run_states(
 
     excluded = _subtree(os.getpid() if self_pid is None else self_pid, children)
     candidates = {pid: proc for pid, proc in by_pid.items() if pid not in excluded and proc.uid == uid}
-    paths = _path_owners(candidates, agents)
+    anchors_by_agent = {
+        agent.id: tuple(path for anchor in agent.anchors if (path := anchor.rstrip("/"))) for agent in agents
+    }
+    paths = _path_owners(candidates, anchors_by_agent)
     services, doubts = _launchd_owners(agents, launchd_pids, by_pid, excluded, uid, paths)
     direct, ambiguous = _direct_matches(paths, services, doubts)
     descended = _descendant_matches(direct, children, (by_pid.keys() - candidates.keys()) | ambiguous)
@@ -306,15 +311,17 @@ def compute_run_states(
         found[owner].append(process)
         if process.via == "launchd":
             service_matches.add(owner)
+    # A Node agent started by another agent is attributed to its parent as likely.
+    # Ancestry identifies the parent, while the child's script identity stays unknown.
     for pid, owner in descended.items():
         found[owner].append(MatchedProcess(pid, "parent", "likely"))
 
     unreadable = opaque = 0
     for pid, process in candidates.items():
-        if pid in direct:
+        if pid in direct or pid in descended:
             continue
         if process.executable is None:
-            unreadable += pid not in descended
+            unreadable += 1
         elif _NODE_FAMILY.fullmatch(process.executable.rsplit("/", 1)[-1]):
             opaque += 1
 
@@ -328,7 +335,7 @@ def compute_run_states(
 
         basis = _LAUNCHD if agent.launchd_programs else _PROCESS_TABLE
         reason = doubts.get(agent.id)
-        if not agent.anchors and not agent.launchd_programs:
+        if not anchors_by_agent[agent.id] and not agent.launchd_programs:
             reason = (agent.no_process_reason or "").strip() or "no process anchors or service programs were found"
         elif reason is None and unreadable:
             reason = _count_reason(unreadable, "process", "read")
