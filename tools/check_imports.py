@@ -7,10 +7,11 @@ from pathlib import Path
 
 SRC_STDLIB_ALLOWLIST = frozenset(
     (
-        "__future__ abc argparse base64 bisect calendar collections configparser contextlib copy csv "
-        "dataclasses datetime decimal difflib enum errno fnmatch functools glob hashlib heapq hmac html "
-        "io ipaddress itertools json logging math operator os pathlib platform plistlib posixpath pprint "
-        "re secrets stat string struct sys tempfile textwrap time tomllib types typing unicodedata uuid"
+        "__future__ abc argparse base64 bisect calendar collections collections.abc configparser "
+        "contextlib copy csv dataclasses datetime decimal difflib enum errno fnmatch functools glob "
+        "hashlib heapq hmac html io ipaddress itertools json logging math operator os os.path pathlib "
+        "platform plistlib posixpath pprint re secrets stat string struct sys tempfile textwrap time "
+        "tomllib types typing unicodedata uuid"
     ).split()
 )
 RUNSTATE_ONLY_MODULES = frozenset({"subprocess", "ctypes"})
@@ -77,8 +78,10 @@ def _check_src_target(rel: Path, lineno: int, target: str, current_pkg: str | No
     top = parts[0]
     if top in FORBIDDEN_SRC_AREAS:
         return f"{rel}:{lineno}: src/ may not import '{top}'"
-    if top in RUNSTATE_ONLY_MODULES:
-        return None if current_pkg == "vigil.runstate" else f"{rel}:{lineno}: '{top}' is only allowed in vigil.runstate"
+    if target in RUNSTATE_ONLY_MODULES:
+        return (
+            None if current_pkg == "vigil.runstate" else f"{rel}:{lineno}: '{target}' is only allowed in vigil.runstate"
+        )
     if top == "vigil":
         if current_pkg not in VIGIL_ALLOWED_IMPORTS:
             return f"{rel}:{lineno}: unlisted vigil subpackage '{current_pkg or 'vigil'}' may not import '{target}'"
@@ -86,7 +89,7 @@ def _check_src_target(rel: Path, lineno: int, target: str, current_pkg: str | No
         if target_pkg not in VIGIL_ALLOWED_IMPORTS[current_pkg]:
             return f"{rel}:{lineno}: '{current_pkg}' may not import '{target}'"
         return None
-    if top not in SRC_STDLIB_ALLOWLIST:
+    if target not in SRC_STDLIB_ALLOWLIST:
         return f"{rel}:{lineno}: module '{target}' is not in the src/ stdlib allowlist"
     return None
 
@@ -123,6 +126,12 @@ def _check_src_ast_calls(rel: Path, tree: ast.Module) -> list[str]:
             for alias in node.names:
                 if _is_forbidden_os_attr(alias.name):
                     violations.append(f"{rel}:{node.lineno}: forbidden os import 'os.{alias.name}' in src/")
+        elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module == "logging":
+            for alias in node.names:
+                if alias.name in {"handlers", "config"}:
+                    violations.append(
+                        f"{rel}:{node.lineno}: module 'logging.{alias.name}' is not in the src/ stdlib allowlist"
+                    )
 
     for node in ast.walk(tree):
         if not isinstance(node, ast.Call):
