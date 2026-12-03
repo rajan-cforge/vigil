@@ -1,0 +1,178 @@
+"""The registry entry type: every rule it enforces on its own data."""
+
+from __future__ import annotations
+
+import pytest
+
+from vigil import registry
+from vigil.registry import RegistryEntry
+
+VALID = {
+    "slug": "example-agent",
+    "name": "Example Agent",
+    "install_kind": "app",
+    "tier": "agent",
+    "tier_reason": "Runs commands with the user's permissions.",
+    "tier_basis": "vendor-documentation",
+    "tier_claims": ("K6",),
+    "bundle_ids": ("com.example.agent",),
+}
+
+
+def make(**changes) -> RegistryEntry:
+    return RegistryEntry(**{**VALID, **changes})
+
+
+class TestVocabularies:
+    @pytest.mark.happy
+    def test_vocabularies_match_the_record_format(self):
+        assert registry.TIERS == ("agent", "ai_app")
+        assert registry.TIER_BASES == (
+            "vendor-documentation",
+            "install-observation",
+            "not-read-from-vendor-documentation",
+        )
+        assert registry.INSTALL_KINDS == (
+            "app",
+            "native-program",
+            "package",
+            "browser-extension",
+            "editor-extension",
+            "built-in-feature",
+        )
+        assert registry.BIND_VALUES == ("every-interface", "this-machine-only")
+        assert registry.OCSF_TYPE_IDS == (0, 1, 99)
+        assert registry.PUBLISHERS == ("verified", "not confirmed")
+
+    @pytest.mark.happy
+    def test_flags_are_the_four_in_the_record_format(self):
+        """Closing edit 5 struck the two flags that were facts about one machine."""
+        assert registry.FLAGS == (
+            "serves-models",
+            "reads-other-agents-credentials",
+            "listens-and-reads-screen",
+            "runs-agents-in-containers",
+        )
+
+    @pytest.mark.happy
+    def test_features_are_the_seven_registry_feature_keys(self):
+        assert registry.FEATURES == (
+            "signed-program",
+            "last-opened",
+            "child-processes",
+            "network-connections",
+            "macos-program",
+            "app-declarations",
+            "single-mode",
+        )
+
+
+class TestRegistryEntry:
+    @pytest.mark.happy
+    def test_registry_entry_valid_minimal(self):
+        entry = make()
+        assert entry.flags == () and entry.features == () and entry.team_id == ""
+        assert entry.tier_provisional is False and entry.ocsf_type_id == 0 and entry.default_bind == ()
+
+    @pytest.mark.happy
+    def test_registry_entry_with_every_optional_field(self):
+        entry = make(
+            tier="ai_app",
+            tier_claims=("R19",),
+            tier_provisional=True,
+            tier_provisional_reason="row is PARTLY",
+            tier_ruling="owner ruled agent, 2026-12-02",
+            flags=("serves-models",),
+            features=("signed-program", "last-opened"),
+            team_id="ABCDE12345",
+            publisher="verified",
+            publisher_source="https://example.com/team-id",
+            publisher_note="Stated on the vendor's page.",
+            default_bind=((11434, "this-machine-only"),),
+        )
+        assert entry.publisher == "verified"
+
+    @pytest.mark.happy
+    def test_registry_entry_without_claims_is_provisional(self):
+        assert make(tier_claims=(), tier_provisional=True, tier_provisional_reason="no claims row").tier_provisional
+
+    @pytest.mark.happy
+    def test_registry_entry_team_id_not_confirmed_has_no_source(self):
+        assert make(team_id="ABCDE12345", publisher="not confirmed").publisher_source == ""
+
+    @pytest.mark.happy
+    def test_registry_entry_only_vendor_documentation_may_quote(self):
+        assert '"' in make(tier_reason='Vendor: "runs agents".').tier_reason
+
+    @pytest.mark.happy
+    def test_registry_entry_is_frozen(self):
+        with pytest.raises(AttributeError):
+            make().tier = "ai_app"  # type: ignore[misc]
+
+    @pytest.mark.unhappy
+    @pytest.mark.parametrize(
+        ("changes", "message"),
+        [
+            ({"slug": "Example"}, "slug"),
+            ({"slug": "x"}, "slug"),
+            ({"slug": "app:com.example"}, "slug"),
+            ({"name": ""}, "name"),
+            ({"name": "x" * 121}, "name"),
+            ({"install_kind": "cli"}, "install_kind"),
+            ({"tier": ""}, "tier"),
+            ({"tier": "tool"}, "tier"),
+            ({"tier_reason": " "}, "tier_reason"),
+            ({"tier_reason": "x" * 201}, "tier_reason"),
+            ({"tier_basis": "hearsay"}, "tier_basis"),
+            ({"tier_claims": ("k6",)}, "claim"),
+            ({"tier_claims": ("K6", "K6")}, "claim"),
+            ({"tier_claims": "K6"}, "claim"),
+            ({"tier_claims": ()}, "provisional"),
+            ({"tier_provisional": True}, "provisional"),
+            ({"tier_provisional_reason": "weak"}, "provisional"),
+            ({"tier_provisional": True, "tier_provisional_reason": "x" * 81}, "provisional"),
+            ({"tier_ruling": "owner ruled agent"}, "ruling"),
+            ({"tier_ruling": "Owner ruled agent, 2026-12-02"}, "ruling"),
+            ({"flags": ("holds-accessibility",)}, "flags"),
+            ({"flags": ("serves-models", "serves-models")}, "flags"),
+            ({"features": ("telemetry",)}, "features"),
+            ({"features": ("last-opened", "last-opened")}, "features"),
+            ({"team_id": "abcde12345", "publisher": "not confirmed"}, "team_id"),
+            ({"team_id": "ABCDE1234", "publisher": "not confirmed"}, "team_id"),
+            ({"team_id": "ABCDE12345"}, "publisher"),
+            ({"team_id": "ABCDE12345", "publisher": "trusted"}, "publisher"),
+            ({"team_id": "ABCDE12345", "publisher": "verified"}, "publisher_source"),
+            ({"team_id": "ABCDE12345", "publisher": "verified", "publisher_source": "http://x"}, "publisher_source"),
+            ({"team_id": "ABCDE12345", "publisher": "not confirmed", "publisher_source": "https://x"}, "source"),
+            ({"publisher": "not confirmed"}, "team_id"),
+            ({"publisher_source": "https://example.com"}, "team_id"),
+            ({"publisher_note": "a note"}, "team_id"),
+            ({"team_id": "ABCDE12345", "publisher": "not confirmed", "publisher_note": "x" * 301}, "publisher_note"),
+            ({"ocsf_type_id": 2}, "ocsf"),
+            ({"tier": "ai_app", "ocsf_type_id": 1}, "ocsf"),
+            ({"default_bind": ((0, "this-machine-only"),)}, "port"),
+            ({"default_bind": ((65536, "this-machine-only"),)}, "port"),
+            ({"default_bind": ((80, "localhost"),)}, "bind"),
+            ({"install_kind": "browser-extension"}, "extension"),
+            ({"bundle_ids": ()}, "anchor"),
+            ({"tier_basis": "install-observation", "tier_reason": 'Says "hello".'}, "quote"),
+            ({"tier_basis": "install-observation", "tier_reason": "Says “hello”."}, "quote"),
+            ({"extra_aliases": ("Grok Build",)}, "alias"),
+        ],
+    )
+    def test_registry_entry_refuses_invalid_data(self, changes, message):
+        with pytest.raises(ValueError, match=message):
+            make(**changes)
+
+
+class TestAliases:
+    @pytest.mark.happy
+    def test_aliases_are_derived_ids_then_extra_aliases(self):
+        entry = make(launchd_labels=("com.example.agent",), extra_aliases=("example-renamed",))
+        assert entry.aliases == ("app:com.example.agent", "launchd:com.example.agent", "example-renamed")
+
+    @pytest.mark.unhappy
+    def test_aliases_never_include_the_slug_or_paths(self):
+        entry = make(paths=("{home}/.example/*",), bundle_ids=())
+        assert entry.aliases == ()
+        assert entry.slug not in make().aliases
