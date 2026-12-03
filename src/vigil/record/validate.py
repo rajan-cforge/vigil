@@ -11,6 +11,7 @@ import math
 import re
 from collections.abc import Iterator, Mapping
 
+from vigil.record.rollup import rollup_problems
 from vigil.record.vocab import VOCABULARIES, in_vocabulary
 
 FORMAT = "vigil.record/1.0"
@@ -237,7 +238,28 @@ def _answer(path: str, answer: dict) -> list[str]:
     covered = "coverage" in answer and answer["coverage"] != "partial"
     if covered and not composite and path != _ALWAYS_COVERED:
         problems.append(f"{path}: an answer that is not composite carries coverage only when part was unread")
+    must_cover = composite or (path == _ALWAYS_COVERED and answer.get("strength") != "unknown")
+    if must_cover and "coverage" not in answer:
+        problems.append(f"{path}: a composite answer carries coverage")
+    if (answer.get("coverage") == "partial") != bool(answer.get("missing")):
+        problems.append(f"{path}: partial coverage, and only partial coverage, lists what is missing")
+    if isinstance(value, list):
+        problems.extend(_parts(path, answer["strength"], value))
     return problems
+
+
+def _parts(path: str, whole: object, entries: list) -> list[str]:
+    """Check a list answer against its parts: every entry is a part or none is, and the whole is the weakest."""
+    parts = [entry["strength"] for entry in entries if isinstance(entry, dict) and "strength" in entry]
+    if not parts:
+        return []
+    if len(parts) != len(entries):
+        return [f"{path}: where parts differ every entry states its own strength"]
+    order = VOCABULARIES["strength"]
+    ranks = [order.index(p) if p in order else len(order) for p in (*parts, whole)]
+    if max(ranks[:-1]) != ranks[-1]:
+        return [f"{path}: the strength of the whole is not the weakest part"]
+    return []
 
 
 def _object(path: str, node: dict) -> list[str]:
@@ -387,7 +409,7 @@ def validate_line(line: str) -> list[str]:
         return ["line: not one complete json object"]
     if not isinstance(data, dict):
         return ["line: not one json object"]
-    problems = _common(data) + _agent_type(data) + _item_refused(data)
+    problems = _common(data) + _agent_type(data) + _item_refused(data) + rollup_problems(data)
     nodes = list(_walk(data))
     if max(level for _path, _node, level in nodes) > DEPTH_LIMIT:
         problems.append("line: nested deeper than the limit")
