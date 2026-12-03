@@ -370,3 +370,10 @@ def test_validate_line_parses_a_line_exactly_at_the_size_limit(product: Product)
     """A line of exactly the limit is parsed and checked like any other: a valid one has no problem at all."""
     text = json.dumps(spec.example(2))
     assert product.validate_line(text + " " * (1024 * 1024 - len(text.encode("utf-8")))) == []
+
+
+@pytest.mark.unhappy
+def test_validate_line_reports_text_that_is_not_utf8_without_raising(product: Product) -> None:
+    """A line holding a lone surrogate cannot be UTF-8; it is reported on that alone, not raised."""
+    text = json.dumps(spec.example(2))[:-1] + ', "note": "\ud800"}'
+    assert product.validate_line(text) == ["line: not utf-8 text"]
