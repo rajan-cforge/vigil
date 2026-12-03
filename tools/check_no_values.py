@@ -34,7 +34,7 @@ _CRED_NAME_RE = re.compile(
 _HOME_PATH_RE = re.compile(
     r"(?<![A-Za-z0-9_])(?:/[Uu]sers/[A-Za-z0-9._-]+|/home/[A-Za-z0-9._-]+|[A-Za-z]:[\\/][Uu]sers[\\/][A-Za-z0-9._-]+)"
 )
-_HUNK_RE = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@")
+_HUNK_RE = re.compile(r"^@@ -\d+(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
 _PLACEHOLDERS = ("example", "placeholder", "changeme", "redacted", "dummy", "fake", "your_", "xxx")
 _SKIP_DIRS = frozenset({".git", ".pytest_cache", ".ruff_cache", "__pycache__"})
 
@@ -66,21 +66,30 @@ def parse_diff_added_lines(diff_text: str) -> list[tuple[str, int, str]]:
     """Extract (file_path, new_line_number, line_text) tuples for added lines in a unified diff."""
     results: list[tuple[str, int, str]] = []
     current_file: str | None = None
-    line_no = 0
+    line_no = old_rem = new_rem = 0
     for line in diff_text.splitlines():
-        if line.startswith("+++ "):
-            target = line[4:].strip()
-            current_file = None if target == "/dev/null" else (target[2:] if target.startswith("b/") else target)
-        elif line.startswith("@@ "):
-            match = _HUNK_RE.match(line)
-            line_no = int(match.group(1)) if match is not None else 0
-        elif current_file is None:
+        if old_rem == 0 and new_rem == 0:
+            if line.startswith("+++ "):
+                target = line[4:].strip()
+                current_file = None if target == "/dev/null" else (target[2:] if target.startswith("b/") else target)
+            elif line.startswith("@@ "):
+                match = _HUNK_RE.match(line)
+                if match is not None:
+                    old_rem = int(match.group(1)) if match.group(1) is not None else 1
+                    line_no = int(match.group(2))
+                    new_rem = int(match.group(3)) if match.group(3) is not None else 1
             continue
-        elif line.startswith("+") and not line.startswith("+++"):
-            results.append((current_file, line_no, line[1:]))
+        if line.startswith("+"):
+            if current_file is not None:
+                results.append((current_file, line_no, line[1:]))
             line_no += 1
-        elif not line.startswith("-"):
+            new_rem = max(0, new_rem - 1)
+        elif line.startswith("-"):
+            old_rem = max(0, old_rem - 1)
+        elif line.startswith(" "):
             line_no += 1
+            old_rem = max(0, old_rem - 1)
+            new_rem = max(0, new_rem - 1)
     return results
 
 
