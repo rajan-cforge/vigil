@@ -5,6 +5,7 @@ Imports nothing else from ``vigil`` and never reads the machine (AGENTS.md).
 
 from __future__ import annotations
 
+from vigil.record.rollup import rollup_problems
 from vigil.record.validate import validate_line
 from vigil.record.vocab import RULE_GROUP_PROGRAMS, VOCABULARIES, in_vocabulary
 from vigil.record.write import RecordError, instance_uid, write_record
@@ -15,6 +16,7 @@ __all__ = [
     "RecordError",
     "in_vocabulary",
     "instance_uid",
+    "rollup_problems",
     "validate_line",
     "write_record",
 ]
