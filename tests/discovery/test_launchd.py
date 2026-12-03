@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import os
 import plistlib
+from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
@@ -113,5 +114,69 @@ def test_discover_keeps_launchd_labels_in_unsearched_system_folders_unknown(tmp_
     (agent,) = discover((_entry(_SYSTEM_LABEL),), Roots(home, (), tmp_path / "brew"))
 
     assert agent.installed.state == Tri.UNKNOWN
+    assert agent.installed.reason == "not-looked-at"
+    assert not agent.launchd_programs
+
+
+@pytest.mark.happy
+def test_discover_launchd_reads_only_selected_binary_fields(
+    launch_roots: Roots, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    program = launch_roots.home / "worker"
+    program.touch()
+    argument = b"invented argument fixture"
+    environment_value = b"invented environment fixture"
+    job = _plist(
+        launch_roots.home / "Library" / "LaunchAgents",
+        "renamed.plist",
+        Label=_USER_LABEL,
+        Program=str(program),
+        ProgramArguments=[str(program), argument.decode()],
+        EnvironmentVariables={"FIXTURE_NAME": environment_value.decode()},
+    )
+    data = job.read_bytes()
+    protected = [(data.index(value), data.index(value) + len(value)) for value in (argument, environment_value)]
+    original = os.fdopen
+
+    class GuardedFile:
+        def __init__(self, file):
+            self.file = file
+
+        def seek(self, position, whence=0):
+            return self.file.seek(position, whence)
+
+        def tell(self):
+            return self.file.tell()
+
+        def read(self, count):
+            start = self.file.tell()
+            assert count >= 0
+            assert all(start + count <= first or start >= last for first, last in protected)
+            return self.file.read(count)
+
+    @contextmanager
+    def fixture_fdopen(fd, mode, buffering=-1):
+        with original(fd, mode, buffering) as file:
+            assert buffering == 0
+            yield GuardedFile(file)
+
+    monkeypatch.setattr(os, "fdopen", fixture_fdopen)
+    (agent,) = discover((_entry(_USER_LABEL),), launch_roots)
+
+    assert agent.launchd_programs == {_USER_LABEL: str(program.resolve())}
+
+
+@pytest.mark.unhappy
+def test_discover_does_not_use_launchd_arguments_in_place_of_program(launch_roots: Roots) -> None:
+    program = launch_roots.home / "worker"
+    program.touch()
+    _plist(
+        launch_roots.home / "Library" / "LaunchAgents",
+        f"{_USER_LABEL}.plist",
+        Label=_USER_LABEL,
+        ProgramArguments=[str(program)],
+    )
+    (agent,) = discover((_entry(_USER_LABEL),), launch_roots)
+
     assert agent.installed.reason == "not-looked-at"
     assert not agent.launchd_programs
