@@ -9,12 +9,15 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Literal, Protocol
 
+from vigil.registry import REASONS
+
 _PROCESS_TABLE = ("process-table",)
 _LAUNCHD = ("process-table", "service-registration")
 _UID_MASK = 2**32 - 1
 _NODE_FAMILY = re.compile(r"(?:node|bun|deno)[0-9.]*", re.IGNORECASE)
 _LAUNCHD_PID = re.compile(rb"[1-9][0-9]*|-")
 _LAUNCHD_STATUS = re.compile(rb"-?[0-9]+")
+_Uncertainty = tuple[str, str]
 
 
 class _Agent(Protocol):
@@ -64,17 +67,24 @@ class RunState:
     basis: tuple[str, ...]
     reason: str | None = None
     processes: tuple[MatchedProcess, ...] | None = None
+    detail: str | None = None
 
     def __post_init__(self) -> None:
         if self.state not in ("running", "not-running", "unknown"):
             raise ValueError("invalid run-state")
         if self.state == "unknown":
-            if not (self.reason and self.reason.strip()) or self.strength != "unknown" or self.processes is not None:
-                raise ValueError("unknown run-state requires a reason and unavailable process evidence")
+            if self.reason not in REASONS or self.strength != "unknown" or self.processes is not None:
+                raise ValueError(
+                    "unknown run-state requires a reason code from REASONS and unavailable process evidence"
+                )
         elif self.reason is not None or self.strength != "exact" or self.processes is None:
             raise ValueError("known run-state requires exact process evidence")
         elif bool(self.processes) != (self.state == "running"):
             raise ValueError("process evidence contradicts run-state")
+        if self.detail is not None and not (
+            self.state == "unknown" and isinstance(self.detail, str) and self.detail.strip()
+        ):
+            raise ValueError("a detail must be non-blank text on an unknown run-state")
 
 
 def _read_output(argv: list[str]) -> bytes | None:
@@ -203,13 +213,13 @@ def _launchd_owners(
     excluded: set[int],
     uid: int,
     path_owners: Mapping[int, set[str]],
-) -> tuple[dict[int, set[str]], dict[str, str]]:
+) -> tuple[dict[int, set[str]], dict[str, _Uncertainty]]:
     owners: dict[int, set[str]] = {}
-    doubts: dict[str, str] = {}
+    doubts: dict[str, _Uncertainty] = {}
     for agent in agents:
         if launchd_pids is None:
             if agent.launchd_programs:
-                doubts[agent.id] = "launchd could not be queried"
+                doubts[agent.id] = ("unreadable", "launchd could not be queried")
             continue
         for label, program in agent.launchd_programs.items():
             pid = launchd_pids.get(label)
@@ -217,13 +227,13 @@ def _launchd_owners(
                 continue
             process = processes.get(pid)
             if process is None:
-                doubts[agent.id] = "launchd PID is absent from the process snapshot"
+                doubts[agent.id] = ("no-independent-source", "launchd PID is absent from the process snapshot")
             elif process.uid != uid:
-                doubts[agent.id] = "launchd PID belongs to a different user"
+                doubts[agent.id] = ("no-independent-source", "launchd PID belongs to a different user")
             elif process.executable != program:
-                doubts[agent.id] = "launchd PID has a different executable"
+                doubts[agent.id] = ("no-independent-source", "launchd PID has a different executable")
             elif pid in path_owners and agent.id not in path_owners[pid]:
-                doubts[agent.id] = "launchd PID matches a different agent's executable"
+                doubts[agent.id] = ("no-independent-source", "launchd PID matches a different agent's executable")
             else:
                 owners.setdefault(pid, set()).add(agent.id)
     return owners, doubts
@@ -232,18 +242,18 @@ def _launchd_owners(
 def _direct_matches(
     path_owners: Mapping[int, set[str]],
     service_owners: Mapping[int, set[str]],
-    doubts: dict[str, str],
+    doubts: dict[str, _Uncertainty],
 ) -> tuple[dict[int, tuple[str, MatchedProcess]], set[int]]:
     matches: dict[int, tuple[str, MatchedProcess]] = {}
     ambiguous: set[int] = set()
-    for owners, via, reason in (
+    for owners, via, detail in (
         (path_owners, "exe", "executable matches multiple agents"),
         (service_owners, "launchd", "launchd PID matches multiple agents"),
     ):
         for pid, agents in owners.items():
             if len(agents) > 1:
                 ambiguous.add(pid)
-                doubts.update(dict.fromkeys(agents, reason))
+                doubts.update(dict.fromkeys(agents, ("shared-with-another-agent", detail)))
             elif pid not in ambiguous:
                 matches.setdefault(pid, (next(iter(agents)), MatchedProcess(pid, via, "exact")))
     return matches, ambiguous
@@ -283,12 +293,14 @@ def compute_run_states(
     by_pid = {process.pid: process for process in processes or ()}
     if not processes or len(by_pid) != len(processes):
         if processes is None:
-            reason = "process sweep failed"
+            detail = "process sweep failed"
         elif not processes:
-            reason = "process sweep returned no processes"
+            detail = "process sweep returned no processes"
         else:
-            reason = "process sweep contains duplicate PIDs"
-        return {agent.id: RunState("unknown", "unknown", _PROCESS_TABLE, reason) for agent in agents}
+            detail = "process sweep contains duplicate PIDs"
+        return {
+            agent.id: RunState("unknown", "unknown", _PROCESS_TABLE, "unreadable", detail=detail) for agent in agents
+        }
 
     uid = os.getuid() if uid is None else uid
     children: dict[int, list[int]] = defaultdict(list)
@@ -334,16 +346,17 @@ def compute_run_states(
             continue
 
         basis = _LAUNCHD if agent.launchd_programs else _PROCESS_TABLE
-        reason = doubts.get(agent.id)
+        uncertainty = doubts.get(agent.id)
         if not anchors_by_agent[agent.id] and not agent.launchd_programs:
-            reason = (agent.no_process_reason or "").strip() or "no process anchors or service programs were found"
-        elif reason is None and unreadable:
-            reason = _count_reason(unreadable, "process", "read")
-        elif reason is None and opaque and agent.interpreter_hosted:
-            reason = _count_reason(opaque, "interpreter process", "classified")
-        states[agent.id] = (
-            RunState("unknown", "unknown", basis, reason)
-            if reason
-            else RunState("not-running", "exact", basis, processes=())
-        )
+            detail = (agent.no_process_reason or "").strip() or "no process anchors or service programs were found"
+            uncertainty = ("no-independent-source", detail)
+        elif uncertainty is None and unreadable:
+            uncertainty = ("unreadable", _count_reason(unreadable, "process", "read"))
+        elif uncertainty is None and opaque and agent.interpreter_hosted:
+            uncertainty = ("no-independent-source", _count_reason(opaque, "interpreter process", "classified"))
+        if uncertainty is None:
+            states[agent.id] = RunState("not-running", "exact", basis, processes=())
+        else:
+            reason, detail = uncertainty
+            states[agent.id] = RunState("unknown", "unknown", basis, reason, detail=detail)
     return states
