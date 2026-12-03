@@ -124,11 +124,38 @@ jobs:
           python-version: ${{ matrix.python-version }}
       - name: Install tools from the hashed lock file
         run: python -m pip install --require-hashes -r requirements-dev.lock
-      - name: Tests
+      - name: Tests and branch coverage
         run: |
           set -euo pipefail
           if [ -d tests ]; then
-            python -m pytest
+            if [ -d src/vigil ]; then
+              python -m coverage run --branch --source=src/vigil -m pytest
+              python -m coverage json -o coverage.json
+              python tools/check_coverage.py --src src --report coverage.json
+            else
+              python -m pytest
+              python tools/check_coverage.py --src src
+            fi
           else
             echo "No tests/ directory yet: nothing to run."
           fi
+
+  mutation:
+    name: mutation
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    env:
+      PYTHONPATH: src
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.11"
+      - name: Install tools from the hashed lock file
+        run: python -m pip install --require-hashes -r requirements-dev.lock
+      - name: Mutation testing on sensitive modules
+        run: python tools/check_mutation.py --run
