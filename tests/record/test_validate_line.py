@@ -135,7 +135,10 @@ def _put(line: dict, dotted: str, value: object) -> None:
     node = line
     for parent in parents:
         node = node[int(parent)] if isinstance(node, list) else node[parent]
-    node[key] = value
+    if isinstance(node, list):
+        node[int(key)] = value
+    else:
+        node[key] = value
 
 
 # Breaches of the same kinds that Track B's list does not hold: (label, example, path, value).
@@ -239,7 +242,7 @@ def test_validate_line_accepts_a_project_path_when_project_paths_are_included(pr
     """With project-paths disclosed, a project field holds a path, not a p<N> reference."""
     line = spec.example(1)
     before = product.validate_line(json.dumps(line))
-    line["permissions"]["agent"]["rule_sets"]["value"][1]["project"] = "~/work/app"
+    line["run"]["instances"]["value"][0]["project"] = "~/work/app"
     assert len(product.validate_line(json.dumps(line))) > len(before)
     line["disclosure"]["included"] = ["project-paths"]
     assert product.validate_line(json.dumps(line)) == before
