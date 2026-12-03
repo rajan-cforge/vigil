@@ -98,6 +98,27 @@ def test_check_pins_flags_unpinned_uses_in_workflows_and_actions(tmp_path: Path)
     assert any("action.yml:3:" in v for v in violations)
 
 
+@pytest.mark.unhappy
+def test_check_pins_flags_unparseable_uses_keys_quoted_flow_anchor_alias(tmp_path: Path) -> None:
+    _write_policy(tmp_path)
+    sha = "0123456789abcdef0123456789abcdef01234567"
+    _write(
+        tmp_path / ".github" / "workflows" / "tricky.yml",
+        "jobs:\n"
+        "  build:\n"
+        "    steps:\n"
+        f'      - "uses": actions/checkout@{sha}\n'
+        f"      - 'uses': actions/checkout@{sha}\n"
+        f"      - {{name: x, uses: actions/checkout@{sha}}}\n"
+        f"      - uses: &pinned actions/checkout@{sha}\n"
+        "      - uses: *pinned\n",
+    )
+    violations = check_pins(tmp_path)
+    assert len(violations) == 5
+    for lineno in (4, 5, 6, 7, 8):
+        assert any(f"tricky.yml:{lineno}:" in v for v in violations)
+
+
 @pytest.mark.happy
 def test_main_returns_zero_when_all_actions_pinned(tmp_path: Path) -> None:
     policy = _write_policy(tmp_path)
