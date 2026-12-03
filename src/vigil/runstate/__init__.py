@@ -1,0 +1,333 @@
+from __future__ import annotations
+
+import ctypes
+import os
+import re
+import subprocess
+from collections import defaultdict
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
+from typing import Literal, Protocol
+
+_PROCESS_TABLE = ("process-table",)
+_LAUNCHD = ("process-table", "service-registration")
+_UID_MASK = 2**32 - 1
+_NODE_FAMILY = re.compile(r"(?:node|bun|deno)[0-9.]*", re.IGNORECASE)
+_LAUNCHD_ROW = re.compile(rb"([1-9][0-9]*|-)\t-?[0-9]+\t([^\s]+)")
+
+
+class _Agent(Protocol):
+    """Fields supplied by discovery once its registry entries are resolved."""
+
+    @property
+    def id(self) -> str: ...
+
+    @property
+    def anchors(self) -> tuple[str, ...]: ...
+
+    @property
+    def launchd_programs(self) -> Mapping[str, str]: ...
+
+    @property
+    def interpreter_hosted(self) -> bool: ...
+
+    @property
+    def no_process_reason(self) -> str | None: ...
+
+
+@dataclass(frozen=True)
+class ProcessInfo:
+    """One process's IDs and executable path, with None for an unreadable path."""
+
+    pid: int
+    ppid: int
+    uid: int
+    executable: str | None
+
+
+@dataclass(frozen=True)
+class MatchedProcess:
+    """An attributed PID with the strength and basis of its attribution."""
+
+    pid: int
+    via: Literal["exe", "launchd", "parent"]
+    strength: Literal["exact", "likely"]
+
+
+@dataclass(frozen=True)
+class RunState:
+    """An agent's run-state evidence before projection into a record."""
+
+    state: Literal["running", "not-running", "unknown"]
+    strength: Literal["exact", "unknown"]
+    basis: tuple[str, ...]
+    reason: str | None = None
+    processes: tuple[MatchedProcess, ...] | None = None
+
+    def __post_init__(self) -> None:
+        if self.state not in ("running", "not-running", "unknown"):
+            raise ValueError("invalid run-state")
+        if self.state == "unknown":
+            if not self.reason or self.strength != "unknown" or self.processes is not None:
+                raise ValueError("unknown run-state requires a reason and unavailable process evidence")
+        elif self.reason is not None or self.strength != "exact" or self.processes is None:
+            raise ValueError("known run-state requires exact process evidence")
+        elif bool(self.processes) != (self.state == "running"):
+            raise ValueError("process evidence contradicts run-state")
+
+
+def _read_output(argv: list[str]) -> bytes | None:
+    try:
+        result = subprocess.run(  # noqa: S603 - both callers use fixed absolute system commands.
+            argv, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=5, check=False
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return result.stdout if result.returncode == 0 else None
+
+
+def _load_executable_reader() -> Callable[[int], str | None]:
+    # Darwin proc_pidpath reads the executable vnode's path without consulting argv.
+    pidpath = ctypes.CDLL("/usr/lib/libproc.dylib").proc_pidpath
+    pidpath.argtypes = (ctypes.c_int, ctypes.c_void_p, ctypes.c_uint32)
+    pidpath.restype = ctypes.c_int
+
+    def executable(pid: int) -> str | None:
+        buffer = ctypes.create_string_buffer(4096)  # Darwin PROC_PIDPATHINFO_MAXSIZE
+        if pidpath(pid, buffer, len(buffer)) > 0 and buffer.value.startswith(b"/"):
+            return os.fsdecode(buffer.value)
+        return None
+
+    return executable
+
+
+def snapshot_processes() -> tuple[ProcessInfo, ...] | None:
+    """Read the macOS process table and same-user executable paths without arguments."""
+    try:
+        executable = _load_executable_reader()
+    except (OSError, AttributeError):
+        return None
+    output = _read_output(["/bin/ps", "-axww", "-o", "pid=,ppid=,uid="])
+    if output is None:
+        return None
+
+    rows: dict[int, tuple[int, int]] = {}
+    try:
+        for line in output.splitlines():
+            pid, ppid, uid = map(int, line.split())
+            if not 0 < pid <= 2**31 - 1 or ppid < 0 or not -(2**31) <= uid <= _UID_MASK or pid in rows:
+                return None
+            # macOS ps prints some unsigned UIDs as signed integers.
+            rows[pid] = (ppid, uid & _UID_MASK)
+    except ValueError:
+        return None
+
+    my_uid = os.getuid()
+    return tuple(
+        ProcessInfo(pid, ppid, uid, executable(pid) if uid == my_uid else None) for pid, (ppid, uid) in rows.items()
+    )
+
+
+def snapshot_launchd_pids() -> dict[str, int] | None:
+    """Read running launchd labels and their PIDs, or return None on a failed query."""
+    output = _read_output(["/bin/launchctl", "list"])
+    if output is None:
+        return None
+    lines = output.splitlines()
+    if not lines or lines[0] != b"PID\tStatus\tLabel":
+        return None
+
+    jobs: dict[str, int | None] = {}
+    try:
+        for line in lines[1:]:
+            match = _LAUNCHD_ROW.fullmatch(line)
+            if match is None:
+                return None
+            raw_pid, raw_label = match.groups()
+            label = raw_label.decode()
+            if label in jobs:
+                return None
+            jobs[label] = None if raw_pid == b"-" else int(raw_pid)
+    except ValueError:
+        return None
+    return {label: pid for label, pid in jobs.items() if pid is not None}
+
+
+def _subtree(root: int, children: Mapping[int, list[int]]) -> set[int]:
+    seen: set[int] = set()
+    pending = [root]
+    while pending:
+        pid = pending.pop()
+        if pid not in seen:
+            seen.add(pid)
+            pending.extend(children.get(pid, ()))
+    return seen
+
+
+def _path_owners(processes: Mapping[int, ProcessInfo], agents: Sequence[_Agent]) -> dict[int, set[str]]:
+    anchors = sorted(
+        ((path, agent.id) for agent in agents for path in agent.anchors),
+        key=lambda entry: len(entry[0]),
+        reverse=True,
+    )
+    owners: dict[int, set[str]] = {}
+    for pid, process in processes.items():
+        path = process.executable
+        if path is None:
+            continue
+        best = 0
+        for anchor, agent_id in anchors:
+            if len(anchor) < best:
+                break
+            if path == anchor or path.startswith(anchor + "/"):
+                owners.setdefault(pid, set()).add(agent_id)
+                best = len(anchor)
+    return owners
+
+
+def _launchd_owners(
+    agents: Sequence[_Agent],
+    launchd_pids: Mapping[str, int] | None,
+    processes: Mapping[int, ProcessInfo],
+    excluded: set[int],
+    uid: int,
+    path_owners: Mapping[int, set[str]],
+) -> tuple[dict[int, set[str]], dict[str, str]]:
+    owners: dict[int, set[str]] = {}
+    doubts: dict[str, str] = {}
+    for agent in agents:
+        if launchd_pids is None:
+            if agent.launchd_programs:
+                doubts[agent.id] = "launchd could not be queried"
+            continue
+        for label, program in agent.launchd_programs.items():
+            pid = launchd_pids.get(label)
+            if pid is None or pid in excluded:
+                continue
+            process = processes.get(pid)
+            if process is None:
+                doubts[agent.id] = "launchd PID is absent from the process snapshot"
+            elif process.uid != uid:
+                doubts[agent.id] = "launchd PID belongs to a different user"
+            elif process.executable != program:
+                doubts[agent.id] = "launchd PID has a different executable"
+            elif pid in path_owners and agent.id not in path_owners[pid]:
+                doubts[agent.id] = "launchd PID matches a different agent's executable"
+            else:
+                owners.setdefault(pid, set()).add(agent.id)
+    return owners, doubts
+
+
+def _direct_matches(
+    path_owners: Mapping[int, set[str]],
+    service_owners: Mapping[int, set[str]],
+    doubts: dict[str, str],
+) -> tuple[dict[int, tuple[str, MatchedProcess]], set[int]]:
+    matches: dict[int, tuple[str, MatchedProcess]] = {}
+    ambiguous: set[int] = set()
+    for owners, via, reason in (
+        (path_owners, "exe", "executable matches multiple agents"),
+        (service_owners, "launchd", "launchd PID matches multiple agents"),
+    ):
+        for pid, agents in owners.items():
+            if len(agents) > 1:
+                ambiguous.add(pid)
+                doubts.update(dict.fromkeys(agents, reason))
+            elif pid not in ambiguous:
+                matches.setdefault(pid, (next(iter(agents)), MatchedProcess(pid, via, "exact")))
+    return matches, ambiguous
+
+
+def _descendant_matches(
+    direct: Mapping[int, tuple[str, MatchedProcess]],
+    children: Mapping[int, list[int]],
+    blocked: set[int],
+) -> dict[int, str]:
+    descended: dict[int, str] = {}
+    for root, (owner, _) in direct.items():
+        pending = list(children.get(root, ()))
+        while pending:
+            pid = pending.pop()
+            if pid in blocked or pid in direct or pid in descended:
+                continue
+            descended[pid] = owner
+            pending.extend(children.get(pid, ()))
+    return descended
+
+
+def _count_reason(count: int, noun: str, predicate: str) -> str:
+    plural = "" if count == 1 else "es"
+    return f"{count} {noun}{plural} could not be {predicate}"
+
+
+def compute_run_states(
+    agents: Sequence[_Agent],
+    processes: Sequence[ProcessInfo] | None,
+    launchd_pids: Mapping[str, int] | None = None,
+    *,
+    self_pid: int | None = None,
+    uid: int | None = None,
+) -> dict[str, RunState]:
+    """Match one process snapshot against discovered agent paths and service programs."""
+    by_pid = {process.pid: process for process in processes or ()}
+    if not processes or len(by_pid) != len(processes):
+        if processes is None:
+            reason = "process sweep failed"
+        elif not processes:
+            reason = "process sweep returned no processes"
+        else:
+            reason = "process sweep contains duplicate PIDs"
+        return {agent.id: RunState("unknown", "unknown", _PROCESS_TABLE, reason) for agent in agents}
+
+    uid = os.getuid() if uid is None else uid
+    children: dict[int, list[int]] = defaultdict(list)
+    for pid, process in by_pid.items():
+        children[process.ppid].append(pid)
+
+    excluded = _subtree(os.getpid() if self_pid is None else self_pid, children)
+    candidates = {pid: proc for pid, proc in by_pid.items() if pid not in excluded and proc.uid == uid}
+    paths = _path_owners(candidates, agents)
+    services, doubts = _launchd_owners(agents, launchd_pids, by_pid, excluded, uid, paths)
+    direct, ambiguous = _direct_matches(paths, services, doubts)
+    descended = _descendant_matches(direct, children, (by_pid.keys() - candidates.keys()) | ambiguous)
+
+    found: dict[str, list[MatchedProcess]] = defaultdict(list)
+    service_matches = set()
+    for owner, process in direct.values():
+        found[owner].append(process)
+        if process.via == "launchd":
+            service_matches.add(owner)
+    for pid, owner in descended.items():
+        found[owner].append(MatchedProcess(pid, "parent", "likely"))
+
+    unreadable = opaque = 0
+    for pid, process in candidates.items():
+        if pid in direct:
+            continue
+        if process.executable is None:
+            unreadable += pid not in descended
+        elif _NODE_FAMILY.fullmatch(process.executable.rsplit("/", 1)[-1]):
+            opaque += 1
+
+    states = {}
+    for agent in agents:
+        matches = tuple(sorted(found[agent.id], key=lambda process: process.pid))
+        if matches:
+            basis = _LAUNCHD if agent.id in service_matches else _PROCESS_TABLE
+            states[agent.id] = RunState("running", "exact", basis, processes=matches)
+            continue
+
+        basis = _LAUNCHD if agent.launchd_programs else _PROCESS_TABLE
+        reason = doubts.get(agent.id)
+        if not agent.anchors and not agent.launchd_programs:
+            reason = agent.no_process_reason or "no process anchors or service programs were found"
+        elif reason is None and unreadable:
+            reason = _count_reason(unreadable, "process", "read")
+        elif reason is None and opaque and agent.interpreter_hosted:
+            reason = _count_reason(opaque, "interpreter process", "classified")
+        states[agent.id] = (
+            RunState("unknown", "unknown", basis, reason)
+            if reason
+            else RunState("not-running", "exact", basis, processes=())
+        )
+    return states
