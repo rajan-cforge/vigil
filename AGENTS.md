@@ -40,8 +40,8 @@ src/vigil/
   record/      vocabularies, line validator, file reader, writer, disclosure rules
   scan/        write_scan: runs the readers and hands findings to the writer
   runstate/    process and launchd snapshot; which known agents are running
-  discovery/   later: which registry entries are installed
-  readers/     later: one scan module per reader
+  discovery/   which registry entries are installed, and where
+  readers/     one module per reader; each returns answers for one part of a record
 tools/         CI checks (standard library scripts)
 tests/<package>/   mirrors src/vigil/<package>/
 ```
@@ -58,6 +58,15 @@ tests/<package>/   mirrors src/vigil/<package>/
   `vigil.scan`.
 - `vigil.runstate` imports `vigil.registry` only. It is the one package allowed
   `subprocess`: argument lists, a timeout on every call, never `shell=True`.
+- `vigil.discovery` imports `vigil.registry` only. It reads file names, bundle and
+  launchd property lists and version metadata; never a settings file's contents.
+- `vigil.readers` imports `vigil.registry` and `vigil.record.vocab` only. A reader takes
+  the discovered agent and the paths to read, and returns a mapping from record field path
+  (for example `permissions.agent.rule_sets`) to an answer object in the record format's
+  shape. It never returns or logs a rule's text, a name the disclosure rules hold back, or
+  a credential value (INV-A).
+- Neither `vigil.discovery` nor `vigil.readers` runs programs or reads process arguments
+  or environments.
 - `src/` never imports `tools/` or `tests/`; `tools/` never imports `src/` (it reads files
   as text or syntax trees).
 - In every Python file, the first statement after the module docstring is
@@ -69,8 +78,8 @@ tests/<package>/   mirrors src/vigil/<package>/
 | Owner | Owns (code and its tests) |
 | --- | --- |
 | Claude | `src/vigil/registry/`, `src/vigil/record/` (writer and validator, with the reader), `src/vigil/scan/`, `tests/scan/`, `tests/__init__.py` (empty; no other agent adds it) |
-| Codex | `src/vigil/runstate/` |
-| Antigravity | `tools/`, `.github/workflows/ci.yml` |
+| Codex | `src/vigil/runstate/`, `src/vigil/discovery/` |
+| Antigravity | `tools/`, `.github/workflows/ci.yml`, `src/vigil/readers/` |
 | The owner | Everything else: `AGENTS.md`, `CLAUDE.md`, `docs/`, `pyproject.toml`, `requirements-dev.*`, `CODEOWNERS`, `.github/review-gate/` |
 
 An agent edits only what it owns. A needed change elsewhere goes in its report as a request.
