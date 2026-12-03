@@ -134,8 +134,16 @@ def test_discover_launchd_reads_only_selected_binary_fields(
         ProgramArguments=[str(program), argument.decode()],
         EnvironmentVariables={"FIXTURE_NAME": environment_value.decode()},
     )
+    _guard_payload_reads(monkeypatch, job, argument, environment_value)
+
+    (agent,) = discover((_entry(_USER_LABEL),), launch_roots)
+
+    assert agent.launchd_programs == {_USER_LABEL: str(program.resolve())}
+
+
+def _guard_payload_reads(monkeypatch: pytest.MonkeyPatch, job: Path, *payloads: bytes) -> None:
     data = job.read_bytes()
-    protected = [(data.index(value), data.index(value) + len(value)) for value in (argument, environment_value)]
+    protected = [(data.index(value), data.index(value) + len(value)) for value in payloads]
     original = os.fdopen
 
     class GuardedFile:
@@ -161,9 +169,39 @@ def test_discover_launchd_reads_only_selected_binary_fields(
             yield GuardedFile(file)
 
     monkeypatch.setattr(os, "fdopen", fixture_fdopen)
+
+
+@pytest.mark.happy
+def test_discover_reads_xml_launchd_metadata_without_other_fields(launch_roots: Roots) -> None:
+    program = launch_roots.home / "worker & utility"
+    program.touch()
+    job = launch_roots.home / "Library" / "LaunchAgents" / "renamed.plist"
+    job.write_bytes(plistlib.dumps({"Label": _USER_LABEL, "Program": str(program)}, fmt=plistlib.FMT_XML))
+
     (agent,) = discover((_entry(_USER_LABEL),), launch_roots)
 
+    assert agent.installed == TriValue(Tri.YES)
     assert agent.launchd_programs == {_USER_LABEL: str(program.resolve())}
+
+
+@pytest.mark.unhappy
+def test_discover_leaves_xml_unknown_without_reading_opaque_values(
+    launch_roots: Roots, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    environment_value = b"invented environment fixture"
+    job = launch_roots.home / "Library" / "LaunchAgents" / f"{_USER_LABEL}.plist"
+    job.write_bytes(
+        plistlib.dumps(
+            {"EnvironmentVariables": {"FIXTURE_NAME": environment_value.decode()}, "Label": _USER_LABEL},
+            fmt=plistlib.FMT_XML,
+        )
+    )
+    _guard_payload_reads(monkeypatch, job, environment_value)
+
+    (agent,) = discover((_entry(_USER_LABEL),), launch_roots)
+
+    assert agent.installed.reason == "not-looked-at"
+    assert not agent.launchd_programs
 
 
 @pytest.mark.unhappy
