@@ -5,11 +5,19 @@ import ast
 import sys
 from pathlib import Path
 
-FORBIDDEN_SRC_MODULES = frozenset({"socket", "http", "urllib", "ssl", "pickle", "_pickle"})
+SRC_STDLIB_ALLOWLIST = frozenset(
+    (
+        "__future__ abc argparse base64 bisect calendar collections configparser contextlib copy csv "
+        "dataclasses datetime decimal difflib enum errno fnmatch functools glob hashlib heapq hmac html "
+        "io ipaddress itertools json logging math operator os pathlib platform plistlib posixpath pprint "
+        "re secrets stat string struct sys tempfile textwrap time tomllib types typing unicodedata uuid"
+    ).split()
+)
+RUNSTATE_ONLY_MODULES = frozenset({"subprocess", "ctypes"})
 FORBIDDEN_SRC_AREAS = frozenset({"tools", "tests"})
 FORBIDDEN_TOOLS_AREAS = frozenset({"src", "vigil", "tests"})
-FORBIDDEN_CALLS = frozenset({"eval", "exec"})
-SUBPROCESS_ALLOWED_PACKAGES = frozenset({"vigil.runstate"})
+FORBIDDEN_CALLS = frozenset({"eval", "exec", "__import__"})
+FORBIDDEN_OS_ATTRS = frozenset({"system", "popen", "fork", "forkpty"})
 VIGIL_ALLOWED_IMPORTS: dict[str, frozenset[str]] = {
     "vigil.registry": frozenset({"vigil.registry"}),
     "vigil.record": frozenset({"vigil.record"}),
@@ -17,20 +25,18 @@ VIGIL_ALLOWED_IMPORTS: dict[str, frozenset[str]] = {
 }
 
 
+def _is_forbidden_os_attr(name: str) -> bool:
+    return name in FORBIDDEN_OS_ATTRS or name.startswith(("exec", "spawn"))
+
+
 def _module_package_parts(path: Path, root: Path) -> list[str]:
-    rel = path.relative_to(root).with_suffix("")
-    parts = list(rel.parts)
-    if parts and parts[-1] == "__init__":
-        return parts[:-1]
+    parts = list(path.relative_to(root).with_suffix("").parts)
     return parts[:-1]
 
 
 def _vigil_subpackage(path: Path, root: Path) -> str | None:
-    rel = path.relative_to(root).with_suffix("")
-    parts = rel.parts
-    if len(parts) >= 2 and parts[0] == "vigil":
-        return f"vigil.{parts[1]}"
-    return None
+    parts = path.relative_to(root).with_suffix("").parts
+    return f"vigil.{parts[1]}" if len(parts) >= 2 and parts[0] == "vigil" else None
 
 
 def _resolve_relative(package_parts: list[str], level: int, module: str | None) -> str | None:
@@ -40,9 +46,7 @@ def _resolve_relative(package_parts: list[str], level: int, module: str | None) 
     if drop > len(package_parts):
         return None
     base = package_parts[: len(package_parts) - drop]
-    if module:
-        return ".".join([*base, *module.split(".")])
-    return ".".join(base)
+    return ".".join([*base, *module.split(".")]) if module else ".".join(base)
 
 
 def _iter_import_targets(tree: ast.Module, package_parts: list[str]) -> list[tuple[int, str]]:
@@ -55,8 +59,7 @@ def _iter_import_targets(tree: ast.Module, package_parts: list[str]) -> list[tup
             resolved = _resolve_relative(package_parts, node.level, node.module)
             if resolved is None:
                 targets.append((node.lineno, "<invalid-relative-import>"))
-                continue
-            if resolved == "vigil":
+            elif resolved == "vigil":
                 for alias in node.names:
                     targets.append((node.lineno, f"vigil.{alias.name}"))
             elif resolved:
@@ -74,19 +77,17 @@ def _check_src_target(rel: Path, lineno: int, target: str, current_pkg: str | No
     top = parts[0]
     if top in FORBIDDEN_SRC_AREAS:
         return f"{rel}:{lineno}: src/ may not import '{top}'"
-    if top in FORBIDDEN_SRC_MODULES:
-        return f"{rel}:{lineno}: forbidden module '{target}' in src/"
-    if top == "subprocess" and current_pkg not in SUBPROCESS_ALLOWED_PACKAGES:
-        return f"{rel}:{lineno}: 'subprocess' is only allowed in vigil.runstate"
+    if top in RUNSTATE_ONLY_MODULES:
+        return None if current_pkg == "vigil.runstate" else f"{rel}:{lineno}: '{top}' is only allowed in vigil.runstate"
     if top == "vigil":
-        if current_pkg in VIGIL_ALLOWED_IMPORTS:
-            allowed = VIGIL_ALLOWED_IMPORTS[current_pkg]
-            target_pkg = f"vigil.{parts[1]}" if len(parts) >= 2 else "vigil"
-            if target_pkg not in allowed:
-                return f"{rel}:{lineno}: '{current_pkg}' may not import '{target}'"
+        if current_pkg not in VIGIL_ALLOWED_IMPORTS:
+            return f"{rel}:{lineno}: unlisted vigil subpackage '{current_pkg or 'vigil'}' may not import '{target}'"
+        target_pkg = f"vigil.{parts[1]}" if len(parts) >= 2 else "vigil"
+        if target_pkg not in VIGIL_ALLOWED_IMPORTS[current_pkg]:
+            return f"{rel}:{lineno}: '{current_pkg}' may not import '{target}'"
         return None
-    if top not in sys.stdlib_module_names:
-        return f"{rel}:{lineno}: non-stdlib import '{target}' in src/"
+    if top not in SRC_STDLIB_ALLOWLIST:
+        return f"{rel}:{lineno}: module '{target}' is not in the src/ stdlib allowlist"
     return None
 
 
@@ -101,21 +102,41 @@ def _check_tools_target(rel: Path, lineno: int, target: str) -> str | None:
     return None
 
 
-def _check_forbidden_calls(rel: Path, tree: ast.Module) -> list[str]:
+def _check_src_ast_calls(rel: Path, tree: ast.Module) -> list[str]:
+    os_aliases = {"os"}
+    importlib_aliases = {"importlib"}
+    builtins_aliases = {"builtins"}
     violations: list[str] = []
+
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                bound = alias.asname or alias.name
+                if alias.name == "os":
+                    os_aliases.add(bound)
+                elif alias.name == "importlib":
+                    importlib_aliases.add(bound)
+                elif alias.name == "builtins":
+                    builtins_aliases.add(bound)
+        elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module == "os":
+            for alias in node.names:
+                if _is_forbidden_os_attr(alias.name):
+                    violations.append(f"{rel}:{node.lineno}: forbidden os import 'os.{alias.name}' in src/")
+
     for node in ast.walk(tree):
         if not isinstance(node, ast.Call):
             continue
         func = node.func
         if isinstance(func, ast.Name) and func.id in FORBIDDEN_CALLS:
             violations.append(f"{rel}:{node.lineno}: forbidden call '{func.id}' in src/")
-        elif (
-            isinstance(func, ast.Attribute)
-            and isinstance(func.value, ast.Name)
-            and func.value.id == "builtins"
-            and func.attr in FORBIDDEN_CALLS
-        ):
-            violations.append(f"{rel}:{node.lineno}: forbidden call 'builtins.{func.attr}' in src/")
+        elif isinstance(func, ast.Attribute) and isinstance(func.value, ast.Name):
+            base, attr = func.value.id, func.attr
+            if base in builtins_aliases and attr in FORBIDDEN_CALLS:
+                violations.append(f"{rel}:{node.lineno}: forbidden call 'builtins.{attr}' in src/")
+            elif base in importlib_aliases and attr == "import_module":
+                violations.append(f"{rel}:{node.lineno}: forbidden call 'importlib.import_module' in src/")
+            elif base in os_aliases and _is_forbidden_os_attr(attr):
+                violations.append(f"{rel}:{node.lineno}: forbidden call 'os.{attr}' in src/")
     return violations
 
 
@@ -129,16 +150,17 @@ def check_file_imports(path: Path, root: Path, *, area: str) -> list[str]:
     except SyntaxError as exc:
         return [f"{rel}:{exc.lineno}: syntax error: {exc.msg}"]
 
-    package_parts = _module_package_parts(path, root)
-    targets = _iter_import_targets(tree, package_parts)
+    targets = _iter_import_targets(tree, _module_package_parts(path, root))
     violations: list[str] = []
     if area == "src":
         current_pkg = _vigil_subpackage(path, root)
+        if current_pkg is not None and current_pkg not in VIGIL_ALLOWED_IMPORTS:
+            violations.append(f"{rel}:1: unlisted vigil subpackage '{current_pkg}' is not in VIGIL_ALLOWED_IMPORTS")
         for lineno, target in targets:
             msg = _check_src_target(rel, lineno, target, current_pkg)
             if msg is not None:
                 violations.append(msg)
-        violations.extend(_check_forbidden_calls(rel, tree))
+        violations.extend(_check_src_ast_calls(rel, tree))
     else:
         for lineno, target in targets:
             msg = _check_tools_target(rel, lineno, target)
