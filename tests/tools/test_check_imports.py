@@ -54,11 +54,16 @@ def test_check_file_imports_allows_allowlisted_stdlib_and_permitted_boundaries(t
         "from vigil.record import vocab\n"
         "from .rules import group_rule\n",
     )
+    scan = _write(
+        src / "vigil" / "scan" / "runner.py",
+        "from __future__ import annotations\nimport vigil.registry\nfrom vigil.readers import claude_code\n",
+    )
     assert check_file_imports(reg, src, area="src") == []
     assert check_file_imports(rec, src, area="src") == []
     assert check_file_imports(run, src, area="src") == []
     assert check_file_imports(disc, src, area="src") == []
     assert check_file_imports(rdr, src, area="src") == []
+    assert check_file_imports(scan, src, area="src") == []
 
 
 @pytest.mark.unhappy
@@ -241,6 +246,99 @@ def test_check_file_imports_enforces_discovery_and_readers_boundaries_and_no_env
         "sys.orig_argv",
     ):
         assert token in rdr_text
+
+
+@pytest.mark.unhappy
+def test_check_file_imports_refuses_plain_vigil_import_outside_scan(tmp_path: Path) -> None:
+    src = tmp_path / "src"
+    rdr = _write(
+        src / "vigil" / "readers" / "plain.py",
+        "from __future__ import annotations\n"
+        "import vigil.record.vocab\n"
+        "import vigil.registry as reg\n"
+        "def f() -> object:\n"
+        "    return (vigil.record.vocab, reg)\n",
+    )
+    disc = _write(
+        src / "vigil" / "discovery" / "plain.py",
+        "from __future__ import annotations\nimport vigil.registry\n",
+    )
+    rdr_v = check_file_imports(rdr, src, area="src")
+    disc_v = check_file_imports(disc, src, area="src")
+    assert len(rdr_v) == 2
+    assert any("vigil.record.vocab" in v and "from ... import" in v for v in rdr_v)
+    assert any("vigil.registry" in v and "from ... import" in v for v in rdr_v)
+    assert len(disc_v) == 1
+    assert "vigil.registry" in disc_v[0]
+
+
+@pytest.mark.unhappy
+def test_check_file_imports_refuses_expandvars_expanduser_exec_path_and_path_home(tmp_path: Path) -> None:
+    src = tmp_path / "src"
+    bad_disc = _write(
+        src / "vigil" / "discovery" / "env_home.py",
+        "from __future__ import annotations\n"
+        "import os\n"
+        "import os.path as op\n"
+        "import pathlib\n"
+        "import pathlib as pl\n"
+        "import posixpath\n"
+        "import posixpath as pp\n"
+        "from os import get_exec_path, path as os_path\n"
+        "from os.path import expanduser, expandvars\n"
+        "from pathlib import Path, PosixPath\n"
+        "from posixpath import expanduser as p_eu, expandvars as p_ev\n"
+        "def f(p: Path) -> object:\n"
+        "    return (\n"
+        "        os.get_exec_path(),\n"
+        "        os.path.expandvars('$A'),\n"
+        "        os.path.expanduser('~'),\n"
+        "        op.expandvars('$B'),\n"
+        "        os_path.expanduser('~'),\n"
+        "        posixpath.expandvars('$C'),\n"
+        "        pp.expanduser('~'),\n"
+        "        pathlib.Path.home(),\n"
+        "        pl.PosixPath.home(),\n"
+        "        Path.home(),\n"
+        "        PosixPath.home(),\n"
+        "        p.expanduser(),\n"
+        "        get_exec_path,\n"
+        "        expanduser,\n"
+        "        expandvars,\n"
+        "        p_eu,\n"
+        "        p_ev,\n"
+        "    )\n",
+    )
+    bad_rdr = _write(
+        src / "vigil" / "readers" / "env_home.py",
+        "from __future__ import annotations\n"
+        "import os as _os\n"
+        "from pathlib import Path as P\n"
+        "def g() -> object:\n"
+        "    return (_os.get_exec_path(), _os.path.expandvars('$X'), _os.path.expanduser('~'), P.home())\n",
+    )
+    disc_v = check_file_imports(bad_disc, src, area="src")
+    disc_text = "\n".join(disc_v)
+    assert len(disc_v) >= 16
+    for token in ("os.get_exec_path", "expandvars", "expanduser", "Path.home", "PosixPath.home"):
+        assert token in disc_text
+
+    rdr_v = check_file_imports(bad_rdr, src, area="src")
+    rdr_text = "\n".join(rdr_v)
+    assert len(rdr_v) == 4
+    for token in ("os.get_exec_path", "expandvars", "expanduser", "Path.home"):
+        assert token in rdr_text
+
+    # Regular packages (outside discovery/readers) may still use pathlib.Path.home() and os.path.expanduser.
+    ok_rec = _write(
+        src / "vigil" / "record" / "ok_home.py",
+        "from __future__ import annotations\n"
+        "import os\n"
+        "from pathlib import Path\n"
+        "def h() -> tuple[str, Path]:\n"
+        "    return (os.path.expanduser('~'), Path.home())\n",
+    )
+    assert check_file_imports(ok_rec, src, area="src") == []
 
 
 @pytest.mark.unhappy
