@@ -26,7 +26,7 @@ VIGIL_ALLOWED_IMPORTS: dict[str, frozenset[str]] = {
 
 
 def _is_forbidden_os_attr(name: str) -> bool:
-    return name in FORBIDDEN_OS_ATTRS or name.startswith(("exec", "spawn"))
+    return name in FORBIDDEN_OS_ATTRS or name.startswith(("exec", "spawn", "posix_spawn"))
 
 
 def _module_package_parts(path: Path, root: Path) -> list[str]:
