@@ -43,8 +43,9 @@ def registry():
     ]
 
 
-def _process(pid, executable, parent=1, uid=USER):
-    return ProcessInfo(pid, parent, uid, executable)
+def _process(pid, executable, parent=1, uid=USER, started_at=None):
+    start = {} if started_at is None else {"started_at": started_at}
+    return ProcessInfo(pid, parent, uid, executable, **start)
 
 
 def _compute(registry, procs, launchd=None, self_pid=99):
@@ -218,12 +219,13 @@ def test_snapshot_processes_process_info_has_only_numeric_ids_and_executable_pat
     seen = []
 
     def fake_run(argv, **options):
-        assert argv == ["/bin/ps", "-axww", "-o", "pid=,ppid=,uid="]
+        assert argv == ["/bin/ps", "-axww", "-o", "pid=,ppid=,uid=,lstart="]
         assert options == {
             "stdout": subprocess.PIPE,
             "stderr": subprocess.DEVNULL,
             "timeout": 5,
             "check": False,
+            "env": {"LC_ALL": "C", "TZ": "UTC0"},
         }
         return subprocess.CompletedProcess(argv, 0, b" 1 0 0\n 10 1 501\n 11 10 501\n 12 10 501\n 13 1 -2\n")
 
@@ -258,7 +260,8 @@ def test_snapshot_processes_process_info_omits_exited_pids_and_keeps_unreadable_
             raise PermissionError
 
     monkeypatch.setattr(runstate, "_load_executable_reader", lambda: lambda pid: APP if pid == 13 else None)
-    monkeypatch.setattr(runstate, "_read_output", lambda _argv: b"1 0 0\n10 1 501\n11 1 501\n12 1 501\n13 1 501")
+    stdout = b"1 0 0\n10 1 501\n11 1 501\n12 1 501\n13 1 501"
+    monkeypatch.setattr(runstate, "_read_output", lambda _argv, **_options: stdout)
     monkeypatch.setattr(runstate.os, "getuid", lambda: USER)
     monkeypatch.setattr(runstate.os, "kill", fake_kill)
     assert runstate.snapshot_processes() == (IDLE, _process(11, None), _process(12, None), _process(13, APP))
@@ -281,7 +284,7 @@ def test_snapshot_processes_process_info_omits_exited_pids_and_keeps_unreadable_
 )
 def test_snapshot_processes_malformed_or_empty(monkeypatch, stdout):
     monkeypatch.setattr(runstate, "_load_executable_reader", lambda: lambda _pid: None)
-    monkeypatch.setattr(runstate, "_read_output", lambda _argv: stdout)
+    monkeypatch.setattr(runstate, "_read_output", lambda _argv, **_options: stdout)
     expected = () if not stdout else None
     assert runstate.snapshot_processes() == expected
 
@@ -314,7 +317,7 @@ def test_snapshot_processes_libproc_returns_path_only(monkeypatch):
         return FakeLibproc()
 
     monkeypatch.setattr(runstate.ctypes, "CDLL", fake_cdll)
-    monkeypatch.setattr(runstate, "_read_output", lambda _argv: b"10 1 501\n11 1 501\n12 1 501")
+    monkeypatch.setattr(runstate, "_read_output", lambda _argv, **_options: b"10 1 501\n11 1 501\n12 1 501")
     monkeypatch.setattr(runstate.os, "getuid", lambda: USER)
     monkeypatch.setattr(runstate.os, "kill", lambda _pid, _signal: None)
     assert runstate.snapshot_processes() == (
@@ -366,7 +369,7 @@ def test_snapshot_launchd_pids_parses_running_jobs(monkeypatch, stdout, expected
 )
 def test_snapshot_launchd_pids_rejects_malformed_rows(monkeypatch, rows):
     stdout = b"PID\tStatus\tLabel\n" + rows if rows else b""
-    monkeypatch.setattr(runstate, "_read_output", lambda _argv: stdout)
+    monkeypatch.setattr(runstate, "_read_output", lambda _argv, **_options: stdout)
     assert runstate.snapshot_launchd_pids() is None
 
 
@@ -497,3 +500,48 @@ def test_compute_run_states_run_state_reason_code_can_stand_without_detail():
 def test_compute_run_states_run_state_rejects_invalid_reason_details(state, strength, reason, processes, detail):
     with pytest.raises(ValueError, match="detail"):
         runstate.RunState(state, strength, ("process-table",), reason, processes, detail=detail)
+
+
+@pytest.mark.happy
+def test_snapshot_processes_captures_utc_epoch_seconds(monkeypatch):
+    stdout = b"10 1 501  Wed Dec  2 16:53:20 2026\n21 1 501  Thu Jan  1 00:00:01 1970\n"
+    monkeypatch.setattr(runstate, "_read_output", lambda _argv, **_options: stdout)
+    monkeypatch.setattr(runstate, "_load_executable_reader", lambda: lambda _pid: APP)
+    monkeypatch.setattr(runstate.os, "getuid", lambda: USER)
+    assert runstate.snapshot_processes() == (
+        _process(10, APP, started_at=1796230400),
+        _process(21, APP, started_at=1),
+    )
+
+
+@pytest.mark.unhappy
+@pytest.mark.parametrize("stamp", [b"", b"  -", b"  Thu Jan  1 00:00:00 1970", b"  Bad Feb 30 12:00:00 2026", b"\xff"])
+def test_snapshot_processes_preserves_process_when_start_is_unavailable(monkeypatch, stamp):
+    monkeypatch.setattr(runstate, "_read_output", lambda _argv, **_options: b"10 1 501 " + stamp + b"\n")
+    monkeypatch.setattr(runstate, "_load_executable_reader", lambda: lambda _pid: APP)
+    monkeypatch.setattr(runstate.os, "getuid", lambda: USER)
+    assert runstate.snapshot_processes() == (_process(10, APP),)
+
+
+@pytest.mark.happy
+def test_compute_run_states_retains_start_times_for_all_match_kinds(registry):
+    procs = [
+        IDLE,
+        _process(11, APP, started_at=1796230400),
+        _process(12, None, parent=11, started_at=1796230401),
+        _process(30, NODE, started_at=1796230402),
+    ]
+    states = _compute(registry, procs, {"example.agent": 30})
+    matches = (*states["desktop"].processes, *states["service"].processes)
+    assert [(proc.via, proc.started_at) for proc in matches] == [
+        ("exe", 1796230400),
+        ("parent", 1796230401),
+        ("launchd", 1796230402),
+    ]
+
+
+@pytest.mark.unhappy
+def test_compute_run_states_unknown_start_time_leaves_running_evidence_intact(registry):
+    state = _compute(registry, [IDLE, _process(11, APP)], {})["desktop"]
+    assert state.state == "running"
+    assert state.processes[0].started_at is None
