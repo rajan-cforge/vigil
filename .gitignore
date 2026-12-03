@@ -1,0 +1,12 @@
+__pycache__/
+*.pyc
+.venv/
+.pytest_cache/
+.ruff_cache/
+dist/
+build/
+*.egg-info/
+.DS_Store
+# Record files are scan output and are never committed.
+vigil-*.jsonl
+.vigil-*.partial

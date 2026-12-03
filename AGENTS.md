@@ -1,0 +1,138 @@
+# AGENTS.md
+
+The one rule file for every agent working here: Claude Code, Codex and Antigravity.
+`CLAUDE.md` only points here. If this file and another document disagree, this file wins
+for how agents work, and `docs/record-format.md` wins for what the record holds. The owner
+changes this file; agents propose changes in their report.
+
+## The product
+
+1. Vigil is an open, read-only scanner for AI agents on developer machines (macOS first).
+2. One command runs once, writes one record file for the machine, and exits; nothing stays running.
+3. For each agent it reports what it may do unasked, credentials in reach and used, connections, network exposure, and activity.
+4. Every answer is labelled by strength and basis; unknown is never written as none.
+5. A static machine report and a static fleet report read the records; no server, no database.
+
+Full text: `docs/product-definition.md`. Record: `docs/record-format.md`. Claims: `docs/claims.md`.
+
+## Invariants (full text: `docs/invariants.md`)
+
+- **INV-A. No credential value, ever.** Not read, stored, logged, displayed or printed, in
+  the product and in your own session output. Command lines and permission-rule text count
+  as credential-bearing: never print them, not even a first word. Inspect real files only
+  with scripts that report file, line, variable name, kind and counts. Masking is not a
+  safeguard. Fixtures use the shapes seen in evidence with invented values, never real ones.
+- **INV-B. The reports cannot execute data.** Text from a machine or a record is placed as
+  text only: no `innerHTML`, no `eval`, no inline handlers.
+- **INV-C. Tri-state everywhere.** Yes, no or unknown, and unknown carries its reason.
+  Nothing not looked at is written as no, zero or an empty list.
+- **INV-D. Attribution is honest.** Every answer carries a strength and a basis; what
+  cannot be tied to an agent is counted as unattributed.
+- **INV-E. Vigil does not report itself.**
+- **INV-F. The gate stays green.** No check is switched off, loosened or bypassed. A wrong
+  check is fixed in its own pull request.
+
+## Package layout and import boundaries
+
+```
+src/vigil/
+  registry/    known agents, apps and components: data and value types
+  record/      vocabularies, line validator, file reader, writer
+  runstate/    process and launchd snapshot; which known agents are running
+  discovery/   later: which registry entries are installed
+  readers/     later: one scan module per reader
+tools/         CI checks (standard library scripts)
+tests/<package>/   mirrors src/vigil/<package>/
+```
+
+- `src/` uses the Python standard library only. No network module (`socket`, `http`,
+  `urllib`, `ssl`), no `pickle`, `eval` or `exec` anywhere in `src/`.
+- `vigil.registry` imports nothing from `vigil`.
+- `vigil.record` imports nothing from `vigil`. The registry and the clock reach the writer
+  through the machine mapping (ruling of 2026-12-03).
+- `vigil.runstate` imports `vigil.registry` only. It is the one package allowed
+  `subprocess`: argument lists, a timeout on every call, never `shell=True`.
+- `src/` never imports `tools/` or `tests/`; `tools/` never imports `src/` (it reads files
+  as text or syntax trees).
+- Every Python file starts with `from __future__ import annotations`. Public functions have
+  type hints and a one-line docstring. Invariants in code use `if ...: raise`, not `assert`.
+
+## Module ownership
+
+| Owner | Owns (code and its tests) |
+| --- | --- |
+| Claude | `src/vigil/registry/`, `src/vigil/record/` (writer and validator, with the reader) |
+| Codex | `src/vigil/runstate/` |
+| Antigravity | `tools/`, `.github/workflows/ci.yml` |
+| The owner | Everything else: `AGENTS.md`, `CLAUDE.md`, `docs/`, `pyproject.toml`, `requirements-dev.*`, `CODEOWNERS`, `.github/review-gate/` |
+
+An agent edits only what it owns. A needed change elsewhere goes in its report as a request.
+
+## Tests
+
+- Tests first. A test that fails for the stated reason is committed before the code.
+- Every public function has a test whose name contains the function's name.
+- Every public function has at least one test marked `@pytest.mark.happy` and one marked
+  `@pytest.mark.unhappy` (markers registered in `pyproject.toml`; unknown markers fail).
+- Coverage, measured by coverage.py with branch coverage on (owner's decision, 2026-12-03):
+  - at least 90% for `src/vigil` as a whole;
+  - at least 95% for `vigil.runstate`;
+  - 100% branch coverage for the record writer, the disclosure rules (what leaves the
+    machine and under which name), and every credential reader under `vigil.readers`.
+- Mutation testing with mutmut on the sensitive modules: `vigil.record`, `vigil.runstate`
+  and every module under `vigil.readers`. Mutation score at least 80%; every surviving
+  mutant is listed in the pull request with a reason.
+- Tests never touch the real home directory, real settings, real processes' command lines
+  or the network. Machine state comes in as fixtures.
+- Report pass and fail counts as your own run, and say whether anyone reran them.
+
+## Pull requests and branches
+
+- At most 400 changed lines outside `tests/` and the lock file; documents count. An
+  exception up to 800 needs the owner's approval. Split otherwise.
+- One worktree per agent, under `~/Projects/vigil-wt/<agent>`, on its own branch. Work only
+  there.
+- No agent pushes, merges, opens a pull request, or edits another agent's files. No agent
+  changes git configuration, repository settings, rulesets, secrets or variables.
+- Run `git branch --show-current` before every commit. Commits carry no AI attribution
+  trailers.
+- Code ported from the earlier repository is read line by line, cut to what the scan
+  needs, and reviewed as new code. Sources are in `docs/migration-plan.md`.
+
+## Secrets and permissions
+
+- Never put a secret on a command line, in an environment assignment before a command, in
+  a file you write, or in a commit message.
+- No broad allow rules in any agent's settings: no bare tool names, no wildcards over a
+  shell, interpreter or package runner. Never run in a bypass mode.
+- A denied action is not retried in another form. Report it.
+- Never disguise code to get past a check. Exempt it openly, with a comment and a reason.
+
+## Review rotation
+
+| Author | Reviewer |
+| --- | --- |
+| Claude | Codex |
+| Codex | Antigravity |
+| Antigravity | Claude |
+
+The reviewer reads the branch at the commit named on the board and writes
+`~/Projects/vigil-notes/research/for-review/reviews/<date>-<branch with / as ->-<commit>.md`.
+A review never blocks and never edits the author's files. The author answers each point in
+its next report. Only the deterministic gate (`docs/review-gate.md`) and the owner decide a
+merge.
+
+## Board
+
+One line per event, appended to `~/Projects/vigil-notes/research/for-review/board.md`:
+
+```
+date time | agent | branch | commit | ready-for-review, reviewed or changes-needed | review file
+```
+
+Example: `2026-12-03 14:05 | codex | feat/run-state | 1a2b3c4 | ready-for-review | -`
+
+## Reports
+
+At most ten lines. Lead with the result and the commit. Say what is not done and what
+needs the owner. Never quote rule text, command lines or values.

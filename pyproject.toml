@@ -1,0 +1,41 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "vigil"
+version = "0.0.0"
+description = "A read-only scanner for AI agents on developer machines."
+readme = "README.md"
+license = "Apache-2.0"
+license-files = ["LICENSE"]
+# Python 3.11 minimum (confirmed by the owner, 2026-12-03). The scan is standard library
+# only and reads TOML settings files that agents keep; tomllib arrived in 3.11. The Python
+# that Apple's command-line tools install is older, so a scan delivered by a management
+# tool does not rely on the machine's own Python.
+requires-python = ">=3.11"
+# Standard library only. This list stays empty; the gate fails a pull request that adds
+# to it.
+dependencies = []
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "--strict-markers"
+# Every public function has at least one test of each kind (AGENTS.md, "Tests").
+markers = [
+    "happy: the function given valid input returns the documented result",
+    "unhappy: the function given invalid, missing or hostile input fails as documented",
+]
+
+[tool.ruff]
+line-length = 120
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "S"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S101"]

@@ -1,0 +1,86 @@
+# CI: lint and tests. Design and limits: docs/review-gate.md.
+#
+# NOT YET ACTIVE. The only live trigger is workflow_dispatch (a manual run).
+#
+# ---- INTENDED TRIGGERS (commented out until the owner enables them) ---------
+#   pull_request:
+#   push:
+#     branches: [main]
+# -----------------------------------------------------------------------------
+# To enable: uncomment the three lines above so they sit under "on:".
+#
+# This workflow runs the pull request's own code, so it uses the plain
+# pull_request event: no secret, and a token that can only read.
+#
+# Tools are installed from the hashed lock file only. pip's hash-checking mode
+# refuses any package whose hash is not in the file, and any dependency the
+# file does not list. The project itself is not installed (that would fetch
+# build requirements outside the lock): tests import it from src/ instead.
+#
+# On a repository with no source and no tests yet: the lint steps pass when
+# there are no Python files, and the test step says so and passes while the
+# tests/ directory does not exist. Once tests/ exists, pytest runs, and a run
+# that collects no tests fails.
+
+name: ci
+
+on:
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint:
+    name: lint
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.11"
+      - name: Install tools from the hashed lock file
+        run: python -m pip install --require-hashes -r requirements-dev.lock
+      - name: Lint
+        run: python -m ruff check .
+      - name: Format check
+        run: python -m ruff format --check .
+
+  test:
+    name: test (${{ matrix.python-version }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        # 3.11 is the minimum (confirmed 2026-12-03).
+        python-version: ["3.11", "3.12", "3.13", "3.14"]
+    env:
+      PYTHONPATH: src
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ matrix.python-version }}
+      - name: Install tools from the hashed lock file
+        run: python -m pip install --require-hashes -r requirements-dev.lock
+      - name: Tests
+        run: |
+          set -euo pipefail
+          if [ -d tests ]; then
+            python -m pytest
+          else
+            echo "No tests/ directory yet: nothing to run."
+          fi

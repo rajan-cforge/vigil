@@ -1,0 +1,48 @@
+{
+  "status": "The ruleset the review gate depends on. Nothing applies this file. The owner creates the ruleset by hand, then compares it with this file using ruleset-drift.jq (docs/review-gate.md section 6).",
+  "integration_note": "15368 is the id of the GitHub Actions app, read from GET /apps/github-actions on 2026-12-02. Binding each required check to it means a status with the same name from any other app or token does not count.",
+  "enforcement": "active",
+  "target": "branch",
+  "include_any_of": [
+    "~DEFAULT_BRANCH"
+  ],
+  "bypass_actors": [],
+  "required_rule_types": [
+    "deletion",
+    "non_fast_forward",
+    "required_linear_history",
+    "pull_request",
+    "required_status_checks"
+  ],
+  "pull_request": {
+    "required_approving_review_count": 1,
+    "require_code_owner_review": true,
+    "require_last_push_approval": true,
+    "dismiss_stale_reviews_on_push": true,
+    "required_review_thread_resolution": true
+  },
+  "strict_required_status_checks_policy": true,
+  "required_status_checks": [
+    {
+      "context": "lint",
+      "integration_id": 15368
+    },
+    {
+      "context": "test (3.11)",
+      "integration_id": 15368
+    },
+    {
+      "context": "test (3.12)",
+      "integration_id": 15368
+    },
+    {
+      "context": "test (3.13)",
+      "integration_id": 15368
+    },
+    {
+      "context": "test (3.14)",
+      "integration_id": 15368
+    }
+  ],
+  "checks_note": "The deterministic checks added to ci.yml (docs/review-gate.md) are added here, by name, in the same pull request that adds them."
+}

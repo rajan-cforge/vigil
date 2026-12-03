@@ -1,0 +1,50 @@
+{
+  "version": 1,
+  "status": "NOT YET ENFORCED. Data for the deterministic checks under tools/ (to be built), run from .github/workflows/ci.yml. See docs/review-gate.md.",
+  "approvers": [],
+  "approval_note": "An approval counts only as an APPROVED review made on the pull request's current head commit, by an account in approvers that is not the pull request's author, whose text contains the marker. The markers are also label names, but a label only re-runs the gate; it approves nothing.",
+  "changed_lines": {
+    "limit": 400,
+    "hard_ceiling": 800,
+    "exclude_prefixes": [
+      "tests/"
+    ],
+    "exclude_files": [
+      "requirements-dev.lock"
+    ],
+    "exception_marker": "review-gate/size-exception"
+  },
+  "dependencies": {
+    "manifest": "pyproject.toml",
+    "lock_input": "requirements-dev.in",
+    "lock_file": "requirements-dev.lock",
+    "approval_marker": "review-gate/dependency-change"
+  },
+  "gate_files": {
+    "note": "workflow_prefixes is the one list of where workflows and actions live; the pin check reads it. A gate change is any changed path under workflow_prefixes or other_prefixes, any path with a component in claude_config (directory_names or file_names) at any depth, and any file whose name is in file_names. Names are compared without regard to case.",
+    "workflow_prefixes": [
+      ".github/workflows/",
+      ".github/actions/"
+    ],
+    "other_prefixes": [
+      ".github/review-gate/",
+      "tools/"
+    ],
+    "file_names": [
+      "CODEOWNERS"
+    ],
+    "claude_config": {
+      "directory_names": [
+        ".claude",
+        ".claude-plugin"
+      ],
+      "file_names": [
+        "CLAUDE.md",
+        "CLAUDE.local.md",
+        "AGENTS.md",
+        ".mcp.json"
+      ]
+    },
+    "approval_marker": "review-gate/gate-change"
+  }
+}

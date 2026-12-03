@@ -1,0 +1,10 @@
+# Every path needs the owner's review. The gate's own files are listed again on purpose, so a later
+# narrowing of the first rule cannot leave them unowned.
+*                    @rajan-cforge
+/.github/            @rajan-cforge
+/CODEOWNERS          @rajan-cforge
+/docs/review-gate.md @rajan-cforge
+/tools/              @rajan-cforge
+/AGENTS.md           @rajan-cforge
+/CLAUDE.md           @rajan-cforge
+/pyproject.toml      @rajan-cforge
