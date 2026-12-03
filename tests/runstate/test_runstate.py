@@ -83,8 +83,11 @@ def test_compute_run_states_matches_paths_nearest_parents_and_service(registry):
     assert states["service"].processes[0].via == "launchd"
     assert states["script"].state == "not-running"
     assert states["script"].processes == ()
-    assert states["browser"].reason == "no standalone process"
-    assert states["missing"].reason == "no process anchors or service programs were found"
+    assert (states["browser"].reason, states["browser"].detail) == ("no-independent-source", "no standalone process")
+    assert (states["missing"].reason, states["missing"].detail) == (
+        "no-independent-source",
+        "no process anchors or service programs were found",
+    )
 
 
 @pytest.mark.happy
@@ -122,8 +125,8 @@ def test_compute_run_states_unusable_snapshot(registry, procs, reason):
     states = _compute(registry, procs, {})
     assert len(states) == len(registry)
     assert all(
-        (state.state, state.strength, state.basis, state.reason, state.processes)
-        == ("unknown", "unknown", ("process-table",), reason, None)
+        (state.state, state.strength, state.basis, state.reason, state.detail, state.processes)
+        == ("unknown", "unknown", ("process-table",), "unreadable", reason, None)
         for state in states.values()
     )
 
@@ -132,7 +135,7 @@ def test_compute_run_states_unusable_snapshot(registry, procs, reason):
 def test_compute_run_states_unreadable_ownership_and_parent_cycle(registry):
     procs = [IDLE, _process(10, None, 11), _process(11, "/Example/sh", 10), _process(12, None)]
     states = _compute(registry, procs, {})
-    assert states["desktop"].reason == "2 processes could not be read"
+    assert (states["desktop"].reason, states["desktop"].detail) == ("unreadable", "2 processes could not be read")
     assert states["script"].state == "unknown"
 
 
@@ -147,7 +150,7 @@ def test_compute_run_states_opaque_interpreters(registry, exes):
         if len(exes) == 1
         else ("2 interpreter processes could not be classified")
     )
-    assert states["script"].reason == expected
+    assert (states["script"].reason, states["script"].detail) == ("no-independent-source", expected)
 
 
 @pytest.mark.unhappy
@@ -166,7 +169,13 @@ def test_compute_run_states_does_not_guess_service_identity(registry, launchd, p
     if procs and procs[0].executable == APP:
         registry[3].launchd_programs["example.agent"] = APP
     state = _compute(registry, [IDLE, *procs], launchd)["service"]
-    assert (state.state, state.reason, state.basis) == ("unknown", reason, ("process-table", "service-registration"))
+    code = "unreadable" if launchd is None else "no-independent-source"
+    assert (state.state, state.reason, state.detail, state.basis) == (
+        "unknown",
+        code,
+        reason,
+        ("process-table", "service-registration"),
+    )
 
 
 @pytest.mark.unhappy
@@ -178,8 +187,13 @@ def test_compute_run_states_equal_anchors_and_shared_services_are_ambiguous(regi
     states = _compute(
         registry, [IDLE, _process(10, APP), _process(50, NODE)], {"example.agent": 50, "example.other": 50}
     )
-    assert states["desktop"].reason == states["duplicate-desktop"].reason == "executable matches multiple agents"
-    assert states["service"].reason == states["duplicate-service"].reason == "launchd PID matches multiple agents"
+    for agent_id, detail in (
+        ("desktop", "executable matches multiple agents"),
+        ("duplicate-desktop", "executable matches multiple agents"),
+        ("service", "launchd PID matches multiple agents"),
+        ("duplicate-service", "launchd PID matches multiple agents"),
+    ):
+        assert (states[agent_id].reason, states[agent_id].detail) == ("shared-with-another-agent", detail)
 
 
 @pytest.mark.happy
@@ -367,7 +381,10 @@ def test_compute_run_states_prefers_direct_executable_over_same_service_match(re
 def test_compute_run_states_does_not_join_descendants_across_users(registry):
     states = _compute(registry, [IDLE, _process(10, APP), _process(11, NODE, 10, 0), _process(12, NODE, 11)], {})
     assert [match.pid for match in states["desktop"].processes] == [10]
-    assert states["script"].reason == "1 interpreter process could not be classified"
+    assert (states["script"].reason, states["script"].detail) == (
+        "no-independent-source",
+        "1 interpreter process could not be classified",
+    )
 
 
 @pytest.mark.unhappy
@@ -378,8 +395,9 @@ def test_compute_run_states_does_not_join_descendants_across_users(registry):
         ("unknown", "unknown", None, None),
         ("unknown", "unknown", "", None),
         ("unknown", "unknown", " \n\t", None),
-        ("unknown", "exact", "missing", None),
-        ("unknown", "unknown", "missing", ()),
+        ("unknown", "unknown", "outside-vocabulary", None),
+        ("unknown", "exact", "unreadable", None),
+        ("unknown", "unknown", "unreadable", ()),
         ("not-running", "exact", "unexpected", ()),
         ("not-running", "exact", None, None),
         ("not-running", "unknown", None, ()),
@@ -406,7 +424,10 @@ def test_compute_run_states_ignores_empty_and_root_anchors(registry, anchor):
     registry[0].anchors = (anchor,)
     states = _compute(registry, [IDLE, _process(10, "/Example/bin/unrelated")], {})
     assert states["desktop"].state == "unknown"
-    assert states["desktop"].reason == "no process anchors or service programs were found"
+    assert (states["desktop"].reason, states["desktop"].detail) == (
+        "no-independent-source",
+        "no process anchors or service programs were found",
+    )
 
 
 @pytest.mark.happy
@@ -432,4 +453,30 @@ def test_compute_run_states_keeps_path_ambiguity_despite_launchd_pid(registry):
     states = _compute(registry, [IDLE, _process(10, APP)], {"example.desktop": 10})
     for agent_id in ("desktop", "helper"):
         state = states[agent_id]
-        assert state.state == "unknown" and state.reason == "executable matches multiple agents"
+        assert (state.state, state.reason, state.detail) == (
+            "unknown",
+            "shared-with-another-agent",
+            "executable matches multiple agents",
+        )
+
+
+@pytest.mark.happy
+def test_compute_run_states_reason_code_can_stand_without_detail():
+    evidence = runstate.RunState("unknown", "unknown", ("process-table",), "unreadable")
+    assert evidence.reason == "unreadable"
+    assert evidence.detail is None
+
+
+@pytest.mark.unhappy
+@pytest.mark.parametrize(
+    ("state", "strength", "reason", "processes", "detail"),
+    [
+        ("unknown", "unknown", "unreadable", None, ""),
+        ("unknown", "unknown", "unreadable", None, " \n"),
+        ("unknown", "unknown", "unreadable", None, 17),
+        ("not-running", "exact", None, (), "unexpected detail"),
+    ],
+)
+def test_compute_run_states_rejects_invalid_reason_details(state, strength, reason, processes, detail):
+    with pytest.raises(ValueError, match="detail"):
+        runstate.RunState(state, strength, ("process-table",), reason, processes, detail=detail)
