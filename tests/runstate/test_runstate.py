@@ -4,6 +4,7 @@ import subprocess
 from dataclasses import dataclass, field, replace
 
 import pytest
+
 from vigil import runstate
 from vigil.runstate import ProcessInfo
 
@@ -70,7 +71,7 @@ def test_compute_run_states_matches_paths_nearest_parents_and_service(registry):
         (12, "parent", "likely"),
     ]
     assert [p.pid for p in states["helper"].processes] == [20, 21]
-    assert states["service"].basis == ("process-table", "launchd")
+    assert states["service"].basis == ("process-table", "service-registration")
     assert states["service"].processes[0].via == "launchd"
     assert states["script"].state == "not-running"
     assert states["script"].processes == ()
@@ -154,8 +155,10 @@ def test_compute_run_states_opaque_interpreters(registry, exes):
     ],
 )
 def test_compute_run_states_does_not_guess_service_identity(registry, launchd, procs, reason):
+    if procs and procs[0].executable == APP:
+        registry[3].launchd_programs["example.agent"] = APP
     state = _compute(registry, [IDLE, *procs], launchd)["service"]
-    assert (state.state, state.reason, state.basis) == ("unknown", reason, ("process-table", "launchd"))
+    assert (state.state, state.reason, state.basis) == ("unknown", reason, ("process-table", "service-registration"))
 
 
 @pytest.mark.unhappy
@@ -177,8 +180,13 @@ def test_snapshot_processes_reads_only_numeric_fields_and_executable_paths(monke
 
     def fake_run(argv, **options):
         assert argv == ["/bin/ps", "-axww", "-o", "pid=,ppid=,uid="]
-        assert options["timeout"] > 0
-        return subprocess.CompletedProcess(argv, 0, b" 1 0 0\n 10 1 501\n 11 10 501\n 12 10 501\n")
+        assert options == {
+            "stdout": subprocess.PIPE,
+            "stderr": subprocess.DEVNULL,
+            "timeout": 5,
+            "check": False,
+        }
+        return subprocess.CompletedProcess(argv, 0, b" 1 0 0\n 10 1 501\n 11 10 501\n 12 10 501\n 13 1 -2\n")
 
     def fake_executable(pid):
         seen.append(pid)
@@ -192,12 +200,25 @@ def test_snapshot_processes_reads_only_numeric_fields_and_executable_paths(monke
         _process(10, APP),
         _process(11, None, 10),
         _process(12, "/Example/bin/helper", 10),
+        _process(13, None, uid=4294967294),
     )
     assert seen == [10, 11, 12]
 
 
 @pytest.mark.unhappy
-@pytest.mark.parametrize("stdout", [b"broken row", b"10 -1 501", b"0 1 501", b"10 1 501\n10 2 501", b""])
+@pytest.mark.parametrize(
+    "stdout",
+    [
+        b"broken row",
+        b"10 -1 501",
+        b"0 1 501",
+        b"2147483648 1 501",
+        b"10 1 -2147483649",
+        b"10 1 4294967296",
+        b"10 1 501\n10 2 501",
+        b"",
+    ],
+)
 def test_snapshot_processes_malformed_or_empty(monkeypatch, stdout):
     monkeypatch.setattr(runstate, "_load_executable_reader", lambda: lambda _pid: None)
     monkeypatch.setattr(runstate, "_read_output", lambda _argv: stdout)
@@ -228,8 +249,11 @@ def test_snapshot_processes_libproc_returns_path_only(monkeypatch):
                 return len(buffer.value)
             return 0
 
-    # ctypes permits the wrapper to configure argument and result types.
-    monkeypatch.setattr(runstate.ctypes, "CDLL", lambda _path: FakeLibproc())
+    def fake_cdll(path):
+        assert path == "/usr/lib/libproc.dylib"
+        return FakeLibproc()
+
+    monkeypatch.setattr(runstate.ctypes, "CDLL", fake_cdll)
     monkeypatch.setattr(runstate, "_read_output", lambda _argv: b"10 1 501\n11 1 501\n12 1 501")
     monkeypatch.setattr(runstate.os, "getuid", lambda: USER)
     assert runstate.snapshot_processes() == (
@@ -237,6 +261,12 @@ def test_snapshot_processes_libproc_returns_path_only(monkeypatch):
         _process(11, None),
         _process(12, None),
     )
+    assert FakeLibproc.proc_pidpath.argtypes == (
+        runstate.ctypes.c_int,
+        runstate.ctypes.c_void_p,
+        runstate.ctypes.c_uint32,
+    )
+    assert FakeLibproc.proc_pidpath.restype == runstate.ctypes.c_int
 
 
 @pytest.mark.happy
@@ -266,6 +296,7 @@ def test_snapshot_launchd_pids_parses_running_jobs(monkeypatch, stdout, expected
         b"0\t0\texample.agent\n",
         b"xx\t0\texample.agent\n",
         b"30\t0\t\n",
+        b"30\t0\t\xff\n",
         b"30\t0\texample.agent\n-\t0\texample.agent\n",
     ],
 )
@@ -289,3 +320,38 @@ def test_snapshot_processes_and_snapshot_launchd_pids_handle_command_failure(mon
     monkeypatch.setattr(runstate, "_load_executable_reader", lambda: lambda _pid: None)
     assert runstate.snapshot_processes() is None
     assert runstate.snapshot_launchd_pids() is None
+
+
+@pytest.mark.happy
+def test_compute_run_states_prefers_direct_executable_over_same_service_match(registry):
+    registry[3].anchors = (NODE,)
+    states = _compute(registry, [IDLE, _process(30, NODE)], {"example.agent": 30})
+    assert states["service"].basis == ("process-table",)
+    assert [match.via for match in states["service"].processes] == ["exe"]
+
+
+@pytest.mark.unhappy
+def test_compute_run_states_does_not_join_descendants_across_users(registry):
+    states = _compute(registry, [IDLE, _process(10, APP), _process(11, NODE, 10, 0), _process(12, NODE, 11)], {})
+    assert [match.pid for match in states["desktop"].processes] == [10]
+    assert states["script"].reason == "1 interpreter process could not be classified"
+
+
+@pytest.mark.unhappy
+@pytest.mark.parametrize(
+    ("state", "strength", "reason", "processes"),
+    [
+        ("maybe", "unknown", None, None),
+        ("unknown", "unknown", None, None),
+        ("unknown", "exact", "missing", None),
+        ("unknown", "unknown", "missing", ()),
+        ("not-running", "exact", "unexpected", ()),
+        ("not-running", "exact", None, None),
+        ("not-running", "unknown", None, ()),
+        ("running", "exact", None, ()),
+        ("not-running", "exact", None, (runstate.MatchedProcess(12, "exe", "exact"),)),
+    ],
+)
+def test_compute_run_states_evidence_rejects_contradictions(state, strength, reason, processes):
+    with pytest.raises(ValueError):
+        runstate.RunState(state, strength, ("process-table",), reason, processes)
