@@ -126,6 +126,9 @@ def test_group_allow_rule_covers_all_categories() -> None:
     assert group_allow_rule("Read(//synthetic/dev/repo/app.py)", home=home) == "narrow"
     assert group_allow_rule("Read(//other/dir/**)", home=home) == "narrow"
     assert group_allow_rule("Read(//synthetic/dev)", home=Path("/")) == "narrow"
+    assert (
+        group_allow_rule("Read(//synthetic/X)", home=Path("/synthetic/X")) == "file-rule-on-home-or-credential-location"
+    )
 
 
 @pytest.mark.unhappy

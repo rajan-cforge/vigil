@@ -7,18 +7,19 @@ Documented file locations (Anthropic Claude Code documentation, docs/claims.md K
   "| Shared project | `.claude/settings.json` |"
   "| Project local | `.claude/settings.local.json` |"
 - Managed settings on macOS (https://code.claude.com/docs/en/managed-settings):
-  "**macOS**: `/Library/Application Support/ClaudeCode/managed-settings.json`"
+  "**macOS**: `/Library/Application Support/ClaudeCode/managed-settings.json`",
+  merged with non-hidden `*.json` drop-ins in `managed-settings.d/` in alphabetical order.
 
-Because project and local scopes are not read yet, both returned answers carry
-``coverage: "partial"`` with ``missing: ["no-reader"]`` (plus ``"unreadable"`` if one
-readable file is accompanied by an unreadable file). Never returns or logs rule text,
-paths, or file values (INV-A).
+Because project, local, and non-file managed scopes (MDM / remote) are not read here,
+returned answers carry ``coverage: "partial"`` with ``missing: ["no-reader"]`` (plus
+``"unreadable"`` when some files were read and another failed). Never returns or logs
+rule text, paths, or file values (INV-A).
 """
 
 from __future__ import annotations
 
 import json
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 
 from vigil.readers.rules import compute_widest_configured, group_allow_rule
@@ -26,6 +27,7 @@ from vigil.readers.rules import compute_widest_configured, group_allow_rule
 MANAGED_SETTINGS_PATH = Path("/Library/Application Support/ClaudeCode/managed-settings.json")
 USER_SETTINGS_RELPATH = Path(".claude") / "settings.json"
 
+_MANAGED_DROPIN_DIRNAME = "managed-settings.d"
 _UNREAD_SCOPES_REASON = "no-reader"
 _DEFAULT_MODE_MAP: Mapping[str, str] = {
     "default": "manual",
@@ -54,7 +56,7 @@ def _parse_rule_list(permissions: Mapping[str, object], key: str) -> list[str] |
     return raw
 
 
-def _read_settings_rule_set(path: Path, scope: str) -> tuple[bool, dict[str, object] | None]:
+def _read_settings_payload(path: Path) -> tuple[bool, tuple[list[str], list[str], list[str], str | None] | None]:
     try:
         text = path.read_text(encoding="utf-8")
     except FileNotFoundError:
@@ -80,25 +82,73 @@ def _read_settings_rule_set(path: Path, scope: str) -> tuple[bool, dict[str, obj
         return (True, None)
 
     if "defaultMode" not in permissions:
-        default_mode = "not-set"
+        mode: str | None = None
     else:
         raw_mode = permissions["defaultMode"]
         if not isinstance(raw_mode, str):
             return (True, None)
-        default_mode = _DEFAULT_MODE_MAP.get(raw_mode, "other")
+        mode = _DEFAULT_MODE_MAP.get(raw_mode, "other")
+    return (False, (allow, ask, deny, mode))
 
+
+def _list_managed_dropins(dropin_dir: Path) -> tuple[bool, list[Path]]:
+    try:
+        entries = list(dropin_dir.iterdir())
+    except FileNotFoundError:
+        return (False, [])
+    except OSError:
+        return (True, [])
+    return (
+        False,
+        sorted(entry for entry in entries if entry.name.endswith(".json") and not entry.name.startswith(".")),
+    )
+
+
+def _build_rule_set(
+    scope: str,
+    paths: Sequence[Path],
+    *,
+    home: Path | None,
+) -> tuple[bool, dict[str, object] | None]:
+    allow: list[str] = []
+    ask: list[str] = []
+    deny: list[str] = []
+    default_mode = "not-set"
+    read_any = False
+    unreadable = False
+
+    for path in paths:
+        failed, payload = _read_settings_payload(path)
+        if payload is None:
+            if failed:
+                unreadable = True
+            continue
+        read_any = True
+        file_allow, file_ask, file_deny, file_mode = payload
+        allow.extend(file_allow)
+        ask.extend(file_ask)
+        deny.extend(file_deny)
+        if file_mode is not None:
+            default_mode = file_mode
+
+    if not read_any:
+        return (unreadable, None)
+
+    dedup_allow = list(dict.fromkeys(allow))
+    dedup_ask = list(dict.fromkeys(ask))
+    dedup_deny = list(dict.fromkeys(deny))
     groups: dict[str, int] = {}
-    for rule in allow:
-        group = group_allow_rule(rule)
+    for rule in dedup_allow:
+        group = group_allow_rule(rule, home=home)
         groups[group] = groups.get(group, 0) + 1
 
     return (
-        False,
+        unreadable,
         {
             "scope": scope,
-            "allow": len(allow),
-            "ask": len(ask),
-            "deny": len(deny),
+            "allow": len(dedup_allow),
+            "ask": len(dedup_ask),
+            "deny": len(dedup_deny),
             "groups": groups,
             "default_mode": default_mode,
         },
@@ -109,19 +159,20 @@ def read_claude_code_rules(
     *,
     managed_path: Path,
     user_path: Path,
+    home: Path | None = None,
 ) -> dict[str, dict[str, object]]:
-    """Read Claude Code's managed and user settings files into rule-set answers."""
+    """Read Claude Code's managed (including drop-ins) and user settings into rule-set answers."""
     if not isinstance(managed_path, Path) or not isinstance(user_path, Path):
         raise TypeError("managed_path and user_path must be Path instances")
+    if home is not None and not isinstance(home, Path):
+        raise TypeError("home must be a Path or None")
 
-    rule_sets: list[dict[str, object]] = []
-    unreadable = False
-    for path, scope in ((managed_path, "managed"), (user_path, "user")):
-        failed, entry = _read_settings_rule_set(path, scope)
-        if entry is not None:
-            rule_sets.append(entry)
-        elif failed:
-            unreadable = True
+    dropin_failed, dropins = _list_managed_dropins(managed_path.parent / _MANAGED_DROPIN_DIRNAME)
+    managed_failed, managed_entry = _build_rule_set("managed", [managed_path, *dropins], home=home)
+    user_failed, user_entry = _build_rule_set("user", [user_path], home=home)
+
+    rule_sets = [entry for entry in (managed_entry, user_entry) if entry is not None]
+    unreadable = dropin_failed or managed_failed or user_failed
 
     if unreadable and not rule_sets:
         unknown: dict[str, object] = {"value": None, "strength": "unknown", "reason": "unreadable"}
@@ -138,14 +189,12 @@ def read_claude_code_rules(
         "coverage": "partial",
         "missing": missing,
     }
-    strengths = ("exact", "unknown") if unreadable else ("exact",)
     widest_answer = compute_widest_configured(
         rule_sets,
-        strengths=strengths,
+        strengths=("exact",),
         basis=("settings-file",),
         coverage="partial",
         missing=missing,
-        unknown_reason="unreadable",
     )
     return {
         "permissions.agent.rule_sets": rule_sets_answer,
