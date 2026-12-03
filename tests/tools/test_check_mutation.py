@@ -64,13 +64,9 @@ def test_parse_mutmut_results_fails_closed_on_empty_bad_line_or_unknown_status()
     with pytest.raises(ValueError, match="mutmut"):
         parse_mutmut_results("   \n")
     with pytest.raises(ValueError, match="unrecognized"):
-        parse_mutmut_results(
-            "    vigil.runstate.m_1: killed\n    garbage line without colon\n"
-        )
+        parse_mutmut_results("    vigil.runstate.m_1: killed\n    garbage line without colon\n")
     with pytest.raises(ValueError, match="status"):
-        parse_mutmut_results(
-            "    vigil.runstate.m_1: killed\n    vigil.runstate.m_2: invented status\n"
-        )
+        parse_mutmut_results("    vigil.runstate.m_1: killed\n    vigil.runstate.m_2: invented status\n")
 
 
 @pytest.mark.happy
