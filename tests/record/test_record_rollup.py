@@ -79,3 +79,17 @@ def test_rollup_problems_reports_an_unhashable_name_without_raising(product: Pro
     assert problems
     assert_problem_form(problems)
     assert product.validate_line(json.dumps(line))
+
+
+@pytest.mark.unhappy
+def test_rollup_problems_checks_the_program_of_a_server_whose_name_is_not_text(product: Product) -> None:
+    """A server with a bad name is still checked for a program written without server-programs, and so are the rest."""
+    line = spec.example(1)
+    servers = line["connections"]["tool_servers"]["value"]
+    servers[0].update({"name": ["user-defined-1"], "program": "node"})
+    servers[1]["name"] = "plugin-defined-1"
+    servers[1]["source"] = "user-config"
+    problems = product.function("rollup_problems")(line)
+    assert "connections.tool_servers.value[].name: a name is text" in problems
+    assert "connections.tool_servers.value[].program: present although server-programs is not included" in problems
+    assert "connections.tool_servers.value[].name: plugin-defined names are for plugin servers only" in problems
