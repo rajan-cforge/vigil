@@ -11,11 +11,15 @@ from pathlib import Path
 _TOKEN_PATTERNS = (
     re.compile(r"sk-(?:ant|proj)-[A-Za-z0-9_-]{16,}"),
     re.compile(r"\bsk-[A-Za-z0-9]{20,}\b"),
+    re.compile(r"\b[sr]k_live_[A-Za-z0-9]{20,}\b"),
     re.compile(r"\b(?:gh[pousr]|npm|hf)_[A-Za-z0-9]{20,}\b"),
     re.compile(r"\bgithub_pat_[A-Za-z0-9_]{20,}\b"),
+    re.compile(r"\bgl(?:pat|ptt|dt|rt|oas)-[A-Za-z0-9_-]{20,}\b"),
     re.compile(r"\bxox[baprs]-[A-Za-z0-9-]{10,}\b"),
     re.compile(r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b"),
     re.compile(r"\bAIza[0-9A-Za-z_-]{35}\b"),
+    re.compile(r"\bya29\.[A-Za-z0-9._-]{20,}"),
+    re.compile(r"https://hooks\.slack\.com/services/T[A-Za-z0-9]+/B[A-Za-z0-9]+/[A-Za-z0-9]+"),
     re.compile(r"\bpypi-[A-Za-z0-9_-]{20,}\b"),
     re.compile(r"\bBearer\s+[A-Za-z0-9._-]{20,}"),
     re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----"),
@@ -81,7 +85,7 @@ def parse_diff_added_lines(diff_text: str) -> list[tuple[str, int, str]]:
 
 
 def scan_lines(file_label: str, lines: list[tuple[int, str]], denylist: list[str] | None = None) -> list[str]:
-    """Scan numbered lines for INV-A violations and report only file, line, and kind."""
+    """Tripwire scanning numbered lines for known INV-A shapes (not a guarantee); reports file, line, and kind only."""
     deny_lower = [term.lower() for term in (denylist or [])]
     findings: list[str] = []
     for lineno, text in lines:
@@ -101,7 +105,7 @@ def scan_lines(file_label: str, lines: list[tuple[int, str]], denylist: list[str
 
 
 def check_no_values(paths: list[Path], *, denylist: list[str] | None = None) -> list[str]:
-    """Scan files or directories for INV-A violations without ever reporting matched text."""
+    """Tripwire for known credential-shaped values and paths (INV-A), not a guarantee; never reports matched text."""
     targets: list[Path] = []
     for item in paths:
         if item.is_file():
