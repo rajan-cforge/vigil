@@ -6,6 +6,7 @@ breach it catches (docs/migration-plan.md, "The line validator, in three pull re
 
 from __future__ import annotations
 
+import importlib
 import json
 import re
 from collections.abc import Callable
@@ -348,3 +349,24 @@ def test_validate_line_never_raises_on_a_container_where_any_field_should_be(pro
                 node = node[key]
             node[where[-1]] = bad
             assert isinstance(product.validate_line(json.dumps(line)), list), where
+
+
+@pytest.mark.unhappy
+def test_validate_line_refuses_an_oversized_line_before_parsing_it(product: Product, monkeypatch) -> None:
+    """A line one byte over the limit is refused on its size alone; the JSON parser is never called on it."""
+    validate = importlib.import_module("vigil.record.validate")
+    text = json.dumps(spec.example(2))
+    over = text + " " * (1024 * 1024 - len(text.encode("utf-8")) + 1)
+
+    def parse_refused(_text: str) -> object:
+        raise AssertionError("an oversized line was parsed")
+
+    monkeypatch.setattr(validate.json, "loads", parse_refused)
+    assert product.validate_line(over) == ["line: longer than the line-size limit"]
+
+
+@pytest.mark.happy
+def test_validate_line_parses_a_line_exactly_at_the_size_limit(product: Product) -> None:
+    """A line of exactly the limit is parsed and checked like any other: a valid one has no problem at all."""
+    text = json.dumps(spec.example(2))
+    assert product.validate_line(text + " " * (1024 * 1024 - len(text.encode("utf-8")))) == []
