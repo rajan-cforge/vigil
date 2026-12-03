@@ -10,41 +10,41 @@ import tempfile
 from pathlib import Path
 
 SENSITIVE_PACKAGES = ("vigil.record", "vigil.runstate")
+_SENSITIVE_ROOTS = ("vigil.record", "vigil.runstate", "vigil.readers")
 MIN_MUTATION_SCORE = 80.0
 # Accept mutmut 3.10.0 class-method separator 'ǁ' (U+01C1) in mutant names.
 _RESULT_RE = re.compile(r"^\s*([A-Za-z0-9_.\-\u01c1]+)\s*:\s*([a-zA-Z ]+?)\s*$")
 # Every status in mutmut 3.10.0 mutmut.stats.status_by_exit_code.
 _KNOWN_STATUSES = frozenset(
-    {
-        "killed",
-        "survived",
-        "no tests",
-        "check was interrupted by user",
-        "not checked",
-        "skipped",
-        "suspicious",
-        "timeout",
-        "caught by type check",
-        "segfault",
-    }
+    "killed|survived|no tests|check was interrupted by user|not checked|"
+    "skipped|suspicious|timeout|caught by type check|segfault".split("|")
 )
 
 
 def find_sensitive_modules(src_dir: Path) -> list[str]:
-    """Return sorted sensitive targets: vigil.record, vigil.runstate, and each module under vigil.readers."""
-    found: list[str] = []
+    """Return sorted sensitive targets: vigil.record, vigil.runstate, and every module under vigil.readers."""
+    found: set[str] = set()
     for pkg in SENSITIVE_PACKAGES:
         pkg_dir = src_dir / "vigil" / pkg.split(".", 1)[1]
         if pkg_dir.exists() and any(pkg_dir.rglob("*.py")):
-            found.append(pkg)
+            found.add(pkg)
     readers_dir = src_dir / "vigil" / "readers"
     if readers_dir.exists():
         for path in sorted(readers_dir.rglob("*.py")):
-            if path.name == "__init__.py":
-                continue
             rel = path.relative_to(src_dir).with_suffix("")
-            found.append(".".join(rel.parts))
+            found.add(".".join(rel.parts[:-1] if path.name == "__init__.py" else rel.parts))
     return sorted(found)
+
+
+def mutant_module(mutant_id: str) -> str:
+    """Derive the Python module name before mutmut 3.10.0's 'x_' or 'xǁ' component."""
+    parts = mutant_id.split(".")
+    for idx, comp in enumerate(parts):
+        if comp.startswith(("x_", "x\u01c1")):
+            if idx == 0:
+                break
+            return ".".join(parts[:idx])
+    raise ValueError(f"cannot derive module from mutant name: {mutant_id!r}")
 
 
 def parse_mutmut_results(text: str) -> dict[str, list[str]]:
@@ -66,45 +66,69 @@ def parse_mutmut_results(text: str) -> dict[str, list[str]]:
     return grouped
 
 
-def _collect_for_target(results: dict[str, list[str]], target: str | None) -> tuple[list[str], list[tuple[str, str]]]:
-    prefix = f"{target}." if target else ""
-    killed = [m for m in results.get("killed", []) if not prefix or m.startswith(prefix)]
-    unkilled: list[tuple[str, str]] = []
+def _assign_mutants(
+    results: dict[str, list[str]], targets: list[str]
+) -> tuple[dict[str, tuple[list[str], list[tuple[str, str]]]], list[str]]:
+    by_target: dict[str, tuple[list[str], list[tuple[str, str]]]] = {t: ([], []) for t in targets}
+    pkg_targets = [t for t in targets if t in SENSITIVE_PACKAGES]
+    exact_targets = {t for t in targets if t not in SENSITIVE_PACKAGES}
+    untargeted: list[str] = []
+
     for status, ids in sorted(results.items()):
-        if status != "killed":
-            unkilled.extend((m, status) for m in ids if not prefix or m.startswith(prefix))
-    return killed, unkilled
+        for mid in ids:
+            mod = mutant_module(mid)
+            if not any(mod == r or mod.startswith(f"{r}.") for r in _SENSITIVE_ROOTS):
+                continue
+            matched = (
+                mod
+                if mod in exact_targets
+                else next((p for p in pkg_targets if mod == p or mod.startswith(f"{p}.")), None)
+            )
+            if matched is None:
+                untargeted.append(f"{mid}: sensitive mutant has no target (module '{mod}')")
+            elif status == "killed":
+                by_target[matched][0].append(mid)
+            else:
+                by_target[matched][1].append((mid, status))
+    return by_target, untargeted
 
 
 def check_mutation_score(
-    results: dict[str, list[str]],
-    *,
-    min_score: float = MIN_MUTATION_SCORE,
-    module_prefixes: list[str] | None = None,
+    results: dict[str, list[str]], *, min_score: float = MIN_MUTATION_SCORE, module_prefixes: list[str] | None = None
 ) -> list[str]:
-    """Apply the mutation-score floor separately to each sensitive target and flag empty targets by name."""
-    targets: list[str | None] = list(module_prefixes) if module_prefixes is not None else [None]
+    """Apply the mutation-score floor separately per target and fail on empty targets or untargeted mutants."""
+    targets = list(module_prefixes) if module_prefixes is not None else []
+    try:
+        by_target, untargeted = _assign_mutants(results, targets)
+    except ValueError as exc:
+        return [str(exc)]
     violations: list[str] = []
     for target in targets:
-        label = target or "sensitive modules"
-        killed, unkilled = _collect_for_target(results, target)
+        killed, unkilled = by_target[target]
         total = len(killed) + len(unkilled)
         if total == 0:
-            violations.append(f"{label}: no mutants recorded")
-            continue
-        score = 100.0 * len(killed) / total
-        if score < min_score:
+            violations.append(f"{target}: no mutants recorded")
+        elif (score := 100.0 * len(killed) / total) < min_score:
             listing = ", ".join(f"{mid} ({st})" for mid, st in unkilled)
             violations.append(
-                f"{label}: mutation score is {score:.1f}% ({len(killed)}/{total}), "
+                f"{target}: mutation score is {score:.1f}% ({len(killed)}/{total}), "
                 f"below required {min_score:.0f}%; unkilled: {listing}"
             )
-    return violations
+    return violations + untargeted
+
+
+def _exec(cmd: list[str], cwd: Path, env: dict[str, str], timeout: int) -> subprocess.CompletedProcess[str]:
+    try:
+        # Fixed python interpreter invoking mutmut with list arguments and a timeout.
+        return subprocess.run(cmd, cwd=cwd, env=env, capture_output=True, text=True, timeout=timeout, check=False)  # noqa: S603
+    except subprocess.TimeoutExpired as exc:
+        raise ValueError(f"mutmut timed out after {exc.timeout}s") from exc
+    except OSError as exc:
+        raise ValueError(f"mutmut execution failed: {exc}") from exc
 
 
 def _run_mutmut(modules: list[str], src_dir: Path) -> str:
     repo_root = src_dir.resolve().parent
-    patterns = [f"{mod}.*" for mod in modules]
     with tempfile.TemporaryDirectory(prefix="vigil-mutmut-") as tmp:
         work = Path(tmp)
         for name in ("src", "tests", "docs", "tools"):
@@ -123,31 +147,10 @@ def _run_mutmut(modules: list[str], src_dir: Path) -> str:
         (work / "setup.cfg").write_text("\n".join(cfg) + "\n", encoding="utf-8")
 
         env = dict(os.environ, PYTHONPATH=str(work / "src"))
-        try:
-            run_res = subprocess.run(  # noqa: S603 -- fixed python interpreter invoking mutmut with list args
-                [sys.executable, "-m", "mutmut", "run", *patterns],
-                cwd=work,
-                env=env,
-                capture_output=True,
-                text=True,
-                timeout=900,
-                check=False,
-            )
-            if run_res.returncode != 0:
-                raise ValueError(f"mutmut run failed (exit {run_res.returncode}): {run_res.stderr.strip()}")
-            res = subprocess.run(  # noqa: S603 -- fixed python interpreter invoking mutmut results with list args
-                [sys.executable, "-m", "mutmut", "results", "--all", "true"],
-                cwd=work,
-                env=env,
-                capture_output=True,
-                text=True,
-                timeout=60,
-                check=False,
-            )
-        except subprocess.TimeoutExpired as exc:
-            raise ValueError(f"mutmut timed out after {exc.timeout}s") from exc
-        except OSError as exc:
-            raise ValueError(f"mutmut execution failed: {exc}") from exc
+        run_res = _exec([sys.executable, "-m", "mutmut", "run", *(f"{m}.*" for m in modules)], work, env, 900)
+        if run_res.returncode != 0:
+            raise ValueError(f"mutmut run failed (exit {run_res.returncode}): {run_res.stderr.strip()}")
+        res = _exec([sys.executable, "-m", "mutmut", "results", "--all", "true"], work, env, 60)
         if res.returncode != 0:
             raise ValueError(f"mutmut results failed (exit {res.returncode}): {res.stderr.strip()}")
         return res.stdout
@@ -170,24 +173,21 @@ def main(argv: list[str] | None = None) -> int:
         print("check_mutation: specify --run or --results-file")
         return 1
     try:
-        raw = (
-            args.results_file.read_text(encoding="utf-8")
-            if args.results_file is not None
-            else _run_mutmut(modules, args.src)
-        )
+        raw = args.results_file.read_text(encoding="utf-8") if args.results_file else _run_mutmut(modules, args.src)
         parsed = parse_mutmut_results(raw)
+        by_target, _ = _assign_mutants(parsed, modules)
     except (OSError, ValueError) as exc:
         print(str(exc))
         return 1
 
     for target in modules:
-        killed, unkilled = _collect_for_target(parsed, target)
+        killed, unkilled = by_target[target]
         total = len(killed) + len(unkilled)
         if total == 0:
             print(f"{target}: no mutants recorded")
         else:
-            score = 100.0 * len(killed) / total
-            print(f"{target}: {score:.1f}% ({len(killed)}/{total} killed, min {args.min_score:.0f}%)")
+            pct = 100.0 * len(killed) / total
+            print(f"{target}: {pct:.1f}% ({len(killed)}/{total} killed, min {args.min_score:.0f}%)")
         for mutant_id, status in unkilled:
             print(f"  {mutant_id}: {status}")
 
