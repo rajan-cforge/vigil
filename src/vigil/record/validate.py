@@ -10,7 +10,7 @@ import json
 import re
 from collections.abc import Iterator, Mapping
 
-from vigil.record.vocab import VOCABULARIES
+from vigil.record.vocab import in_vocabulary
 
 FORMAT = "vigil.record/1.0"
 STRING_CAP = 120
@@ -165,8 +165,12 @@ def _dig(node: object, dotted: str) -> object:
     return node
 
 
-def _in(row: str, value: object) -> bool:
-    return isinstance(value, str) and value in VOCABULARIES[row]
+def _unknown_answer_value(line: dict, path: str, node: object) -> bool:
+    """Say whether a node is the null value of an answer whose strength is unknown."""
+    if node is not None or not path.endswith(".value"):
+        return False
+    answer = _dig(line, path.removesuffix(".value"))
+    return isinstance(answer, dict) and answer.get("strength") == "unknown"
 
 
 def _answer(path: str, answer: dict) -> list[str]:
@@ -175,7 +179,7 @@ def _answer(path: str, answer: dict) -> list[str]:
     if answer.get("strength") == "unknown":
         if value is not None:
             problems.append(f"{path}: an unknown answer has a null value")
-        if not _in("reason", answer.get("reason")):
+        if not in_vocabulary("reason", answer.get("reason")):
             problems.append(f"{path}: an unknown answer needs a reason from the vocabulary")
     else:
         if value is None:
@@ -197,15 +201,15 @@ def _object(path: str, node: dict) -> list[str]:
             return [f"{path}: an answer without a strength"]
         return []
     problems: list[str] = []
-    if not _in("strength", node["strength"]):
+    if not in_vocabulary("strength", node["strength"]):
         problems.append(f"{path}.strength: not a value of the strength vocabulary")
     for name, row in (("basis", "basis"), ("missing", "reason")):
         entries = node.get(name, [])
-        if not isinstance(entries, list) or not all(_in(row, entry) for entry in entries):
+        if not isinstance(entries, list) or not all(in_vocabulary(row, entry) for entry in entries):
             problems.append(f"{path}.{name}: not a list of {row} values")
-    if "reason" in node and not _in("reason", node["reason"]):
+    if "reason" in node and not in_vocabulary("reason", node["reason"]):
         problems.append(f"{path}.reason: not a value of the reason vocabulary")
-    if "coverage" in node and not _in("coverage", node["coverage"]):
+    if "coverage" in node and not in_vocabulary("coverage", node["coverage"]):
         problems.append(f"{path}.coverage: not a value of the coverage vocabulary")
     if "value" in node:
         problems.extend(_answer(path, node))
@@ -224,11 +228,11 @@ def _scalar(path: str, node: object, line: dict) -> list[str]:
     reader = _READER.fullmatch(path)
     if reader:
         row = "scan_coverage.readers state" if reader.group(1) == "state" else "reason"
-    if row and node is not None and not _in(row, node):
+    if row and node is not None and not in_vocabulary(row, node):
         problems.append(f"{path}: not a value of the {row} vocabulary")
     shape = _SHAPES.get(path)
     paths_shown = "project-paths" in (_dig(line, "disclosure.included") or [])
-    if shape and not (path in _PROJECT_PATHS and paths_shown):
+    if shape and not (path in _PROJECT_PATHS and paths_shown) and not _unknown_answer_value(line, path, node):
         if not (isinstance(node, str) and shape.fullmatch(node)):
             problems.append(f"{path}: not of the documented shape")
     if path == "exposure.listening.value[].port":
@@ -309,7 +313,9 @@ def validate_line(line: str) -> list[str]:
             problems.append(f"{path}: more entries than the limit")
         if path in _KEYS and isinstance(node, dict):
             row = _KEYS[path]
-            problems.extend(f"{path}: a key outside the {row} vocabulary" for key in node if not _in(row, key))
+            problems.extend(
+                f"{path}: a key outside the {row} vocabulary" for key in node if not in_vocabulary(row, key)
+            )
         if isinstance(node, dict):
             problems.extend(_object(path, node))
         elif not isinstance(node, list):
