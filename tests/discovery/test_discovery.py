@@ -107,6 +107,51 @@ def test_discover_installed_bundle_with_no_usable_version(roots: Roots) -> None:
 
 
 @pytest.mark.happy
+@pytest.mark.parametrize("folders", [("Utilities",), ("Vendor", "Tools")])
+def test_discover_finds_apps_in_subfolders(roots: Roots, folders: tuple[str, ...]) -> None:
+    app = _app(roots.applications[0].joinpath(*folders), "Fixture.app", _BUNDLE, "1", plistlib.FMT_BINARY)
+
+    (agent,) = discover((_entry(bundle_ids=(_BUNDLE,)),), roots)
+
+    assert agent.installed == TriValue(Tri.YES)
+    assert agent.anchors == (str(app.resolve()),)
+
+
+@pytest.mark.unhappy
+def test_discover_unsearched_subfolder_beyond_depth_limit_is_unknown(
+    roots: Roots, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    boundary = roots.applications[0] / "Vendor" / "Tools" / "Extras"
+    _app(boundary, "Fixture.app", _BUNDLE, "1", plistlib.FMT_XML)
+    original = Path.iterdir
+
+    def iterdir(path: Path):
+        if path == boundary:
+            pytest.fail("Discovery opened a folder beyond the depth limit")
+        return original(path)
+
+    monkeypatch.setattr(Path, "iterdir", iterdir)
+    (agent,) = discover((_entry(bundle_ids=(_BUNDLE,)),), roots)
+
+    assert agent.installed.state == Tri.UNKNOWN
+    assert agent.installed.reason == "not-looked-at"
+    assert agent.anchors == ()
+
+
+@pytest.mark.unhappy
+def test_discover_does_not_search_inside_bundles_or_follow_subfolder_symlinks(roots: Roots) -> None:
+    outer = _app(roots.applications[0], "Host.app", "example.host", "1", plistlib.FMT_XML)
+    nested = outer / "Contents" / "Resources"
+    _app(nested, "Fixture.app", _BUNDLE, "1", plistlib.FMT_BINARY)
+    (roots.applications[0] / "Resources").symlink_to(nested, target_is_directory=True)
+
+    (agent,) = discover((_entry(bundle_ids=(_BUNDLE,)),), roots)
+
+    assert agent.installed == TriValue(Tri.NO)
+    assert agent.anchors == ()
+
+
+@pytest.mark.happy
 def test_discover_expands_native_and_package_paths_and_resolves_symlinks(roots: Roots) -> None:
     program = roots.home / "native program"
     program.touch()
@@ -178,7 +223,7 @@ def test_discover_can_match_a_helper_without_asserting_the_host_is_installed(roo
 
 @pytest.mark.unhappy
 def test_discover_reports_no_after_readable_locations_are_checked(roots: Roots) -> None:
-    _app(roots.applications[0], "Unrelated.app", "example.unrelated", "1", plistlib.FMT_XML)
+    _app(roots.applications[0] / "Vendor" / "Tools", "Unrelated.app", "example.unrelated", "1", plistlib.FMT_XML)
     entries = (
         _entry(bundle_ids=(_BUNDLE,)),
         _entry("cli-package", install_kind="package", paths=("{brew}/missing", "{home}/versions/*/agent")),
@@ -212,9 +257,11 @@ def test_discover_does_not_use_app_path_as_bundle_identity(roots: Roots) -> None
 
 
 @pytest.mark.unhappy
-@pytest.mark.parametrize("failure", ["application directory", "path glob", "literal path", "nested glob"])
+@pytest.mark.parametrize(
+    "failure", ["application directory", "application subfolder", "path glob", "literal path", "nested glob"]
+)
 def test_discover_unreadable_locations_are_unknown(roots: Roots, monkeypatch: pytest.MonkeyPatch, failure: str) -> None:
-    denied = roots.home / "denied"
+    denied = (roots.applications[0] if failure == "application subfolder" else roots.home) / "denied"
     denied.mkdir()
     original_iterdir = Path.iterdir
     original_resolve = Path.resolve
@@ -231,7 +278,7 @@ def test_discover_unreadable_locations_are_unknown(roots: Roots, monkeypatch: py
 
     monkeypatch.setattr(Path, "iterdir", iterdir)
     monkeypatch.setattr(Path, "resolve", resolve)
-    if failure == "application directory":
+    if failure.startswith("application"):
         entry = _entry(bundle_ids=(_BUNDLE,))
     else:
         patterns = {
