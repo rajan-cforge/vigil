@@ -6,7 +6,7 @@ import pytest
 
 from tools.check_test_names import (
     check_test_names,
-    find_public_functions,
+    find_public_symbols,
     find_test_cases,
     main,
 )
@@ -19,36 +19,37 @@ def _write(path: Path, text: str) -> Path:
 
 
 @pytest.mark.happy
-def test_find_public_functions_finds_sync_and_async_and_skips_private(tmp_path: Path) -> None:
+def test_find_public_symbols_finds_functions_and_classes_and_skips_private(tmp_path: Path) -> None:
     src = tmp_path / "src"
     _write(
         src / "vigil" / "sample.py",
         "from __future__ import annotations\n\n"
         "def _private() -> None:\n    pass\n\n"
+        "class _Internal:\n    pass\n\n"
         "def parse_line(text: str) -> str:\n    return text\n\n"
         "async def load_snapshot() -> int:\n    return 1\n\n"
-        "class Box:\n    def method(self) -> None:\n        pass\n",
+        "class RunState:\n    def method(self) -> None:\n        pass\n",
     )
-    found = find_public_functions(src)
+    found = find_public_symbols(src)
     names = [name for _, _, name in found]
-    assert names == ["parse_line", "load_snapshot"]
+    assert names == ["parse_line", "load_snapshot", "RunState"]
 
 
 @pytest.mark.happy
-def test_find_public_functions_missing_src_returns_empty(tmp_path: Path) -> None:
-    assert find_public_functions(tmp_path / "missing") == []
+def test_find_public_symbols_missing_src_returns_empty(tmp_path: Path) -> None:
+    assert find_public_symbols(tmp_path / "missing") == []
 
 
 @pytest.mark.unhappy
-def test_find_public_functions_syntax_error_raises(tmp_path: Path) -> None:
+def test_find_public_symbols_syntax_error_raises(tmp_path: Path) -> None:
     src = tmp_path / "src"
     _write(src / "vigil" / "broken.py", "def broken(:\n    pass\n")
     with pytest.raises(ValueError, match="syntax error"):
-        find_public_functions(src)
+        find_public_symbols(src)
 
 
 @pytest.mark.happy
-def test_find_test_cases_reads_function_class_and_module_markers(tmp_path: Path) -> None:
+def test_find_test_cases_reads_function_and_class_markers_only(tmp_path: Path) -> None:
     tests = tmp_path / "tests"
     _write(
         tests / "test_one.py",
@@ -63,39 +64,45 @@ def test_find_test_cases_reads_function_class_and_module_markers(tmp_path: Path)
         "class TestBeta:\n"
         "    def test_beta_ok(self) -> None:\n        pass\n",
     )
-    _write(
-        tests / "test_two.py",
-        "from __future__ import annotations\n"
-        "import pytest\n\n"
-        "pytestmark = [pytest.mark.unhappy]\n\n"
-        "def test_beta_bad() -> None:\n    pass\n",
-    )
     cases = dict(find_test_cases(tests))
     assert cases["test_alpha_ok"] == frozenset({"happy"})
     assert cases["test_alpha_bad"] == frozenset({"unhappy"})
     assert cases["test_beta_ok"] == frozenset({"happy"})
-    assert cases["test_beta_bad"] == frozenset({"unhappy"})
 
 
 @pytest.mark.unhappy
-def test_find_test_cases_syntax_error_raises(tmp_path: Path) -> None:
+def test_find_test_cases_ignores_module_level_pytestmark_and_raises_on_syntax_error(tmp_path: Path) -> None:
     tests = tmp_path / "tests"
+    _write(
+        tests / "test_modmark.py",
+        "from __future__ import annotations\n"
+        "import pytest\n\n"
+        "pytestmark = [pytest.mark.happy, pytest.mark.unhappy]\n\n"
+        "def test_gamma_case() -> None:\n    pass\n",
+    )
+    cases = dict(find_test_cases(tests))
+    assert cases["test_gamma_case"] == frozenset()
+
     _write(tests / "test_broken.py", "def test_bad(:\n    pass\n")
     with pytest.raises(ValueError, match="syntax error"):
         find_test_cases(tests)
 
 
 @pytest.mark.happy
-def test_check_test_names_passes_when_happy_and_unhappy_exist(tmp_path: Path) -> None:
+def test_check_test_names_passes_for_public_functions_and_classes(tmp_path: Path) -> None:
     src = tmp_path / "src"
     tests = tmp_path / "tests"
     _write(
         src / "vigil" / "mod.py",
-        "from __future__ import annotations\n\ndef compute_state() -> int:\n    return 0\n",
+        "from __future__ import annotations\n\n"
+        "class RegistryEntry:\n    pass\n\n"
+        "def compute_state() -> int:\n    return 0\n",
     )
     _write(
         tests / "test_mod.py",
         "from __future__ import annotations\nimport pytest\n\n"
+        "@pytest.mark.happy\ndef test_registry_entry_valid() -> None:\n    pass\n\n"
+        "@pytest.mark.unhappy\ndef test_registry_entry_invalid() -> None:\n    pass\n\n"
         "@pytest.mark.happy\ndef test_compute_state_valid() -> None:\n    pass\n\n"
         "@pytest.mark.unhappy\ndef test_compute_state_invalid() -> None:\n    pass\n",
     )
@@ -108,35 +115,35 @@ def test_check_test_names_passes_when_src_missing(tmp_path: Path) -> None:
 
 
 @pytest.mark.unhappy
-def test_check_test_names_flags_missing_test_and_missing_markers(tmp_path: Path) -> None:
+def test_check_test_names_flags_missing_class_tests_and_ignores_module_pytestmark(tmp_path: Path) -> None:
     src = tmp_path / "src"
     tests = tmp_path / "tests"
     _write(
         src / "vigil" / "mod.py",
         "from __future__ import annotations\n\n"
+        "class UntestedBox:\n    pass\n\n"
         "def no_tests_fn() -> None:\n    pass\n\n"
         "def happy_only_fn() -> None:\n    pass\n\n"
-        "def unhappy_only_fn() -> None:\n    pass\n\n"
-        "def unmarked_fn() -> None:\n    pass\n",
+        "def modmark_only_fn() -> None:\n    pass\n",
     )
     _write(
         tests / "test_mod.py",
         "from __future__ import annotations\nimport pytest\n\n"
+        "pytestmark = [pytest.mark.happy, pytest.mark.unhappy]\n\n"
         "@pytest.mark.happy\ndef test_happy_only_fn_ok() -> None:\n    pass\n\n"
-        "@pytest.mark.unhappy\ndef test_unhappy_only_fn_err() -> None:\n    pass\n\n"
-        "def test_unmarked_fn_case() -> None:\n    pass\n",
+        "def test_modmark_only_fn_case() -> None:\n    pass\n",
     )
     violations = check_test_names(src, tests)
     joined = "\n".join(violations)
+    assert "UntestedBox" in joined
     assert "no_tests_fn" in joined
     assert "happy_only_fn" in joined
-    assert "unhappy_only_fn" in joined
-    assert "unmarked_fn" in joined
+    assert "modmark_only_fn" in joined
     assert len(violations) == 4
 
 
 @pytest.mark.unhappy
-def test_check_test_names_flags_missing_tests_dir_when_src_has_functions(tmp_path: Path) -> None:
+def test_check_test_names_flags_missing_tests_dir_when_src_has_symbols(tmp_path: Path) -> None:
     src = tmp_path / "src"
     _write(
         src / "vigil" / "mod.py",

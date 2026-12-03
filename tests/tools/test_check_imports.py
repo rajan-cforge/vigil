@@ -14,7 +14,7 @@ def _write(path: Path, text: str) -> Path:
 
 
 @pytest.mark.happy
-def test_check_file_imports_allows_stdlib_and_permitted_boundaries(tmp_path: Path) -> None:
+def test_check_file_imports_allows_allowlisted_stdlib_and_permitted_boundaries(tmp_path: Path) -> None:
     src = tmp_path / "src"
     reg = _write(
         src / "vigil" / "registry" / "data.py",
@@ -25,11 +25,15 @@ def test_check_file_imports_allows_stdlib_and_permitted_boundaries(tmp_path: Pat
     )
     rec = _write(
         src / "vigil" / "record" / "writer.py",
-        "from __future__ import annotations\nimport json\nfrom .validator import validate\n",
+        "from __future__ import annotations\n"
+        "import json\n"
+        "import os\n"
+        "from .validator import validate\n",
     )
     run = _write(
         src / "vigil" / "runstate" / "snapshot.py",
         "from __future__ import annotations\n"
+        "import ctypes\n"
         "import subprocess\n"
         "from vigil.registry import data\n"
         "from ..registry import types\n",
@@ -40,7 +44,7 @@ def test_check_file_imports_allows_stdlib_and_permitted_boundaries(tmp_path: Pat
 
 
 @pytest.mark.unhappy
-def test_check_file_imports_rejects_third_party_and_forbidden_modules(tmp_path: Path) -> None:
+def test_check_file_imports_rejects_non_allowlisted_stdlib_and_third_party(tmp_path: Path) -> None:
     src = tmp_path / "src"
     bad = _write(
         src / "vigil" / "registry" / "bad.py",
@@ -51,36 +55,72 @@ def test_check_file_imports_rejects_third_party_and_forbidden_modules(tmp_path: 
         "from urllib import request\n"
         "import ssl\n"
         "import pickle\n"
+        "import ftplib\n"
+        "import webbrowser\n"
         "import subprocess\n"
+        "import ctypes\n"
+        "import pty\n"
         "import tools\n"
         "import tests\n",
     )
     violations = check_file_imports(bad, src, area="src")
     joined = "\n".join(violations)
-    for mod in ("requests", "socket", "http", "urllib", "ssl", "pickle", "subprocess", "tools", "tests"):
+    for mod in (
+        "requests",
+        "socket",
+        "http",
+        "urllib",
+        "ssl",
+        "pickle",
+        "ftplib",
+        "webbrowser",
+        "subprocess",
+        "ctypes",
+        "pty",
+        "tools",
+        "tests",
+    ):
         assert mod in joined
 
 
 @pytest.mark.unhappy
-def test_check_file_imports_rejects_eval_and_exec_in_src(tmp_path: Path) -> None:
+def test_check_file_imports_rejects_dynamic_exec_import_and_os_process_calls(tmp_path: Path) -> None:
     src = tmp_path / "src"
     bad = _write(
         src / "vigil" / "record" / "dyn.py",
         "from __future__ import annotations\n"
-        "import builtins\n"
+        "import os\n"
+        "import os as _os\n"
+        "from os import system, popen, execl, spawnv, fork\n"
         "def f(x: str) -> None:\n"
         "    eval(x)\n"
         "    exec(x)\n"
-        "    builtins.eval(x)\n",
+        "    __import__(x)\n"
+        "    importlib.import_module(x)\n"
+        "    os.system(x)\n"
+        "    os.popen(x)\n"
+        "    os.execvp(x, [x])\n"
+        "    os.spawnvp(0, x, [x])\n"
+        "    _os.fork()\n",
     )
     violations = check_file_imports(bad, src, area="src")
-    assert len(violations) == 3
-    assert any("eval" in v for v in violations)
-    assert any("exec" in v for v in violations)
+    joined = "\n".join(violations)
+    for token in (
+        "eval",
+        "exec",
+        "__import__",
+        "importlib.import_module",
+        "os.system",
+        "os.popen",
+        "os.execvp",
+        "os.spawnvp",
+        "os.fork",
+    ):
+        assert token in joined
 
 
 @pytest.mark.unhappy
-def test_check_file_imports_rejects_cross_package_boundaries(tmp_path: Path) -> None:
+def test_check_file_imports_rejects_cross_package_and_unlisted_subpackages(tmp_path: Path) -> None:
     src = tmp_path / "src"
     reg = _write(
         src / "vigil" / "registry" / "leak.py",
@@ -94,9 +134,16 @@ def test_check_file_imports_rejects_cross_package_boundaries(tmp_path: Path) -> 
         src / "vigil" / "runstate" / "leak.py",
         "from __future__ import annotations\nfrom vigil.record import writer\nfrom ..record import validator\n",
     )
+    unlisted = _write(
+        src / "vigil" / "mystery" / "mod.py",
+        "from __future__ import annotations\nimport json\n",
+    )
     assert len(check_file_imports(reg, src, area="src")) == 3
     assert len(check_file_imports(rec, src, area="src")) == 2
     assert len(check_file_imports(run, src, area="src")) == 2
+    unlisted_violations = check_file_imports(unlisted, src, area="src")
+    assert len(unlisted_violations) == 1
+    assert "vigil.mystery" in unlisted_violations[0]
 
 
 @pytest.mark.unhappy
