@@ -9,6 +9,7 @@ from tools.check_mutation import (
     check_mutation_score,
     find_sensitive_modules,
     main,
+    mutant_module,
     parse_mutmut_results,
 )
 
@@ -20,17 +21,16 @@ def _write(path: Path, text: str) -> Path:
 
 
 @pytest.mark.happy
-def test_find_sensitive_modules_lists_record_runstate_and_each_reader_module(tmp_path: Path) -> None:
+def test_find_sensitive_modules_includes_readers_init_and_submodules(tmp_path: Path) -> None:
     src = tmp_path / "src"
     _write(src / "vigil" / "registry" / "types.py", "from __future__ import annotations\n")
     _write(src / "vigil" / "runstate" / "__init__.py", "from __future__ import annotations\n")
     _write(src / "vigil" / "record" / "writer.py", "from __future__ import annotations\n")
-    _write(src / "vigil" / "readers" / "__init__.py", "")
-    _write(src / "vigil" / "readers" / "credentials.py", "from __future__ import annotations\n")
-    _write(src / "vigil" / "readers" / "env.py", "from __future__ import annotations\n")
+    _write(src / "vigil" / "readers" / "example" / "__init__.py", "from __future__ import annotations\n")
+    _write(src / "vigil" / "readers" / "example" / "settings.py", "from __future__ import annotations\n")
     assert find_sensitive_modules(src) == [
-        "vigil.readers.credentials",
-        "vigil.readers.env",
+        "vigil.readers.example",
+        "vigil.readers.example.settings",
         "vigil.record",
         "vigil.runstate",
     ]
@@ -42,6 +42,22 @@ def test_find_sensitive_modules_returns_empty_when_none_present(tmp_path: Path) 
     _write(src / "vigil" / "registry" / "types.py", "from __future__ import annotations\n")
     assert find_sensitive_modules(src) == []
     assert find_sensitive_modules(tmp_path / "missing") == []
+
+
+@pytest.mark.happy
+def test_mutant_module_extracts_module_before_mutmut_function_or_method() -> None:
+    assert mutant_module("vigil.runstate.x\u01c1RunState\u01c1__post_init____mutmut_5") == "vigil.runstate"
+    assert mutant_module("vigil.runstate.calc.x\u01c1Box\u01c1double__mutmut_1") == "vigil.runstate.calc"
+    assert mutant_module("vigil.readers.example.x_load__mutmut_1") == "vigil.readers.example"
+    assert mutant_module("vigil.readers.example.settings.x_read__mutmut_2") == "vigil.readers.example.settings"
+
+
+@pytest.mark.unhappy
+def test_mutant_module_rejects_name_without_mutmut_prefix() -> None:
+    with pytest.raises(ValueError, match="module"):
+        mutant_module("vigil.runstate.not_a_mutant_name")
+    with pytest.raises(ValueError, match="module"):
+        mutant_module("x_bare__mutmut_1")
 
 
 @pytest.mark.happy
@@ -71,49 +87,63 @@ def test_parse_mutmut_results_fails_closed_on_empty_bad_line_or_unknown_status()
     with pytest.raises(ValueError, match="mutmut"):
         parse_mutmut_results("   \n")
     with pytest.raises(ValueError, match="unrecognized"):
-        parse_mutmut_results("    vigil.runstate.m_1: killed\n    garbage line without colon\n")
+        parse_mutmut_results("    vigil.runstate.x_m__mutmut_1: killed\n    garbage line without colon\n")
     with pytest.raises(ValueError, match="status"):
-        parse_mutmut_results("    vigil.runstate.m_1: killed\n    vigil.runstate.m_2: invented status\n")
+        parse_mutmut_results("    vigil.runstate.x_m__mutmut_1: killed\n    vigil.runstate.x_m__mutmut_2: bogus\n")
 
 
 @pytest.mark.happy
-def test_check_mutation_score_passes_when_every_target_meets_threshold() -> None:
+def test_check_mutation_score_scores_readers_init_and_submodule_separately() -> None:
     results = {
         "killed": [
-            *[f"vigil.record.m_{i}" for i in range(10)],
-            *[f"vigil.runstate.m_{i}" for i in range(8)],
-            *[f"vigil.readers.credentials.m_{i}" for i in range(4)],
+            *[f"vigil.record.x_w__mutmut_{i}" for i in range(10)],
+            *[f"vigil.runstate.x_s__mutmut_{i}" for i in range(8)],
+            *[f"vigil.readers.example.x_init__mutmut_{i}" for i in range(4)],
+            *[f"vigil.readers.example.settings.x_read__mutmut_{i}" for i in range(4)],
         ],
         "survived": [
             "vigil.runstate.calc.x\u01c1Box\u01c1double__mutmut_1",
-            "vigil.runstate.m_9",
-            "vigil.readers.credentials.m_4",
-            "vigil.registry.ignored_1",
+            "vigil.runstate.x_s__mutmut_9",
+            "vigil.readers.example.x_init__mutmut_4",
+            "vigil.readers.example.settings.x_read__mutmut_4",
+            "vigil.registry.x_ignored__mutmut_1",
         ],
     }
-    targets = ["vigil.record", "vigil.runstate", "vigil.readers.credentials"]
+    targets = ["vigil.record", "vigil.runstate", "vigil.readers.example", "vigil.readers.example.settings"]
     assert check_mutation_score(results, min_score=80.0, module_prefixes=targets) == []
 
 
 @pytest.mark.unhappy
-def test_check_mutation_score_enforces_per_target_floor_and_reports_empty_targets() -> None:
-    # vigil.record is 100% (95/95), vigil.runstate is 33.3% (5/15); pooled would be 90.9%, must fail!
+def test_check_mutation_score_enforces_per_target_exact_match_and_flags_untargeted() -> None:
+    # vigil.record 100%, vigil.runstate 33.3%, readers.example 100%, readers.example.settings 50%,
+    # plus an untargeted mutant under vigil.readers.orphan.
     results = {
         "killed": [
-            *[f"vigil.record.m_{i}" for i in range(95)],
-            *[f"vigil.runstate.m_{i}" for i in range(5)],
+            *[f"vigil.record.x_w__mutmut_{i}" for i in range(95)],
+            *[f"vigil.runstate.x_s__mutmut_{i}" for i in range(5)],
+            *[f"vigil.readers.example.x_init__mutmut_{i}" for i in range(10)],
+            "vigil.readers.example.settings.x_read__mutmut_1",
         ],
         "survived": [
             "vigil.runstate.calc.x\u01c1Box\u01c1double__mutmut_1",
-            *[f"vigil.runstate.s_{i}" for i in range(9)],
+            *[f"vigil.runstate.x_s__mutmut_{i}" for i in range(10, 19)],
+            "vigil.readers.example.settings.x_read__mutmut_2",
+            "vigil.readers.orphan.x_leak__mutmut_1",
         ],
     }
-    violations = check_mutation_score(
-        results, min_score=80.0, module_prefixes=["vigil.record", "vigil.runstate", "vigil.readers.env"]
-    )
-    assert len(violations) == 2
+    targets = [
+        "vigil.record",
+        "vigil.runstate",
+        "vigil.readers.example",
+        "vigil.readers.example.settings",
+        "vigil.readers.empty",
+    ]
+    violations = check_mutation_score(results, min_score=80.0, module_prefixes=targets)
+    assert len(violations) == 4
     assert any("vigil.runstate" in v and "33.3%" in v for v in violations)
-    assert any("vigil.readers.env" in v and "no mutants" in v for v in violations)
+    assert any("vigil.readers.example.settings" in v and "50.0%" in v for v in violations)
+    assert any("vigil.readers.empty" in v and "no mutants" in v for v in violations)
+    assert any("vigil.readers.orphan.x_leak__mutmut_1" in v and "no target" in v for v in violations)
 
 
 @pytest.mark.happy
