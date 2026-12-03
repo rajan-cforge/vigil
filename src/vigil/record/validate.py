@@ -283,7 +283,7 @@ def _agent_type(line: dict) -> list[str]:
     if not isinstance(agent, dict):
         return []
     type_id = agent.get("type_id")
-    if isinstance(type_id, bool) or type_id not in AGENT_TYPES:
+    if type(type_id) is not int or type_id not in AGENT_TYPES:
         return ["ai_agent.type_id: not a number from the vocabulary"]
     problems: list[str] = []
     caption = AGENT_TYPES[type_id]
