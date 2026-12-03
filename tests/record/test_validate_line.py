@@ -753,3 +753,15 @@ def test_validate_line_reports_breaches_of_the_rule_and_coverage_kinds(
     problems = product.validate_line(json.dumps(line))
     assert len(problems) > len(before), f"validate_line accepted {label}"
     assert_problem_form(problems)
+
+
+@pytest.mark.happy
+def test_validate_line_accepts_an_unknown_widest_in_force(product: Product) -> None:
+    """When the rules in force could not be worked out, widest_in_force is unknown and nothing is compared to it."""
+    line = spec.example(1)
+    line["run"]["instances"]["value"][0]["widest_in_force"] = {
+        "value": None,
+        "strength": "unknown",
+        "reason": "unreadable",
+    }
+    assert product.validate_line(json.dumps(line)) == []
