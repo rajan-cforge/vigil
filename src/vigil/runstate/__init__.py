@@ -227,13 +227,15 @@ def _launchd_owners(
                 continue
             process = processes.get(pid)
             if process is None:
-                doubts[agent.id] = ("no-independent-source", "launchd PID is absent from the process snapshot")
+                doubts[agent.id] = ("unreadable", "launchd PID is absent from the process snapshot")
             elif process.uid != uid:
-                doubts[agent.id] = ("no-independent-source", "launchd PID belongs to a different user")
+                doubts[agent.id] = ("cannot-be-known-from-disk", "launchd PID belongs to a different user")
+            elif process.executable is None:
+                doubts[agent.id] = ("unreadable", "launchd PID executable could not be read")
             elif process.executable != program:
-                doubts[agent.id] = ("no-independent-source", "launchd PID has a different executable")
+                doubts[agent.id] = ("cannot-be-known-from-disk", "launchd PID has a different executable")
             elif pid in path_owners and agent.id not in path_owners[pid]:
-                doubts[agent.id] = ("no-independent-source", "launchd PID matches a different agent's executable")
+                doubts[agent.id] = ("cannot-be-known-from-disk", "launchd PID matches a different agent's executable")
             else:
                 owners.setdefault(pid, set()).add(agent.id)
     return owners, doubts
@@ -349,11 +351,11 @@ def compute_run_states(
         uncertainty = doubts.get(agent.id)
         if not anchors_by_agent[agent.id] and not agent.launchd_programs:
             detail = (agent.no_process_reason or "").strip() or "no process anchors or service programs were found"
-            uncertainty = ("no-independent-source", detail)
+            uncertainty = ("cannot-be-known-from-disk", detail)
         elif uncertainty is None and unreadable:
             uncertainty = ("unreadable", _count_reason(unreadable, "process", "read"))
         elif uncertainty is None and opaque and agent.interpreter_hosted:
-            uncertainty = ("no-independent-source", _count_reason(opaque, "interpreter process", "classified"))
+            uncertainty = ("not-looked-at", _count_reason(opaque, "interpreter process", "classified"))
         if uncertainty is None:
             states[agent.id] = RunState("not-running", "exact", basis, processes=())
         else:
