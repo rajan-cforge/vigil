@@ -377,3 +377,18 @@ def test_validate_line_reports_text_that_is_not_utf8_without_raising(product: Pr
     """A line holding a lone surrogate cannot be UTF-8; it is reported on that alone, not raised."""
     text = json.dumps(spec.example(2))[:-1] + ', "note": "\ud800"}'
     assert product.validate_line(text) == ["line: not utf-8 text"]
+
+
+class _NoEncode(str):
+    """Text that fails if anything encodes it."""
+
+    def encode(self, *args: object, **kwargs: object) -> bytes:
+        raise AssertionError("an oversized line was encoded")
+
+
+@pytest.mark.unhappy
+def test_validate_line_refuses_a_line_longer_in_characters_without_encoding_it(product: Product) -> None:
+    """More characters than the byte limit is already too long: the line is refused before it is encoded."""
+    assert product.validate_line(_NoEncode("x" * (1024 * 1024 + 1))) == ["line: longer than the line-size limit"]
+    with pytest.raises(AssertionError, match="was encoded"):
+        product.validate_line(_NoEncode("x" * (1024 * 1024)))
