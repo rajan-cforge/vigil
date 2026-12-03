@@ -16,7 +16,7 @@ SRC_STDLIB_ALLOWLIST = frozenset(
 RUNSTATE_ONLY_MODULES = frozenset({"subprocess", "ctypes"})
 FORBIDDEN_SRC_AREAS = frozenset({"tools", "tests"})
 FORBIDDEN_TOOLS_AREAS = frozenset({"src", "vigil", "tests"})
-FORBIDDEN_CALLS = frozenset({"eval", "exec", "__import__"})
+FORBIDDEN_CALLS = frozenset({"eval", "exec", "compile", "__import__"})
 FORBIDDEN_OS_ATTRS = frozenset({"system", "popen", "fork", "forkpty"})
 VIGIL_ALLOWED_IMPORTS: dict[str, frozenset[str]] = {
     "vigil.registry": frozenset({"vigil.registry"}),
@@ -97,6 +97,7 @@ def _check_tools_target(rel: Path, lineno: int, target: str) -> str | None:
     top = target.split(".")[0]
     if top in FORBIDDEN_TOOLS_AREAS:
         return f"{rel}:{lineno}: tools/ may not import '{top}'"
+    # tools/ uses the running interpreter's stdlib set (CI pins Python 3.11, the minimum).
     if top != "tools" and top not in sys.stdlib_module_names:
         return f"{rel}:{lineno}: non-stdlib import '{target}' in tools/"
     return None
