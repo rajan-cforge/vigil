@@ -37,7 +37,7 @@ Full text: `docs/product-definition.md`. Record: `docs/record-format.md`. Claims
 ```
 src/vigil/
   registry/    known agents, apps and components: data and value types
-  record/      vocabularies, line validator, file reader, writer
+  record/      vocabularies, line validator, file reader, writer, disclosure rules
   scan/        write_scan: runs the readers and hands findings to the writer
   runstate/    process and launchd snapshot; which known agents are running
   discovery/   later: which registry entries are installed
@@ -86,11 +86,13 @@ An agent edits only what it owns. A needed change elsewhere goes in its report a
 - Coverage, measured by coverage.py with branch coverage on (owner's decision, 2026-12-03):
   - at least 90% for `src/vigil` as a whole;
   - at least 95% for `vigil.runstate`;
-  - 100% branch coverage for the record writer, the disclosure rules (what leaves the
-    machine and under which name), and every credential reader under `vigil.readers`.
-- Mutation testing with mutmut on the sensitive modules: `vigil.record`, `vigil.runstate`
-  and every module under `vigil.readers`. Mutation score at least 80%; every surviving
-  mutant is listed in the pull request with a reason.
+  - 100% branch coverage for every module in `vigil.record`, which holds the writer and
+    the disclosure rules (what leaves the machine and under which name);
+  - 100% branch coverage for every module under `vigil.readers`, unless it is exempted by
+    name with a reason.
+- Mutation testing with mutmut. Mutation score at least 80%, applied separately to
+  `vigil.record`, to `vigil.runstate`, and to each module under `vigil.readers`; every
+  surviving mutant is listed in the pull request with a reason.
 - Tests never touch the real home directory, real settings, real processes' command lines
   or the network. Machine state comes in as fixtures.
 - Report pass and fail counts as your own run, and say whether anyone reran them.

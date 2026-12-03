@@ -14,8 +14,8 @@ standard-library scripts under `tools/`, called from `.github/workflows/ci.yml`.
 | ruff, lint | 0.17.6 | Any finding from the rule sets in `pyproject.toml` (E, F, I, B, UP, S) | Yes, in the lock |
 | ruff, format | 0.17.6 | Any file that `ruff format --check` would change | Yes, in the lock |
 | pytest | 9.2.0 | A failing test, a collection error, an unregistered marker (`--strict-markers`), or no tests collected once `tests/` exists; run on Python 3.11 to 3.14 | Yes, in the lock |
-| coverage.py | 7.18.0 | Coverage under 90% for `src/vigil`, under 95% for `vigil.runstate`, or under 100% branch coverage for the record writer, the disclosure rules or any credential reader | Yes, in the lock |
-| mutmut | 3.10.0 | A mutation score under 80% on `vigil.record`, `vigil.runstate` or any module under `vigil.readers` | Yes, in the lock, with its dependencies, all hashed |
+| coverage.py | 7.18.0 | Coverage under 90% for `src/vigil`, under 95% for `vigil.runstate`, under 100% branch coverage for any module in `vigil.record` (which holds the writer and the disclosure rules), or under 100% branch coverage for any module under `vigil.readers` not exempted by name with a reason | Yes, in the lock |
+| mutmut | 3.10.0 | A mutation score under 80%, measured separately for `vigil.record`, for `vigil.runstate`, and for each module under `vigil.readers` | Yes, in the lock, with its dependencies, all hashed |
 | pip `--require-hashes` | pip bundled with the pinned `setup-python` | Any package whose hash is not in `requirements-dev.lock`, or any dependency the lock omits | No, part of Python |
 | `tools/check_test_names.py`, *to build* | this repository | A public function in `src/` with no test whose name contains the function's name, or without at least one `happy` and one `unhappy` marked test | No, standard library |
 | `tools/check_imports.py`, *to build* | this repository | An import that crosses a boundary in `AGENTS.md`: a third-party import in `src/`, a forbidden module, `subprocess` outside `vigil.runstate`, or a package importing one it may not | No, standard library |
