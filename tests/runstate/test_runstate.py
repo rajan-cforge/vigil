@@ -1,0 +1,291 @@
+from __future__ import annotations
+
+import subprocess
+from dataclasses import dataclass, field, replace
+
+import pytest
+from vigil import runstate
+from vigil.runstate import ProcessInfo
+
+APP = "/Example/Research.app"
+NODE = "/Example/bin/node"
+IDLE = ProcessInfo(1, 0, 0, None)
+USER = 501
+
+
+@dataclass
+class FixtureAgent:
+    id: str
+    anchors: tuple[str, ...] = ()
+    launchd_programs: dict[str, str] = field(default_factory=dict)
+    interpreter_hosted: bool = False
+    no_process_reason: str | None = None
+
+
+@pytest.fixture
+def registry():
+    return [
+        FixtureAgent("desktop", (APP,)),
+        FixtureAgent("helper", (f"{APP}/Contents/Helper",)),
+        FixtureAgent("script", ("/Example/package",), interpreter_hosted=True),
+        FixtureAgent("service", launchd_programs={"example.agent": NODE}, interpreter_hosted=True),
+        FixtureAgent("browser", no_process_reason="no standalone process"),
+        FixtureAgent("missing"),
+    ]
+
+
+def _process(pid, executable, parent=1, uid=USER):
+    return ProcessInfo(pid, parent, uid, executable)
+
+
+def _compute(registry, procs, launchd=None, self_pid=99):
+    return runstate.compute_run_states(registry, procs, launchd, self_pid=self_pid, uid=USER)
+
+
+@pytest.mark.happy
+def test_compute_run_states_matches_paths_nearest_parents_and_service(registry):
+    procs = [
+        IDLE,
+        _process(12, None, 11),
+        _process(11, "/Example/worker", 10),
+        _process(10, f"{APP}/Contents/Main"),
+        _process(20, f"{APP}/Contents/Helper", 10),
+        _process(21, "/Example/helper-worker", 20),
+        _process(30, NODE),
+        _process(31, f"{APP}.backup/Contents/Main"),
+        _process(32, "/Example/bin/Research"),
+    ]
+    states = _compute(registry, procs, {"example.agent": 30, "unclaimed": 31})
+    assert set(states) == {agent.id for agent in registry}
+    desktop = states["desktop"]
+    assert (desktop.state, desktop.strength, desktop.basis, desktop.reason) == (
+        "running",
+        "exact",
+        ("process-table",),
+        None,
+    )
+    assert [(p.pid, p.via, p.strength) for p in desktop.processes] == [
+        (10, "exe", "exact"),
+        (11, "parent", "likely"),
+        (12, "parent", "likely"),
+    ]
+    assert [p.pid for p in states["helper"].processes] == [20, 21]
+    assert states["service"].basis == ("process-table", "launchd")
+    assert states["service"].processes[0].via == "launchd"
+    assert states["script"].state == "not-running"
+    assert states["script"].processes == ()
+    assert states["browser"].reason == "no standalone process"
+    assert states["missing"].reason == "no process anchors or service programs were found"
+
+
+@pytest.mark.happy
+def test_compute_run_states_excludes_own_subtree_and_other_users(registry, monkeypatch):
+    monkeypatch.setattr(runstate.os, "getpid", lambda: 99)
+    monkeypatch.setattr(runstate.os, "getuid", lambda: USER)
+    states = runstate.compute_run_states(
+        registry,
+        [
+            IDLE,
+            _process(10, APP),
+            _process(98, f"{APP}/Contents/Helper", 99),
+            _process(97, None, 98),
+            _process(99, APP, 10),
+            _process(101, f"{APP}/Contents/Helper", uid=0),
+            _process(102, None, uid=0),
+            _process(103, NODE, 97),
+        ],
+        {"example.agent": 103},
+    )
+    assert [p.pid for p in states["desktop"].processes] == [10]
+    assert states["helper"].state == states["service"].state == states["script"].state == "not-running"
+
+
+@pytest.mark.unhappy
+@pytest.mark.parametrize(
+    ("procs", "reason"),
+    [
+        (None, "process sweep failed"),
+        ([], "process sweep returned no processes"),
+        ([IDLE, IDLE], "process sweep contains duplicate PIDs"),
+    ],
+)
+def test_compute_run_states_unusable_snapshot(registry, procs, reason):
+    states = _compute(registry, procs, {})
+    assert len(states) == len(registry)
+    assert all(
+        (state.state, state.strength, state.basis, state.reason, state.processes)
+        == ("unknown", "unknown", ("process-table",), reason, None)
+        for state in states.values()
+    )
+
+
+@pytest.mark.unhappy
+def test_compute_run_states_unreadable_ownership_and_parent_cycle(registry):
+    procs = [IDLE, _process(10, None, 11), _process(11, "/Example/sh", 10), _process(12, None)]
+    states = _compute(registry, procs, {})
+    assert states["desktop"].reason == "2 processes could not be read"
+    assert states["script"].state == "unknown"
+
+
+@pytest.mark.unhappy
+@pytest.mark.parametrize("exes", [(NODE,), ("/Example/bin/BUN1.2", "/Example/bin/deno")])
+def test_compute_run_states_opaque_interpreters(registry, exes):
+    states = _compute(registry, [IDLE, *(_process(i, exe) for i, exe in enumerate(exes, 10))], {})
+    assert states["desktop"].state == "not-running"
+    assert states["service"].state == states["script"].state == "unknown"
+    expected = (
+        "1 interpreter process could not be classified"
+        if len(exes) == 1
+        else ("2 interpreter processes could not be classified")
+    )
+    assert states["script"].reason == expected
+
+
+@pytest.mark.unhappy
+@pytest.mark.parametrize(
+    ("launchd", "procs", "reason"),
+    [
+        (None, [], "launchd could not be queried"),
+        ({"example.agent": 80}, [], "launchd PID is absent from the process snapshot"),
+        ({"example.agent": 80}, [_process(80, "/Example/wrong")], "launchd PID has a different executable"),
+        ({"example.agent": 80}, [_process(80, None)], "launchd PID has a different executable"),
+        ({"example.agent": 80}, [_process(80, NODE, uid=0)], "launchd PID belongs to a different user"),
+        ({"example.agent": 80}, [_process(80, APP)], "launchd PID matches a different agent's executable"),
+    ],
+)
+def test_compute_run_states_does_not_guess_service_identity(registry, launchd, procs, reason):
+    state = _compute(registry, [IDLE, *procs], launchd)["service"]
+    assert (state.state, state.reason, state.basis) == ("unknown", reason, ("process-table", "launchd"))
+
+
+@pytest.mark.unhappy
+def test_compute_run_states_equal_anchors_and_shared_services_are_ambiguous(registry):
+    registry += [
+        replace(registry[0], id="duplicate-desktop"),
+        FixtureAgent("duplicate-service", launchd_programs={"example.other": NODE}),
+    ]
+    states = _compute(
+        registry, [IDLE, _process(10, APP), _process(50, NODE)], {"example.agent": 50, "example.other": 50}
+    )
+    assert states["desktop"].reason == states["duplicate-desktop"].reason == "executable matches multiple agents"
+    assert states["service"].reason == states["duplicate-service"].reason == "launchd PID matches multiple agents"
+
+
+@pytest.mark.happy
+def test_snapshot_processes_reads_only_numeric_fields_and_executable_paths(monkeypatch):
+    seen = []
+
+    def fake_run(argv, **options):
+        assert argv == ["/bin/ps", "-axww", "-o", "pid=,ppid=,uid="]
+        assert options["timeout"] > 0
+        return subprocess.CompletedProcess(argv, 0, b" 1 0 0\n 10 1 501\n 11 10 501\n 12 10 501\n")
+
+    def fake_executable(pid):
+        seen.append(pid)
+        return {10: APP, 11: None, 12: "/Example/bin/helper"}[pid]
+
+    monkeypatch.setattr(runstate.subprocess, "run", fake_run)
+    monkeypatch.setattr(runstate, "_load_executable_reader", lambda: fake_executable)
+    monkeypatch.setattr(runstate.os, "getuid", lambda: USER)
+    assert runstate.snapshot_processes() == (
+        IDLE,
+        _process(10, APP),
+        _process(11, None, 10),
+        _process(12, "/Example/bin/helper", 10),
+    )
+    assert seen == [10, 11, 12]
+
+
+@pytest.mark.unhappy
+@pytest.mark.parametrize("stdout", [b"broken row", b"10 -1 501", b"0 1 501", b"10 1 501\n10 2 501", b""])
+def test_snapshot_processes_malformed_or_empty(monkeypatch, stdout):
+    monkeypatch.setattr(runstate, "_load_executable_reader", lambda: lambda _pid: None)
+    monkeypatch.setattr(runstate, "_read_output", lambda _argv: stdout)
+    expected = () if not stdout else None
+    assert runstate.snapshot_processes() == expected
+
+
+@pytest.mark.unhappy
+def test_snapshot_processes_libproc_unavailable(monkeypatch):
+    def missing(_path):
+        raise OSError
+
+    monkeypatch.setattr(runstate.ctypes, "CDLL", missing)
+    assert runstate.snapshot_processes() is None
+
+
+@pytest.mark.happy
+def test_snapshot_processes_libproc_returns_path_only(monkeypatch):
+    class FakeLibproc:
+        @staticmethod
+        def proc_pidpath(pid, buffer, length):
+            assert length == len(buffer)
+            if pid == 10:
+                buffer.value = b"/Example/App With Spaces"
+                return len(buffer.value)
+            if pid == 11:
+                buffer.value = b"not-an-absolute-path"
+                return len(buffer.value)
+            return 0
+
+    # ctypes permits the wrapper to configure argument and result types.
+    monkeypatch.setattr(runstate.ctypes, "CDLL", lambda _path: FakeLibproc())
+    monkeypatch.setattr(runstate, "_read_output", lambda _argv: b"10 1 501\n11 1 501\n12 1 501")
+    monkeypatch.setattr(runstate.os, "getuid", lambda: USER)
+    assert runstate.snapshot_processes() == (
+        _process(10, "/Example/App With Spaces"),
+        _process(11, None),
+        _process(12, None),
+    )
+
+
+@pytest.mark.happy
+@pytest.mark.parametrize(
+    ("stdout", "expected"),
+    [
+        (b"PID\tStatus\tLabel\n30\t0\texample.agent\n-\t-9\texample.stopped\n", {"example.agent": 30}),
+        (b"PID\tStatus\tLabel\n", {}),
+    ],
+)
+def test_snapshot_launchd_pids_parses_running_jobs(monkeypatch, stdout, expected):
+    def fake_run(argv, **options):
+        assert argv == ["/bin/launchctl", "list"]
+        assert options["timeout"] > 0
+        return subprocess.CompletedProcess(argv, 0, stdout)
+
+    monkeypatch.setattr(runstate.subprocess, "run", fake_run)
+    assert runstate.snapshot_launchd_pids() == expected
+
+
+@pytest.mark.unhappy
+@pytest.mark.parametrize(
+    "rows",
+    [
+        b"",
+        b"30\t0\n",
+        b"0\t0\texample.agent\n",
+        b"xx\t0\texample.agent\n",
+        b"30\t0\t\n",
+        b"30\t0\texample.agent\n-\t0\texample.agent\n",
+    ],
+)
+def test_snapshot_launchd_pids_rejects_malformed_rows(monkeypatch, rows):
+    stdout = b"PID\tStatus\tLabel\n" + rows if rows else b""
+    monkeypatch.setattr(runstate, "_read_output", lambda _argv: stdout)
+    assert runstate.snapshot_launchd_pids() is None
+
+
+@pytest.mark.unhappy
+@pytest.mark.parametrize("error", [OSError, subprocess.TimeoutExpired, None])
+def test_snapshot_processes_and_snapshot_launchd_pids_handle_command_failure(monkeypatch, error):
+    def failed(argv, **_options):
+        if error is subprocess.TimeoutExpired:
+            raise error(argv, 5)
+        if error:
+            raise error
+        return subprocess.CompletedProcess(argv, 1, b"")
+
+    monkeypatch.setattr(runstate.subprocess, "run", failed)
+    monkeypatch.setattr(runstate, "_load_executable_reader", lambda: lambda _pid: None)
+    assert runstate.snapshot_processes() is None
+    assert runstate.snapshot_launchd_pids() is None
