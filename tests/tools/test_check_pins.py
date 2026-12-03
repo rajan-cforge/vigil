@@ -111,11 +111,13 @@ def test_check_pins_flags_unparseable_uses_keys_quoted_flow_anchor_alias(tmp_pat
         f"      - 'uses': actions/checkout@{sha}\n"
         f"      - {{name: x, uses: actions/checkout@{sha}}}\n"
         f"      - uses: &pinned actions/checkout@{sha}\n"
-        "      - uses: *pinned\n",
+        "      - uses: *pinned\n"
+        "      - uses: >-\n"
+        "          actions/checkout@v4\n",
     )
     violations = check_pins(tmp_path)
-    assert len(violations) == 5
-    for lineno in (4, 5, 6, 7, 8):
+    assert len(violations) == 6
+    for lineno in (4, 5, 6, 7, 8, 9):
         assert any(f"tricky.yml:{lineno}:" in v for v in violations)
 
 
