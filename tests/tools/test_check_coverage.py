@@ -111,9 +111,7 @@ def test_main_skips_when_src_missing_and_passes_valid_report(
 
 
 @pytest.mark.unhappy
-def test_main_returns_one_on_missing_or_failing_report(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
+def test_main_returns_one_on_missing_or_failing_report(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     src = tmp_path / "src" / "vigil"
     src.mkdir(parents=True)
     (src / "mod.py").write_text("from __future__ import annotations\n", encoding="utf-8")
