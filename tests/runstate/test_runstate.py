@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import signal
 import subprocess
 from dataclasses import dataclass, field, replace
 
@@ -20,6 +21,21 @@ def _block_live_pid_checks(monkeypatch):
         pytest.fail("PID existence checks require a fixture")
 
     monkeypatch.setattr(runstate.os, "kill", unexpected)
+
+
+@pytest.fixture(autouse=True)
+def _bound_fixture_traversal():
+    def budget_exhausted(_signal, _frame):
+        pytest.fail("traversing a small fixture exhausted the CPU time budget")
+
+    previous_handler = signal.signal(signal.SIGVTALRM, budget_exhausted)
+    previous_timer = signal.setitimer(signal.ITIMER_VIRTUAL, 0.25)
+    try:
+        yield
+    finally:
+        signal.setitimer(signal.ITIMER_VIRTUAL, 0)
+        signal.signal(signal.SIGVTALRM, previous_handler)
+        signal.setitimer(signal.ITIMER_VIRTUAL, *previous_timer)
 
 
 @dataclass
@@ -83,6 +99,7 @@ def test_compute_run_states_matches_paths_nearest_parents_and_service(registry):
     assert states["service"].basis == ("process-table", "service-registration")
     assert states["service"].processes[0].via == "launchd"
     assert states["script"].state == "not-running"
+    assert states["script"].basis == ("process-table",)
     assert states["script"].processes == ()
     assert (states["browser"].reason, states["browser"].detail) == (
         "cannot-be-known-from-disk",
@@ -144,7 +161,7 @@ def test_compute_run_states_unreadable_ownership_and_parent_cycle(registry):
 
 
 @pytest.mark.unhappy
-@pytest.mark.parametrize("exes", [(NODE,), ("/Example/bin/BUN1.2", "/Example/bin/deno")])
+@pytest.mark.parametrize("exes", [(NODE,), ("node",), ("/Example/bin/BUN1.2", "/Example/bin/deno")])
 def test_compute_run_states_opaque_interpreters(registry, exes):
     states = _compute(registry, [IDLE, *(_process(i, exe) for i, exe in enumerate(exes, 10))], {})
     assert states["desktop"].state == "not-running"
@@ -289,6 +306,19 @@ def test_snapshot_processes_malformed_or_empty(monkeypatch, stdout):
     assert runstate.snapshot_processes() == expected
 
 
+@pytest.mark.happy
+def test_snapshot_processes_process_info_accepts_pid_and_uid_bounds(monkeypatch):
+    stdout = b"2147483647 1 501\n71 1 -2147483648\n72 1 4294967295\n"
+    monkeypatch.setattr(runstate, "_read_output", lambda _argv, **_options: stdout)
+    monkeypatch.setattr(runstate, "_load_executable_reader", lambda: lambda _pid: APP)
+    monkeypatch.setattr(runstate.os, "getuid", lambda: USER)
+    assert runstate.snapshot_processes() == (
+        _process(2147483647, APP),
+        _process(71, None, uid=2147483648),
+        _process(72, None, uid=4294967295),
+    )
+
+
 @pytest.mark.unhappy
 def test_snapshot_processes_libproc_unavailable(monkeypatch):
     def missing(_path):
@@ -303,13 +333,14 @@ def test_snapshot_processes_libproc_returns_path_only(monkeypatch):
     class FakeLibproc:
         @staticmethod
         def proc_pidpath(pid, buffer, length):
-            assert length == len(buffer)
+            assert length == len(buffer) == 4096
             if pid == 10:
                 buffer.value = b"/Example/App With Spaces"
                 return len(buffer.value)
             if pid == 11:
                 buffer.value = b"not-an-absolute-path"
                 return len(buffer.value)
+            buffer.value = b"/Example/Partial"
             return 0
 
     def fake_cdll(path):
@@ -397,6 +428,21 @@ def test_compute_run_states_prefers_direct_executable_over_same_service_match(re
     assert [match.via for match in states["service"].processes] == ["exe"]
 
 
+@pytest.mark.happy
+@pytest.mark.parametrize("launchd", [{"example.second": 30}, {"example.first": 99, "example.second": 30}])
+def test_compute_run_states_considers_later_launchd_labels(registry, launchd):
+    registry[3].launchd_programs = {"example.first": NODE, "example.second": NODE}
+    state = _compute(registry, [IDLE, _process(99, NODE), _process(30, NODE)], launchd)["service"]
+    assert [match.pid for match in state.processes] == [30]
+
+
+@pytest.mark.happy
+def test_compute_run_states_explicit_uid_controls_attribution(registry, monkeypatch):
+    monkeypatch.setattr(runstate.os, "getuid", lambda: USER + 1)
+    state = _compute(registry, [IDLE, _process(10, APP)], {})["desktop"]
+    assert [match.pid for match in state.processes] == [10]
+
+
 @pytest.mark.unhappy
 def test_compute_run_states_does_not_join_descendants_across_users(registry):
     states = _compute(registry, [IDLE, _process(10, APP), _process(11, NODE, 10, 0), _process(12, NODE, 11)], {})
@@ -451,8 +497,9 @@ def test_compute_run_states_run_state_diagnoses_invalid_unknown_evidence(strengt
 
 @pytest.mark.happy
 def test_compute_run_states_normalizes_anchor_trailing_slashes(registry):
-    registry[0].anchors = (APP + "///",)
-    processes = [IDLE, _process(10, APP), _process(11, f"{APP}/Contents/Main"), _process(12, f"{APP}.bak/main")]
+    anchor = f"{APP}/Contents/ExtensionX"
+    registry[0].anchors = (anchor + "///",)
+    processes = [IDLE, _process(10, anchor), _process(11, f"{anchor}/Main"), _process(12, f"{anchor}.bak/main")]
     states = _compute(registry, processes, {})
     assert [match.pid for match in states["desktop"].processes] == [10, 11]
 
