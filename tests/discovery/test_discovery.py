@@ -1,0 +1,277 @@
+from __future__ import annotations
+
+import plistlib
+from dataclasses import FrozenInstanceError
+from pathlib import Path
+
+import pytest
+from vigil.discovery import Roots, discover
+
+from vigil.registry import RegistryEntry, Tri, TriValue
+from vigil.runstate import ProcessInfo, compute_run_states
+
+_BUNDLE = "example.agent"
+_REASON = "Offers a fixture agent."
+
+
+@pytest.fixture
+def roots(tmp_path: Path) -> Roots:
+    home = tmp_path / "home[fixture]"
+    applications = (tmp_path / "Applications", home / "Applications")
+    brew = tmp_path / "brew"
+    for directory in (*applications, brew):
+        directory.mkdir(parents=True)
+    return Roots(home=home, applications=applications, brew=brew)
+
+
+def _entry(slug: str = "example-agent", **options: object) -> RegistryEntry:
+    values = {
+        "slug": slug,
+        "name": "Example Agent",
+        "install_kind": "app",
+        "tier": "agent",
+        "tier_reason": _REASON,
+        "tier_basis": "vendor-documentation",
+        "tier_claims": ("D1",),
+        **options,
+    }
+    return RegistryEntry(**values)
+
+
+def _app(folder: Path, name: str, bundle_id: str, version: object, fmt: plistlib.PlistFormat) -> Path:
+    app = folder / name
+    contents = app / "Contents"
+    contents.mkdir(parents=True)
+    info = {"CFBundleIdentifier": bundle_id}
+    if version is not None:
+        info["CFBundleShortVersionString"] = version
+    (contents / "Info.plist").write_bytes(plistlib.dumps(info, fmt=fmt))
+    return app
+
+
+@pytest.mark.happy
+def test_roots_is_a_frozen_value(roots: Roots) -> None:
+    assert roots.home.is_absolute()
+    assert isinstance(roots.applications, tuple)
+    with pytest.raises(FrozenInstanceError):
+        roots.home = roots.brew  # type: ignore[misc]
+
+
+@pytest.mark.unhappy
+def test_roots_rejects_relative_roots(roots: Roots) -> None:
+    with pytest.raises(ValueError, match="absolute"):
+        Roots(home=Path("fixture"), applications=roots.applications, brew=roots.brew)
+
+
+@pytest.mark.happy
+def test_discover_reads_bundle_ids_and_versions_in_xml_and_binary(roots: Roots) -> None:
+    first = _app(roots.applications[0], "Renamed.app", _BUNDLE, "2.9", plistlib.FMT_XML)
+    second = _app(roots.applications[1], "Another Name.app", _BUNDLE, "2.10", plistlib.FMT_BINARY)
+    _app(roots.applications[0], "Example Agent.app", "example.unrelated", "9", plistlib.FMT_XML)
+
+    (agent,) = discover((_entry(bundle_ids=(_BUNDLE,)),), roots)
+
+    assert (agent.id, agent.name, agent.known) == ("example-agent", "Example Agent", True)
+    assert agent.aliases == (f"app:{_BUNDLE}",)
+    assert agent.installed == TriValue(Tri.YES)
+    assert agent.version == "2.10"
+    assert set(agent.anchors) == {str(first.resolve()), str(second.resolve())}
+    assert {(c.kind, c.path, c.join, c.source) for c in agent.components} == {
+        ("app", str(first.resolve()), "exact", "Info.plist"),
+        ("app", str(second.resolve()), "exact", "Info.plist"),
+    }
+
+    path = second / "Contents" / "MacOS" / "Example"
+    state = compute_run_states((agent,), [ProcessInfo(45, 1, 501, str(path.resolve()))], {}, uid=501, self_pid=99)
+    assert state[agent.id].state == "running"
+    assert state[agent.id].processes[0].via == "exe"
+
+
+@pytest.mark.happy
+def test_discover_version_prefers_release_over_text_suffix(roots: Roots) -> None:
+    _app(roots.applications[0], "Preview.app", _BUNDLE, "3.1-rc2", plistlib.FMT_BINARY)
+    _app(roots.applications[1], "Release.app", _BUNDLE, "3.1", plistlib.FMT_XML)
+    (agent,) = discover((_entry(bundle_ids=(_BUNDLE,)),), roots)
+    assert agent.version == "3.1"
+
+
+@pytest.mark.happy
+def test_discover_installed_bundle_with_no_usable_version(roots: Roots) -> None:
+    app = _app(roots.applications[0], "Fixture.app", _BUNDLE, 10, plistlib.FMT_XML)
+    (agent,) = discover((_entry(bundle_ids=(_BUNDLE,)),), roots)
+    assert agent.installed.state == Tri.YES
+    assert agent.version is None
+    assert agent.anchors == (str(app.resolve()),)
+
+
+@pytest.mark.happy
+def test_discover_expands_native_and_package_paths_and_resolves_symlinks(roots: Roots) -> None:
+    program = roots.home / "native program"
+    program.touch()
+    binary = roots.home / "binary"
+    binary.symlink_to(program)
+    package = roots.brew / "lib" / "node_modules" / "fixture-agent"
+    package.mkdir(parents=True)
+    hidden = package.parent / ".leftover"
+    hidden.mkdir()
+    entries = (
+        _entry("cli-program", install_kind="native-program", paths=("{home}/binary",)),
+        _entry(
+            "cli-package",
+            install_kind="package",
+            interpreter_hosted=True,
+            paths=("{brew}/lib/node_modules/*", "{brew}/lib/node_modules/fixture-agent"),
+        ),
+    )
+
+    native, packaged = discover(entries, roots)
+
+    assert [agent.id for agent in (native, packaged)] == [entry.slug for entry in entries]
+    assert all(agent.installed == TriValue(Tri.YES) for agent in (native, packaged))
+    assert native.anchors == (str(program.resolve()),)
+    assert packaged.anchors == (str(package.resolve()),)
+    assert packaged.interpreter_hosted is True
+    assert [(c.kind, c.path, c.join) for c in native.components] == [
+        ("native-program", str(program.resolve()), "exact")
+    ]
+    assert [(c.kind, c.path, c.join) for c in packaged.components] == [("package", str(package.resolve()), "exact")]
+
+
+@pytest.mark.happy
+def test_discover_glob_checks_readable_locations_for_a_match(roots: Roots) -> None:
+    package = roots.home / "versions" / "node18" / "lib" / "fixture"
+    package.mkdir(parents=True)
+    (agent,) = discover((_entry(install_kind="package", paths=("{home}/versions/node[12]?/**/fixture",)),), roots)
+    assert agent.installed.state == Tri.YES
+    assert agent.anchors == (str(package.resolve()),)
+
+
+@pytest.mark.happy
+def test_discover_adds_bundled_and_external_helpers_without_counting_them_as_installs(roots: Roots) -> None:
+    app = _app(roots.applications[0], "Fixture.app", _BUNDLE, "1.0", plistlib.FMT_XML)
+    helper = app / "Contents" / "helper"
+    helper.touch()
+    outside = roots.home / "external-helper"
+    outside.touch()
+
+    (agent,) = discover(
+        (_entry(bundle_ids=(_BUNDLE,), bundle_helpers=("Contents/helper",), helper_paths=("{home}/external-*",)),),
+        roots,
+    )
+
+    assert agent.installed.state == Tri.YES
+    assert set(agent.anchors) == {str(app.resolve()), str(outside.resolve())}
+    assert {c.path for c in agent.components if c.kind == "helper"} == {str(helper.resolve()), str(outside.resolve())}
+
+
+@pytest.mark.unhappy
+def test_discover_can_match_a_helper_without_asserting_the_host_is_installed(roots: Roots) -> None:
+    helper = roots.home / "helper"
+    helper.touch()
+    (agent,) = discover((_entry(bundle_ids=(_BUNDLE,), helper_paths=("{home}/helper",)),), roots)
+    assert agent.installed.state == Tri.UNKNOWN
+    assert agent.installed.reason == "cannot-be-known-from-disk"
+    assert agent.anchors == (str(helper.resolve()),)
+
+
+@pytest.mark.unhappy
+def test_discover_reports_no_after_readable_locations_are_checked(roots: Roots) -> None:
+    _app(roots.applications[0], "Unrelated.app", "example.unrelated", "1", plistlib.FMT_XML)
+    entries = (
+        _entry(bundle_ids=(_BUNDLE,)),
+        _entry("cli-package", install_kind="package", paths=("{brew}/missing", "{home}/versions/*/agent")),
+    )
+    agents = discover(entries, roots)
+    assert all(agent.installed == TriValue(Tri.NO) and agent.anchors == () for agent in agents)
+
+
+@pytest.mark.unhappy
+@pytest.mark.parametrize("failure", ["application directory", "path glob", "literal path", "nested glob"])
+def test_discover_unreadable_locations_are_unknown(roots: Roots, monkeypatch: pytest.MonkeyPatch, failure: str) -> None:
+    denied = roots.home / "denied"
+    denied.mkdir()
+    original_iterdir = Path.iterdir
+    original_resolve = Path.resolve
+
+    def iterdir(path: Path):
+        if path == (roots.applications[1] if failure == "application directory" else denied):
+            raise PermissionError
+        return original_iterdir(path)
+
+    def resolve(path: Path, strict: bool = False):
+        if failure == "literal path" and path == denied:
+            raise PermissionError
+        return original_resolve(path, strict=strict)
+
+    monkeypatch.setattr(Path, "iterdir", iterdir)
+    monkeypatch.setattr(Path, "resolve", resolve)
+    if failure == "application directory":
+        entry = _entry(bundle_ids=(_BUNDLE,))
+    else:
+        patterns = {
+            "path glob": "{home}/denied/*",
+            "literal path": "{home}/denied",
+            "nested glob": "{home}/**/agent",
+        }
+        entry = _entry(install_kind="package", paths=(patterns[failure],))
+
+    (agent,) = discover((entry,), roots)
+    assert agent.installed.state == Tri.UNKNOWN
+    assert agent.installed.reason == "unreadable"
+
+
+@pytest.mark.unhappy
+@pytest.mark.parametrize("contents", [None, b"<?xml version='1.0'?><plist><dict>", b"not a plist"])
+def test_discover_unreadable_bundle_does_not_turn_into_absence(roots: Roots, contents: bytes | None) -> None:
+    app = roots.applications[0] / "Fixture.app" / "Contents"
+    app.mkdir(parents=True)
+    if contents is not None:
+        (app / "Info.plist").write_bytes(contents)
+    (agent,) = discover((_entry(bundle_ids=(_BUNDLE,)),), roots)
+    assert agent.installed.state == Tri.UNKNOWN
+    assert agent.installed.reason == "unreadable"
+
+
+@pytest.mark.unhappy
+def test_discover_does_not_follow_bundle_metadata_symlinks(roots: Roots) -> None:
+    candidate = _app(roots.applications[0], "Fixture.app", _BUNDLE, "1", plistlib.FMT_XML)
+    plist = candidate / "Contents" / "Info.plist"
+    other = roots.home / "settings.plist"
+    plist.rename(other)
+    plist.symlink_to(other)
+
+    (agent,) = discover((_entry(bundle_ids=(_BUNDLE,)),), roots)
+
+    assert agent.installed.reason == "unreadable"
+    assert agent.anchors == ()
+
+
+@pytest.mark.happy
+def test_discover_found_install_stays_yes_with_an_unreadable_candidate(roots: Roots) -> None:
+    (roots.applications[0] / "Broken.app").mkdir()
+    app = _app(roots.applications[1], "Fixture.app", _BUNDLE, "1", plistlib.FMT_BINARY)
+    (agent,) = discover((_entry(bundle_ids=(_BUNDLE,), launchd_labels=("example.job",)),), roots)
+    assert agent.installed == TriValue(Tri.YES)
+    assert agent.anchors == (str(app.resolve()),)
+    assert not agent.launchd_programs
+
+
+@pytest.mark.unhappy
+@pytest.mark.parametrize(
+    "options",
+    [
+        {"install_kind": "browser-extension", "extension_ids": ("example-extension",)},
+        {"install_kind": "editor-extension", "extension_ids": ("example-editor",)},
+        {"install_kind": "built-in-feature", "bundle_ids": (_BUNDLE,)},
+        {"install_kind": "package", "launchd_labels": ("example.job",)},
+        {"install_kind": "package", "paths": ("{brew}/missing",), "launchd_labels": ("example.job",)},
+    ],
+)
+def test_discover_preserves_scope_gaps(roots: Roots, options: dict) -> None:
+    _app(roots.applications[0], "Fixture.app", _BUNDLE, "1", plistlib.FMT_BINARY)
+    (agent,) = discover((_entry(**options),), roots)
+    assert agent.installed.state == Tri.UNKNOWN
+    assert agent.installed.reason == "not-looked-at"
+    assert agent.anchors == ()
+    assert agent.components == ()
+    assert not agent.launchd_programs
