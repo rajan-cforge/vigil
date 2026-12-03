@@ -296,6 +296,14 @@ def _agent_type(line: dict) -> list[str]:
 
 def validate_line(line: str) -> list[str]:
     """Return the problems found in one record line; an empty list means the line is valid."""
+    if len(line) > LINE_BYTES:
+        return ["line: longer than the line-size limit"]
+    try:
+        size = len(line.encode("utf-8"))
+    except UnicodeEncodeError:
+        return ["line: not utf-8 text"]
+    if size > LINE_BYTES:
+        return ["line: longer than the line-size limit"]
     try:
         data = json.loads(line)
     except (ValueError, RecursionError):
@@ -303,8 +311,6 @@ def validate_line(line: str) -> list[str]:
     if not isinstance(data, dict):
         return ["line: not one json object"]
     problems = _common(data) + _agent_type(data)
-    if len(line.encode("utf-8")) > LINE_BYTES:
-        problems.append("line: longer than the line-size limit")
     nodes = list(_walk(data))
     if max(level for _path, _node, level in nodes) > DEPTH_LIMIT:
         problems.append("line: nested deeper than the limit")
