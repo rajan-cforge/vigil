@@ -35,8 +35,9 @@ class TestTriValue:
         assert TriValue(Tri.UNKNOWN, "unreadable").reason == "unreadable"
 
     @pytest.mark.unhappy
-    @pytest.mark.parametrize("reason", [None, ""])
+    @pytest.mark.parametrize("reason", [None, "", " ", "\t\n", 5, b"unreadable"])
     def test_tri_value_unknown_without_a_reason_is_refused(self, reason):
+        """The reason is shown to the reader, so it must be a string with visible text."""
         with pytest.raises(ValueError, match="must say why"):
             TriValue(Tri.UNKNOWN, reason)
 
