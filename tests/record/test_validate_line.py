@@ -912,7 +912,7 @@ ONE_RULE = [
         spec.example(1),
         "permissions.agent.rule_sets.value.1.groups.narrow",
         "1",
-        "permissions.agent.rule_sets.value[].groups: counts do not add up to the allow count",
+        "permissions.agent.rule_sets.value[].groups: each count is a whole number",
     ),
 ]
 
@@ -935,6 +935,6 @@ def test_validate_line_names_the_one_rule_broken(
 def test_validate_line_does_not_raise_on_a_strength_outside_the_vocabulary(product: Product, where: str) -> None:
     """A strength the vocabulary does not hold is reported and ranked last, never raised."""
     line = _list_with_parts("likely", "exact", "likely")
-    _put(line, where, "certain")
-    assert "certain" not in " ".join(product.validate_line(json.dumps(line)))
+    _put(line, where, "zq-strongest")
+    assert "zq-strongest" not in " ".join(product.validate_line(json.dumps(line)))
     assert product.validate_line(json.dumps(line))
