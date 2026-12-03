@@ -98,6 +98,7 @@ def test_check_file_imports_rejects_dynamic_exec_import_and_os_process_calls(tmp
         "    os.popen(x)\n"
         "    os.execvp(x, [x])\n"
         "    os.spawnvp(0, x, [x])\n"
+        "    os.posix_spawn(x, [x], {})\n"
         "    _os.fork()\n",
     )
     violations = check_file_imports(bad, src, area="src")
@@ -111,6 +112,7 @@ def test_check_file_imports_rejects_dynamic_exec_import_and_os_process_calls(tmp
         "os.popen",
         "os.execvp",
         "os.spawnvp",
+        "os.posix_spawn",
         "os.fork",
     ):
         assert token in joined
