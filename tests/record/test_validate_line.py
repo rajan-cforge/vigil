@@ -469,3 +469,11 @@ def test_validate_line_refuses_nan_and_infinity(product: Product, constant: floa
     line = spec.example(1)
     line["install"]["copies"]["value"] = constant
     assert product.validate_line(json.dumps(line)) == ["line: holds nan or infinity, which json does not allow"]
+
+
+@pytest.mark.unhappy
+def test_validate_line_refuses_a_number_too_large_to_be_finite(product: Product) -> None:
+    """1e999 is valid JSON text, but it parses to infinity, so it is refused like Infinity itself."""
+    text = json.dumps(spec.example(1)).replace('"copies": {"value": 1', '"copies": {"value": 1e999', 1)
+    assert "1e999" in text
+    assert product.validate_line(text) == ["line: holds nan or infinity, which json does not allow"]
