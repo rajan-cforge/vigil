@@ -12,7 +12,7 @@ from collections.abc import Callable
 
 import pytest
 
-from tests.record import spec
+from tests.record import checks, spec
 from tests.record.conftest import Product
 from tests.record.mutations import MUTATIONS, mutated
 
@@ -266,3 +266,41 @@ def test_validate_line_included_names_must_all_be_strings(product: Product) -> N
     line = spec.example(2)
     line["disclosure"]["included"] = [1]
     assert "disclosure.included: must be a list of names" in product.validate_line(json.dumps(line))
+
+
+def _answer_paths(line: dict) -> list[str]:
+    return sorted(
+        path
+        for path, node in checks.walk(line)
+        if "[]" not in path and isinstance(node, dict) and "strength" in node and "value" in node
+    )
+
+
+@pytest.mark.happy
+def test_validate_line_accepts_an_unknown_team_id(product: Product) -> None:
+    """A Team ID that could not be read is null with a reason; the shape applies to a known value only."""
+    line = spec.example(1)
+    line["install"]["team_id"] = {"value": None, "strength": "unknown", "reason": "unreadable"}
+    assert product.validate_line(json.dumps(line)) == []
+
+
+@pytest.mark.unhappy
+@pytest.mark.parametrize(("number", "where"), [(1, "ai_agent.uid"), (1, "ai_agent.version"), (7, "scan.tool_version")])
+def test_validate_line_still_checks_the_shape_of_a_plain_identifier(product: Product, number: int, where: str) -> None:
+    """A plain identifier is not an answer, so null is not a value it may take."""
+    line = spec.example(number)
+    _put(line, where, None)
+    problems = product.validate_line(json.dumps(line))
+    assert [p for p in problems if p.startswith(where)]
+    assert_problem_form(problems)
+
+
+@pytest.mark.unhappy
+@pytest.mark.parametrize("where", _answer_paths(spec.example(1)))
+def test_validate_line_reports_an_answer_without_a_strength(product: Product, where: str) -> None:
+    """An answer is bad when it lacks strength, whatever else it carries."""
+    line = spec.example(1)
+    del checks.dig(line, where)["strength"]
+    problems = product.validate_line(json.dumps(line))
+    assert problems
+    assert_problem_form(problems)
