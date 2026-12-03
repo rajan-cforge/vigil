@@ -93,6 +93,36 @@ def test_scan_lines_reports_only_file_line_and_kind_never_text() -> None:
         assert forbidden not in joined
 
 
+@pytest.mark.unhappy
+def test_scan_lines_detects_stripe_gitlab_google_oauth_and_slack_webhook_without_leaking() -> None:
+    import tools.check_no_values as mod
+
+    assert mod.__doc__ is not None
+    assert "tripwire" in mod.__doc__.lower()
+    assert "not a guarantee" in mod.__doc__.lower()
+
+    stripe_live = "sk_" + "live_" + "a1B2c3D4e5F6g7H8i9J0k1L2"
+    gitlab_pat = "gl" + "pat-" + "a1B2c3D4e5F6g7H8i9J0"
+    google_oauth = "ya" + "29." + "a1B2c3D4e5F6g7H8i9J0k1L2"
+    slack_hook = "https://hooks." + "slack.com/services/T00000001/B00000002/XxYyZz1234567890"
+    lines = [
+        (1, stripe_live),
+        (2, gitlab_pat),
+        (3, google_oauth),
+        (4, slack_hook),
+    ]
+    findings = scan_lines("src/providers.py", lines)
+    assert findings == [
+        "src/providers.py:1: token-shaped-string",
+        "src/providers.py:2: token-shaped-string",
+        "src/providers.py:3: token-shaped-string",
+        "src/providers.py:4: token-shaped-string",
+    ]
+    joined = "\n".join(findings)
+    for secret in (stripe_live, gitlab_pat, google_oauth, slack_hook):
+        assert secret not in joined
+
+
 @pytest.mark.happy
 def test_check_no_values_passes_on_clean_files(tmp_path: Path) -> None:
     clean = _write(tmp_path / "ok.py", "from __future__ import annotations\nVALUE = 42\n")
