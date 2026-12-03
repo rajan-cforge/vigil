@@ -7,6 +7,7 @@ breach it catches (docs/migration-plan.md, "The line validator, in three pull re
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Callable
 
 import pytest
@@ -50,6 +51,13 @@ CAUGHT = frozenset(
 )
 CAUGHT_MUTATIONS = [m for m in MUTATIONS if m[0] in CAUGHT]
 HOSTILE = "<script>hostile-marker-7Q</script>"
+# A problem: where (a path, or "line"), then the rule, in lower case; never a value from the line.
+PROBLEM = re.compile(r"(line|[a-z_*][a-z0-9_*-]*(\.[a-z0-9_*-]+|\[\])*): [a-z0-9 ',;./()\[\]_-]+")
+
+
+def assert_problem_form(problems: list[str]) -> None:
+    """Each problem is a string of the documented form."""
+    assert [p for p in problems if not (isinstance(p, str) and PROBLEM.fullmatch(p))] == []
 
 
 def test_validate_line_breach_list_names_only_known_mutations() -> None:
@@ -74,6 +82,7 @@ def test_validate_line_reports_each_breach(
     problems = product.validate_line(json.dumps(mutated(number, change)))
     assert isinstance(problems, list)
     assert len(problems) > len(before), f"validate_line accepted {label}"
+    assert_problem_form(problems)
 
 
 @pytest.mark.unhappy
@@ -84,7 +93,9 @@ def test_validate_line_reports_each_breach(
 )
 def test_validate_line_reports_a_line_that_is_not_one_object(product: Product, text: str) -> None:
     """A line that is not one complete JSON object is reported, not raised."""
-    assert product.validate_line(text) != []
+    problems = product.validate_line(text)
+    assert problems != []
+    assert_problem_form(problems)
 
 
 @pytest.mark.unhappy
@@ -100,3 +111,158 @@ def test_validate_line_problems_never_quote_a_value(product: Product, where: str
     problems = product.validate_line(json.dumps(line))
     assert problems
     assert not [p for p in problems if "hostile-marker" in p or "xxxx" in p]
+
+
+def _put(line: dict, dotted: str, value: object) -> None:
+    *parents, key = dotted.split(".")
+    node = line
+    for parent in parents:
+        node = node[int(parent)] if isinstance(node, list) else node[parent]
+    node[key] = value
+
+
+# Breaches of the same kinds that Track B's list does not hold: (label, example, path, value).
+MORE_BREACHES = [
+    ("a strength outside the vocabulary", 2, "enabled.strength", "certain"),
+    ("a coverage outside the vocabulary", 2, "exposure.listening.coverage", "most"),
+    ("an answer object without a value", 2, "install.kind", {"strength": "exact", "basis": ["registry"]}),
+    ("a part without its own basis", 1, "credentials.used.value.0.basis", []),
+    ("a format of another version", 2, "format", "vigil.record/2.0"),
+    ("observed_at with no seconds", 2, "observed_at", "2026-12-01T10:22Z"),
+    ("an included list that is not a list", 2, "disclosure.included", "host-name"),
+    ("an included list out of order", 2, "disclosure.included", ["user-name", "host-name"]),
+    ("a scan id that is not a version 4 UUID", 2, "scan.uid", "00000000-0000-0000-0000-000000000000"),
+    ("a type id outside the vocabulary", 2, "ai_agent.type_id", 7),
+    ("a type caption that does not match its id", 2, "ai_agent.type", "Native"),
+    ("a list with more entries than the limit", 2, "flags", [{"value": "serves-models"}] * 1001),
+    ("a line over the size limit", 2, "tier_reason", "x" * (1024 * 1024)),
+    ("an included list holding a number", 2, "disclosure.included", [1]),
+    ("a stand-in word in mixed case", 2, "install.certificate_name.value", "Unknown"),
+    ("not-applicable in a plain field", 2, "install.certificate_name.value", "not-applicable"),
+    (
+        "an answer with a reason and no strength",
+        1,
+        "install.publisher_confirmed",
+        {"value": None, "reason": "unreadable"},
+    ),
+    ("a missing list with a reason outside the vocabulary", 1, "permissions.agent.projects.missing", ["because"]),
+    ("a reason outside the vocabulary on a known answer", 2, "enabled.reason", "because"),
+    ("an undetermined part", 1, "credentials.used.value.0.strength", "unknown"),
+    ("port 0", 2, "exposure.listening.value.0.port", 0),
+    ("a boolean anywhere", 2, "tier_reason", False),
+    ("a yes/no answer that is neither", 2, "run.running.value", "maybe"),
+]
+
+
+@pytest.mark.unhappy
+@pytest.mark.parametrize(("label", "number", "where", "value"), MORE_BREACHES, ids=[b[0] for b in MORE_BREACHES])
+def test_validate_line_reports_more_breaches_of_the_same_kinds(
+    product: Product, label: str, number: int, where: str, value: object
+) -> None:
+    """Breaches of the 5a-2 kinds beyond Track B's list are reported too."""
+    line = spec.example(number)
+    before = product.validate_line(json.dumps(line))
+    _put(line, where, value)
+    problems = product.validate_line(json.dumps(line))
+    assert len(problems) > len(before), f"validate_line accepted {label}"
+    assert_problem_form(problems)
+
+
+@pytest.mark.unhappy
+@pytest.mark.parametrize("levels", [13, 400, 950, 5000])
+def test_validate_line_reports_a_deeply_nested_line_without_raising(product: Product, levels: int) -> None:
+    """A line nested past the limit is reported, never raised, up to and past the parser's own depth."""
+    text = json.dumps(spec.example(2))[:-1] + ', "deep": ' + "[" * levels + "]" * levels + "}"
+    assert [p for p in product.validate_line(text) if p.startswith("line:")]
+
+
+def _line_problems(product: Product, text: str) -> list[str]:
+    return [p for p in product.validate_line(text) if p.startswith("line:")]
+
+
+@pytest.mark.happy
+def test_validate_line_accepts_a_line_exactly_at_the_size_limit(product: Product) -> None:
+    """The limit is the largest allowed size; one byte more is reported."""
+    text = json.dumps(spec.example(2))
+    exact = text + " " * (1024 * 1024 - len(text.encode("utf-8")))
+    assert _line_problems(product, exact) == []
+    assert _line_problems(product, exact + " ") != []
+
+
+@pytest.mark.happy
+def test_validate_line_accepts_nesting_exactly_at_the_depth_limit(product: Product) -> None:
+    """Twelve levels are allowed, thirteen are not: the line itself is level one, run is two."""
+    for lists, allowed in ((10, True), (11, False)):
+        line = spec.example(2)
+        line["run"]["deep"] = json.loads("[" * lists + "]" * lists)
+        assert (_line_problems(product, json.dumps(line)) == []) is allowed
+
+
+@pytest.mark.happy
+def test_validate_line_accepts_a_list_exactly_at_the_entries_limit(product: Product) -> None:
+    """A thousand entries are allowed; a thousand and one are not."""
+    flag = {"value": "serves-models", "strength": "exact", "basis": ["registry"]}
+    for count, allowed in ((1000, True), (1001, False)):
+        line = spec.example(2)
+        line["flags"] = [flag] * count
+        assert (not [p for p in product.validate_line(json.dumps(line)) if "entries" in p]) is allowed
+
+
+@pytest.mark.happy
+@pytest.mark.parametrize("port", [1, 65535])
+def test_validate_line_accepts_the_ends_of_the_port_range(product: Product, port: int) -> None:
+    """The first and last port are in the range."""
+    line = spec.example(2)
+    line["exposure"]["listening"]["value"][0]["port"] = port
+    assert product.validate_line(json.dumps(line)) == []
+
+
+@pytest.mark.happy
+def test_validate_line_accepts_a_project_path_when_project_paths_are_included(product: Product) -> None:
+    """With project-paths disclosed, a project field holds a path, not a p<N> reference."""
+    line = spec.example(1)
+    before = product.validate_line(json.dumps(line))
+    line["permissions"]["agent"]["rule_sets"]["value"][1]["project"] = "~/work/app"
+    assert len(product.validate_line(json.dumps(line))) > len(before)
+    line["disclosure"]["included"] = ["project-paths"]
+    assert product.validate_line(json.dumps(line)) == before
+
+
+@pytest.mark.unhappy
+@pytest.mark.parametrize(("caption", "valid"), [("SomeFramework", True), ("", False)])
+def test_validate_line_free_framework_caption_is_required_for_type_99(
+    product: Product, caption: str, valid: bool
+) -> None:
+    """Type 99 is a known framework OCSF does not list; its name is the caption, and it is required."""
+    line = spec.example(1)
+    line["ai_agent"].update({"type_id": 99, "type": caption})
+    assert (product.validate_line(json.dumps(line)) == []) is valid
+
+
+@pytest.mark.unhappy
+def test_validate_line_never_shows_a_hostile_map_key(product: Product) -> None:
+    """A map key that is not a plain lower-case word is shown as * in a problem."""
+    line = spec.example(7)
+    readers = line["scan_coverage"]["readers"]
+    readers[HOSTILE] = {"state": "maybe"}
+    problems = product.validate_line(json.dumps(line))
+    assert "scan_coverage.readers.*.state: not a value of the scan_coverage.readers state vocabulary" in problems
+    assert_problem_form(problems)
+
+
+@pytest.mark.happy
+@pytest.mark.parametrize(("where", "cap"), [("ai_agent.name", 120), ("tier_reason", 512)])
+def test_validate_line_accepts_a_string_exactly_at_its_cap(product: Product, where: str, cap: int) -> None:
+    """A name may be 120 characters and tier_reason 512; one more is reported."""
+    for length, allowed in ((cap, True), (cap + 1, False)):
+        line = spec.example(2)
+        _put(line, where, "a" * length)
+        assert (product.validate_line(json.dumps(line)) == []) is allowed
+
+
+@pytest.mark.unhappy
+def test_validate_line_included_names_must_all_be_strings(product: Product) -> None:
+    """disclosure.included is a list of names; a number in it is named as that breach."""
+    line = spec.example(2)
+    line["disclosure"]["included"] = [1]
+    assert "disclosure.included: must be a list of names" in product.validate_line(json.dumps(line))
