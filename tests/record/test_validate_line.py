@@ -48,6 +48,22 @@ CAUGHT = frozenset(
         "a string over the cap that is not a name",
         "a control character in a name",
         "a time of day",
+        # 5a-3: coverage of lists and composites; rule groups and starting modes; tool-server names.
+        "a list answer without coverage",
+        "activity.tool_uses without coverage",
+        "partial coverage without missing",
+        "widest_configured without coverage",
+        "a whole that is not the weakest part",
+        "a flag whose basis is not the registry",
+        "widest_in_force stronger than its starting mode",
+        "permissions.agent.starting_mode beside instances",
+        "a dropped range that is not the table's",
+        "widest_configured that is not the widest group",
+        "a dropped range for a session started in bypass mode",
+        "a dropped range for a session whose starting mode is unknown",
+        "rule shapes without the include name",
+        "a plugin-defined name on a server that is not a plugin's",
+        "a user-defined name on a plugin's server",
     }
 )
 CAUGHT_MUTATIONS = [m for m in MUTATIONS if m[0] in CAUGHT]
@@ -63,7 +79,7 @@ def assert_problem_form(problems: list[str]) -> None:
 
 def test_validate_line_breach_list_names_only_known_mutations() -> None:
     """Every label above is a row of MUTATIONS, so a renamed row cannot drop out silently."""
-    assert len(CAUGHT_MUTATIONS) == len(CAUGHT) == 28
+    assert len(CAUGHT_MUTATIONS) == len(CAUGHT) == 43
 
 
 @pytest.mark.happy
@@ -611,3 +627,126 @@ def test_validate_line_reports_loaded_in_agent_on_an_entry_that_is_not_an_ssh_ke
     assert "credentials.in_reach.value[].loaded_in_agent: only on an ssh-private-key entry" in (
         product.validate_line(json.dumps(line))
     )
+
+
+_I = "run.instances.value.0"
+
+
+def _list_with_parts(whole: str, *parts: str | None) -> dict:
+    """Return example 1 with credentials.used given this strength and one entry per listed part strength."""
+    line = spec.example(1)
+    used = line["credentials"]["used"]
+    template = {key: value for key, value in used["value"][0].items() if key not in ("strength", "basis")}
+    used["strength"] = whole
+    used["value"] = [
+        dict(template) if part is None else {**template, "strength": part, "basis": ["transcript"]} for part in parts
+    ]
+    return line
+
+
+@pytest.mark.unhappy
+@pytest.mark.parametrize(
+    ("whole", "parts", "valid"),
+    [
+        ("likely", ("exact", "likely"), True),
+        ("exact", (None, None), True),
+        ("likely", ("exact", None), False),
+        ("exact", ("exact", "likely"), False),
+        ("likely", ("exact", "exact"), False),
+    ],
+)
+def test_validate_line_list_with_one_likely_part_is_likely(
+    product: Product, whole: str, parts: tuple[str | None, ...], valid: bool
+) -> None:
+    """A list is valid only at the weakest strength among its parts, and every entry is a part or none is."""
+    baseline = product.validate_line(json.dumps(_list_with_parts("exact", None, None)))
+    problems = product.validate_line(json.dumps(_list_with_parts(whole, *parts)))
+    assert (len(problems) == len(baseline)) is valid
+    assert_problem_form(problems)
+
+
+def _with_rule_shapes() -> dict:
+    """Return example 1 with rule-shapes included and a valid rule_shapes list on its project rule set."""
+    line = spec.example(1)
+    line["disclosure"]["included"] = ["rule-shapes"]
+    line["permissions"]["agent"]["rule_sets"]["value"][1]["rule_shapes"] = [
+        {"list": "allow", "tool": "shell", "program": "git", "wide": "yes", "count": 39},
+        {"list": "allow", "tool": "tool-server", "program": "user-defined-1", "wide": "yes", "count": 1},
+        {"list": "deny", "tool": "file", "wide": "no", "count": 5},
+    ]
+    return line
+
+
+@pytest.mark.happy
+def test_validate_line_accepts_rule_shapes_when_their_include_name_is_in_force(product: Product) -> None:
+    """With rule-shapes included, a list of shapes that adds up to the rule set's counts is valid."""
+    assert product.validate_line(json.dumps(_with_rule_shapes())) == []
+
+
+_SHAPES = "permissions.agent.rule_sets.value.1.rule_shapes"
+_DROP = object()
+_INHERITING = {
+    k: v for k, v in spec.example(1)["credentials"]["used"]["value"][0].items() if k not in ("strength", "basis")
+}
+# Breaches of the 5a-3 kinds beyond Track B's list: (label, line builder, path, value).
+RULE_BREACHES = [
+    ("missing written without partial coverage", spec.example(1), "exposure.listening.missing", ["unreadable"]),
+    (
+        "an entry that inherits beside parts",
+        _list_with_parts("likely", "exact", "likely"),
+        "credentials.used.value.1",
+        _INHERITING,
+    ),
+    ("bypass-mode without a bypass start", spec.example(1), f"{_I}.widest_in_force.value", "bypass-mode"),
+    ("a starting mode with no dropped range", spec.example(1), f"{_I}.dropped_in_starting_mode", _DROP),
+    ("an exact widest_in_force with an uncertain range", spec.example(1), f"{_I}.widest_in_force.strength", "exact"),
+    (
+        "widest_in_force that is not the widest left",
+        spec.example(1),
+        f"{_I}.widest_in_force.value",
+        "narrow-rules-only",
+    ),
+    (
+        "widest_configured stronger than its rule sets",
+        spec.example(1),
+        "permissions.agent.rule_sets.strength",
+        "likely",
+    ),
+    ("group counts that do not add up", spec.example(1), "permissions.agent.rule_sets.value.1.allow", 41),
+    (
+        "an instance naming a rule set not carried",
+        spec.example(1),
+        f"{_I}.rule_sets",
+        ["user", "p1/project", "p1/local", "p2/local"],
+    ),
+    ("rule shapes that are not a list of maps", _with_rule_shapes(), _SHAPES, ["allow"]),
+    ("a shape with a key it may not carry", _with_rule_shapes(), f"{_SHAPES}.2.text", "x"),
+    ("a shape whose list is not allow, ask or deny", _with_rule_shapes(), f"{_SHAPES}.2.list", "maybe"),
+    ("a shape whose wide is not yes or no", _with_rule_shapes(), f"{_SHAPES}.2.wide", "some"),
+    ("a shape with a count of zero", _with_rule_shapes(), f"{_SHAPES}.2.count", 0),
+    ("a tool-server shape naming no carried server", _with_rule_shapes(), f"{_SHAPES}.1.program", "user-defined-9"),
+    ("a program that breaks the character rule", _with_rule_shapes(), f"{_SHAPES}.0.program", "git status"),
+    ("shapes that do not add up to the counts", _with_rule_shapes(), f"{_SHAPES}.0.count", 38),
+    ("a server program without its include name", spec.example(1), "connections.tool_servers.value.0.program", "node"),
+]
+
+
+@pytest.mark.unhappy
+@pytest.mark.parametrize(("label", "line", "where", "value"), RULE_BREACHES, ids=[b[0] for b in RULE_BREACHES])
+def test_validate_line_reports_breaches_of_the_rule_and_coverage_kinds(
+    product: Product, label: str, line: dict, where: str, value: object
+) -> None:
+    """Each rule of the 5a-3 kinds that Track B's list does not break is caught on its own."""
+    line = json.loads(json.dumps(line))
+    before = product.validate_line(json.dumps(line))
+    if value is _DROP:
+        *parents, key = where.split(".")
+        node = line
+        for parent in parents:
+            node = node[int(parent)] if isinstance(node, list) else node[parent]
+        del node[key]
+    else:
+        _put(line, where, value)
+    problems = product.validate_line(json.dumps(line))
+    assert len(problems) > len(before), f"validate_line accepted {label}"
+    assert_problem_form(problems)
