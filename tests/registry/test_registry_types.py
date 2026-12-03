@@ -2,13 +2,35 @@
 
 from __future__ import annotations
 
+import dataclasses
+import re
 from pathlib import Path
 
 import pytest
 
-from vigil.registry import JOIN_EXACT, JOIN_HEURISTIC, Agent, Component, Tri, TriValue, tilde
+from vigil.registry import JOIN_EXACT, JOIN_HEURISTIC, REASONS, Agent, Component, Tri, TriValue, tilde
 
 HOME = Path("/fixture/home")
+RECORD_FORMAT = Path(__file__).resolve().parents[2] / "docs" / "record-format.md"
+
+
+def record_format_reasons() -> tuple[str, ...]:
+    for line in RECORD_FORMAT.read_text(encoding="utf-8").splitlines():
+        if line.startswith("| `reason` |"):
+            return tuple(re.findall(r"`([a-z-]+)`", line.split("|")[2]))
+    raise AssertionError("the record format has no reason row")
+
+
+@pytest.mark.happy
+def test_reasons_are_exactly_the_record_format_reason_vocabulary():
+    assert REASONS == record_format_reasons()
+    assert len(REASONS) == 10
+
+
+@pytest.mark.unhappy
+def test_reasons_hold_no_free_text_or_duplicates():
+    assert len(set(REASONS)) == len(REASONS)
+    assert all(re.fullmatch(r"[a-z]+(-[a-z]+)*", r) for r in REASONS)
 
 
 class TestTri:
@@ -26,25 +48,37 @@ class TestTri:
 
 class TestTriValue:
     @pytest.mark.happy
-    def test_tri_value_known_states_need_no_reason(self):
-        assert TriValue(Tri.YES).reason is None
+    def test_tri_value_known_states_carry_no_reason_or_detail(self):
+        assert TriValue(Tri.YES).reason is None and TriValue(Tri.YES).detail is None
         assert TriValue(Tri.NO).state is Tri.NO
 
     @pytest.mark.happy
-    def test_tri_value_unknown_carries_its_reason(self):
-        assert TriValue(Tri.UNKNOWN, "unreadable").reason == "unreadable"
+    @pytest.mark.parametrize("reason", REASONS)
+    def test_tri_value_unknown_takes_any_reason_code(self, reason):
+        assert TriValue(Tri.UNKNOWN, reason).reason == reason
+
+    @pytest.mark.happy
+    def test_tri_value_detail_is_kept_apart_from_the_reason_code(self):
+        value = TriValue(Tri.UNKNOWN, "unreadable", detail="Info.plist is not a property list")
+        assert (value.reason, value.detail) == ("unreadable", "Info.plist is not a property list")
 
     @pytest.mark.unhappy
-    @pytest.mark.parametrize("reason", [None, "", " ", "\t\n", 5, b"unreadable"])
-    def test_tri_value_unknown_without_a_reason_is_refused(self, reason):
-        """The reason is shown to the reader, so it must be a string with visible text."""
-        with pytest.raises(ValueError, match="must say why"):
+    @pytest.mark.parametrize("reason", [None, "", " ", 5, b"unreadable", "Unreadable", "could not read the file"])
+    def test_tri_value_unknown_needs_a_reason_code(self, reason):
+        with pytest.raises(ValueError, match="reason code"):
             TriValue(Tri.UNKNOWN, reason)
 
     @pytest.mark.unhappy
-    def test_tri_value_reason_on_a_known_state_is_refused(self):
+    @pytest.mark.parametrize("detail", ["", " \t", 5, b"text"])
+    def test_tri_value_detail_must_be_non_blank_text(self, detail):
+        with pytest.raises(ValueError, match="detail"):
+            TriValue(Tri.UNKNOWN, "unreadable", detail=detail)
+
+    @pytest.mark.unhappy
+    @pytest.mark.parametrize(("reason", "detail"), [("unreadable", None), ("", None), (None, "a detail")])
+    def test_tri_value_reason_or_detail_on_a_known_state_is_refused(self, reason, detail):
         with pytest.raises(ValueError, match="only allowed"):
-            TriValue(Tri.YES, "unreadable")
+            TriValue(Tri.YES, reason, detail=detail)
 
     @pytest.mark.unhappy
     def test_tri_value_state_must_be_a_tri(self):
@@ -89,8 +123,14 @@ class TestAgent:
     @pytest.mark.happy
     def test_agent_defaults_say_nothing_was_found(self):
         agent = Agent(id="example", name="Example", known=True, installed=TriValue(Tri.YES))
-        assert agent.anchors == () and agent.components == [] and agent.launchd_programs == {}
+        assert agent.anchors == () and agent.components == () and agent.launchd_programs == {}
         assert agent.interpreter_hosted is False and agent.no_process_reason is None and agent.version is None
+
+    @pytest.mark.happy
+    def test_agent_keeps_its_components_and_programs(self):
+        part = Component("app", "A", None, JOIN_EXACT, "bundle")
+        agent = Agent("a", "A", True, TriValue(Tri.YES), components=(part,), launchd_programs={"x": "/x"})
+        assert agent.components == (part,) and agent.launchd_programs == {"x": "/x"}
 
     @pytest.mark.unhappy
     def test_agent_installed_must_be_a_tri_value(self):
@@ -98,9 +138,18 @@ class TestAgent:
             Agent(id="example", name="Example", known=True, installed=Tri.YES)  # type: ignore[arg-type]
 
     @pytest.mark.unhappy
-    def test_agent_defaults_are_not_shared_between_instances(self):
-        a = Agent(id="a", name="A", known=True, installed=TriValue(Tri.YES))
-        b = Agent(id="b", name="B", known=True, installed=TriValue(Tri.YES))
-        a.components.append(Component("app", "A", None, JOIN_EXACT, "bundle"))
-        a.launchd_programs["x"] = "/x"
-        assert b.components == [] and b.launchd_programs == {}
+    @pytest.mark.parametrize("components", [[], ("not a component",)])
+    def test_agent_components_must_be_a_tuple_of_components(self, components):
+        with pytest.raises(ValueError, match="components"):
+            Agent("a", "A", True, TriValue(Tri.YES), components=components)
+
+    @pytest.mark.unhappy
+    def test_agent_is_frozen_and_its_programs_read_only(self):
+        programs = {"x": "/x"}
+        agent = Agent("a", "A", True, TriValue(Tri.YES), launchd_programs=programs)
+        with pytest.raises(dataclasses.FrozenInstanceError):
+            agent.anchors = ("/y",)  # type: ignore[misc]
+        with pytest.raises(TypeError):
+            agent.launchd_programs["y"] = "/y"  # type: ignore[index]
+        programs["z"] = "/z"
+        assert "z" not in agent.launchd_programs
