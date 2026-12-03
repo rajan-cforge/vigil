@@ -99,8 +99,8 @@ An agent edits only what it owns. A needed change elsewhere goes in its report a
 
 ## Pull requests and branches
 
-- At most 400 changed lines outside `tests/` and the lock file; documents count. An
-  exception up to 800 needs the owner's approval. Split otherwise.
+- At most 400 changed lines outside `tests/` and the lock file; documents count. Size
+  exceptions are not supported yet: a change over 400 lines outside tests is split.
 - One worktree per agent, under `~/Projects/vigil-wt/<agent>`, on its own branch. Work only
   there.
 - No agent pushes, merges, opens a pull request, or edits another agent's files. No agent
