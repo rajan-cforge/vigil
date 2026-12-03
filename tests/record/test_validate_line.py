@@ -304,3 +304,21 @@ def test_validate_line_reports_an_answer_without_a_strength(product: Product, wh
     problems = product.validate_line(json.dumps(line))
     assert problems
     assert_problem_form(problems)
+
+
+@pytest.mark.unhappy
+@pytest.mark.parametrize(
+    "answer",
+    [
+        {"value": None, "strength": "exact", "basis": ["code-signature"]},
+        {"value": "example456", "strength": "unknown", "reason": "unreadable"},
+    ],
+    ids=["null-on-a-known-answer", "a-value-on-an-unknown-answer"],
+)
+def test_validate_line_checks_the_team_id_shape_unless_the_answer_is_unknown_and_null(
+    product: Product, answer: dict
+) -> None:
+    """The shape is skipped only for the null of an unknown answer; any other Team ID value is checked."""
+    line = spec.example(1)
+    line["install"]["team_id"] = answer
+    assert "install.team_id.value: not of the documented shape" in product.validate_line(json.dumps(line))
