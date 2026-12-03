@@ -25,9 +25,7 @@ def test_check_file_imports_allows_stdlib_and_permitted_boundaries(tmp_path: Pat
     )
     rec = _write(
         src / "vigil" / "record" / "writer.py",
-        "from __future__ import annotations\n"
-        "import json\n"
-        "from .validator import validate\n",
+        "from __future__ import annotations\nimport json\nfrom .validator import validate\n",
     )
     run = _write(
         src / "vigil" / "runstate" / "snapshot.py",
@@ -86,22 +84,15 @@ def test_check_file_imports_rejects_cross_package_boundaries(tmp_path: Path) -> 
     src = tmp_path / "src"
     reg = _write(
         src / "vigil" / "registry" / "leak.py",
-        "from __future__ import annotations\n"
-        "import vigil\n"
-        "from vigil import record\n"
-        "from ..runstate import snap\n",
+        "from __future__ import annotations\nimport vigil\nfrom vigil import record\nfrom ..runstate import snap\n",
     )
     rec = _write(
         src / "vigil" / "record" / "leak.py",
-        "from __future__ import annotations\n"
-        "from vigil.registry import Agent\n"
-        "from ..registry import Agent as A2\n",
+        "from __future__ import annotations\nfrom vigil.registry import Agent\nfrom ..registry import Agent as A2\n",
     )
     run = _write(
         src / "vigil" / "runstate" / "leak.py",
-        "from __future__ import annotations\n"
-        "from vigil.record import writer\n"
-        "from ..record import validator\n",
+        "from __future__ import annotations\nfrom vigil.record import writer\nfrom ..record import validator\n",
     )
     assert len(check_file_imports(reg, src, area="src")) == 3
     assert len(check_file_imports(rec, src, area="src")) == 2
@@ -113,10 +104,7 @@ def test_check_file_imports_rejects_tools_importing_src_or_third_party(tmp_path:
     tools_dir = tmp_path / "tools"
     bad = _write(
         tools_dir / "bad_tool.py",
-        "from __future__ import annotations\n"
-        "import vigil\n"
-        "from src.vigil import registry\n"
-        "import yaml\n",
+        "from __future__ import annotations\nimport vigil\nfrom src.vigil import registry\nimport yaml\n",
     )
     violations = check_file_imports(bad, tools_dir, area="tools")
     joined = "\n".join(violations)
