@@ -18,6 +18,7 @@ from vigil.registry import JOIN_EXACT, Agent, Component, RegistryEntry, Tri, Tri
 
 _PATH_KINDS = {"native-program": stat.S_ISREG, "package": stat.S_ISDIR}
 _SUPPORTED_KINDS = {"app", *_PATH_KINDS}
+_APP_SEARCH_DEPTH = 2  # The application folder itself is at depth zero.
 
 
 @dataclass(frozen=True)
@@ -138,25 +139,62 @@ def _read_bundle(path: Path) -> _Bundle | None:
     return _Bundle(path, identifier, version or None)
 
 
+def _inside_bundle(path: Path) -> bool:
+    return any(part.lower().endswith(".app") for part in path.parts)
+
+
+def _bundle_candidates(roots: Roots, search: _Search) -> Iterator[Path]:
+    pending: list[tuple[Path, int]] = []
+    for folder in roots.applications:
+        location = search.location(folder)
+        if location is None or not stat.S_ISDIR(location[1]):
+            continue
+        resolved = location[0]
+        if _inside_bundle(resolved):
+            search.unsearched = True
+        else:
+            pending.append((resolved, 0))
+    pending.reverse()
+    while pending:
+        folder, depth = pending.pop()
+        for candidate in search.children(folder):
+            if candidate.name.lower().endswith(".app"):
+                yield candidate
+                continue
+            try:
+                mode = candidate.lstat().st_mode
+            except FileNotFoundError:
+                continue
+            except OSError:
+                search.unreadable = True
+                continue
+            # Following a directory symlink could enter a bundle under another name.
+            if not stat.S_ISDIR(mode):
+                continue
+            if depth == _APP_SEARCH_DEPTH:
+                search.unsearched = True
+            else:
+                pending.append((candidate, depth + 1))
+
+
 def _scan_bundles(roots: Roots, search: _Search) -> dict[str, list[_Bundle]]:
     indexed: dict[str, list[_Bundle]] = defaultdict(list)
     seen: set[Path] = set()
-    for folder in roots.applications:
-        for candidate in search.children(folder):
-            if candidate.suffix != ".app":
-                continue
-            location = search.location(candidate)
-            if location is None:
-                continue
-            path, mode = location
-            if not stat.S_ISDIR(mode) or path.suffix != ".app" or path in seen:
-                continue
-            seen.add(path)
-            bundle = _read_bundle(path)
-            if bundle is None:
-                search.unreadable = True
-            else:
-                indexed[bundle.identifier].append(bundle)
+    for candidate in _bundle_candidates(roots, search):
+        location = search.location(candidate)
+        if location is None:
+            continue
+        path, mode = location
+        if not stat.S_ISDIR(mode) or not path.name.lower().endswith(".app") or path in seen:
+            continue
+        if _inside_bundle(path.parent):
+            continue
+        seen.add(path)
+        bundle = _read_bundle(path)
+        if bundle is None:
+            search.unreadable = True
+        else:
+            indexed[bundle.identifier].append(bundle)
     return indexed
 
 
@@ -214,7 +252,7 @@ def _discover_entry(
     if entry.install_kind == "app" and entry.bundle_ids:
         searched = bool(roots.applications)
         search.unreadable = app_search.unreadable
-        search.unsearched |= bool(entry.paths)
+        search.unsearched |= app_search.unsearched or bool(entry.paths)
         for identifier in entry.bundle_ids:
             for bundle in bundles.get(identifier, ()):
                 found = True
