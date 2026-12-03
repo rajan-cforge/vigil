@@ -7,10 +7,11 @@ from the line: a key that is not a plain lower-case word is shown as ``*``.
 from __future__ import annotations
 
 import json
+import math
 import re
 from collections.abc import Iterator, Mapping
 
-from vigil.record.vocab import in_vocabulary
+from vigil.record.vocab import VOCABULARIES, in_vocabulary
 
 FORMAT = "vigil.record/1.0"
 STRING_CAP = 120
@@ -21,7 +22,6 @@ ENTRIES_LIMIT = 1000
 PORT_RANGE = (1, 65535)
 AGENT_TYPES: Mapping[int, str | None] = {0: "Unknown", 1: "Native", 2: "LangChain", 3: "AutoGen", 4: "CrewAI", 99: None}
 
-_KEY = re.compile(r"[a-z][a-z0-9_-]{0,39}")
 _UUID4 = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}")
 _UTC_SECOND = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z")
 _DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
@@ -136,6 +136,45 @@ _DATES = frozenset({_I + "started_on", "run.last_active_on.value", "run.last_ope
 _DERIVED_IDS = frozenset({"context.user_uid", _I + "instance_uid"})
 
 
+_FIELD_KEYS = frozenset(
+    (
+        "account_connectors active_days activity agent agent_domains ai_agent allow allowed_senders apps arch "
+        "as_background_service ask basis bound browser browser_extensions browser_link bypass_available "
+        "bypass_previously_accepted certificate_name channel commands connections context copies count "
+        "coverage credential_present credentials declared_capabilities default_mode deny descendants "
+        "determined_by disclosure dm_policy dropped_in_starting_mode duration_seconds editor_extensions "
+        "enabled event ever_used exposure flags format full_disk_access groups high hooks how identifier "
+        "in_reach in_settings included install instance_uid instances item_count kind known known_marketplace "
+        "last_active_on last_opened_on launch_flags launched launched_from listening loaded_in_agent low "
+        "machine managed_preferences_present managed_settings management missing name native_hosts "
+        "not_installed observed_at open_connections os os_version owner packages peer pending_requests "
+        "permissions plugins port powers privacy_grants process_count profiles project projects protection "
+        "provides publisher_confirmed read readers reason record_type registry_version remote_control "
+        "remote_relay rule_sets run run_as running sandbox sandboxed scan scan_coverage scope "
+        "shared_settings_with signature site_access skills source started_on starting_mode state strength "
+        "subagents team_id tier_reason tool_servers tool_uses tool_version total transport trusted_projects "
+        "type type_id uid unattributed_runtime_processes undocumented_settings unreadable_processes "
+        "unrecognised used user_uid value version versions_on_disk widest_configured widest_in_force "
+        "window_days withheld"
+    ).split()
+)
+"""Every field name the record format defines, as the worked examples show them."""
+_TABLE_KEYS = {
+    part
+    for table in (_FIELDS, _SHAPES, _YES_NO, _DATES, _DERIVED_IDS)
+    for path in table
+    for part in re.split(r"[.\[\]]+", path)
+    if part
+}
+_EXTRA_KEYS = frozenset({"ai_model", "components", "rule_shapes", "list", "tool", "program", "wide"})
+_SHOWN_KEYS = (
+    _FIELD_KEYS | _TABLE_KEYS | _EXTRA_KEYS | set(VOCABULARIES["rule group"]) | set(VOCABULARIES["tool-use kind"])
+)
+"""Keys a problem may name: format fields and vocabulary words. Any other key is shown as *."""
+_SINGLE_VALUE = frozenset({*_FIELDS, *_SHAPES, *_YES_NO, *_DATES, *_DERIVED_IDS, "exposure.listening.value[].port"})
+"""Fields that hold one value; a list or a map there is reported."""
+
+
 def _walk(root: object) -> Iterator[tuple[str, object, int]]:
     """Yield each node with its path and nesting level, depth first, without recursion."""
     stack: list[tuple[str, object, int]] = [("", root, 0)]
@@ -154,7 +193,7 @@ def _walk(root: object) -> Iterator[tuple[str, object, int]]:
 
 
 def _shown(key: str) -> str:
-    return key if _KEY.fullmatch(key) else "*"
+    return key if key in _SHOWN_KEYS else "*"
 
 
 def _dig(node: object, dotted: str) -> object:
@@ -231,7 +270,8 @@ def _scalar(path: str, node: object, line: dict) -> list[str]:
     if row and node is not None and not in_vocabulary(row, node):
         problems.append(f"{path}: not a value of the {row} vocabulary")
     shape = _SHAPES.get(path)
-    paths_shown = "project-paths" in (_dig(line, "disclosure.included") or [])
+    included = _dig(line, "disclosure.included")
+    paths_shown = isinstance(included, list) and "project-paths" in included
     if shape and not (path in _PROJECT_PATHS and paths_shown) and not _unknown_answer_value(line, path, node):
         if not (isinstance(node, str) and shape.fullmatch(node)):
             problems.append(f"{path}: not of the documented shape")
@@ -294,6 +334,21 @@ def _agent_type(line: dict) -> list[str]:
     return problems
 
 
+class _NonFinite(ValueError):
+    """A number that is not finite: NaN, Infinity, -Infinity, or one too large to be finite."""
+
+
+def _refuse_constant(name: str) -> float:
+    raise _NonFinite
+
+
+def _finite_float(text: str) -> float:
+    number = float(text)
+    if not math.isfinite(number):
+        raise _NonFinite
+    return number
+
+
 def validate_line(line: str) -> list[str]:
     """Return the problems found in one record line; an empty list means the line is valid."""
     if len(line) > LINE_BYTES:
@@ -305,7 +360,9 @@ def validate_line(line: str) -> list[str]:
     if size > LINE_BYTES:
         return ["line: longer than the line-size limit"]
     try:
-        data = json.loads(line)
+        data = json.loads(line, parse_constant=_refuse_constant, parse_float=_finite_float)
+    except _NonFinite:
+        return ["line: holds nan or infinity, which json does not allow"]
     except (ValueError, RecursionError):
         return ["line: not one complete json object"]
     if not isinstance(data, dict):
@@ -322,6 +379,8 @@ def validate_line(line: str) -> list[str]:
             problems.extend(
                 f"{path}: a key outside the {row} vocabulary" for key in node if not in_vocabulary(row, key)
             )
+        if isinstance(node, dict | list) and (path in _SINGLE_VALUE or _READER.fullmatch(path)):
+            problems.append(f"{path}: holds one value, not a list or a map")
         if isinstance(node, dict):
             problems.extend(_object(path, node))
         elif not isinstance(node, list):
