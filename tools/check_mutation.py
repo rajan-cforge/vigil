@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import ast
 import os
 import re
 import shutil
@@ -21,26 +22,42 @@ _KNOWN_STATUSES = frozenset(
 )
 
 
-def find_sensitive_modules(src_dir: Path) -> list[str]:
-    """Return sorted sensitive targets: vigil.record, vigil.runstate, and every module under vigil.readers."""
-    found: set[str] = set()
+def _has_functions(path: Path) -> bool:
+    try:
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+    except SyntaxError as exc:
+        raise ValueError(f"{path}: syntax error at line {exc.lineno}: {exc.msg}") from exc
+    return any(isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef) for node in ast.walk(tree))
+
+
+def _split_sensitive_modules(src_dir: Path) -> tuple[list[str], list[str]]:
+    runnable: set[str] = set()
+    skipped: set[str] = set()
     for pkg in SENSITIVE_PACKAGES:
         pkg_dir = src_dir / "vigil" / pkg.split(".", 1)[1]
-        if pkg_dir.exists() and any(pkg_dir.rglob("*.py")):
-            found.add(pkg)
+        py_files = sorted(pkg_dir.rglob("*.py")) if pkg_dir.exists() else []
+        if py_files:
+            (runnable if any(_has_functions(p) for p in py_files) else skipped).add(pkg)
     readers_dir = src_dir / "vigil" / "readers"
     if readers_dir.exists():
         for path in sorted(readers_dir.rglob("*.py")):
             rel = path.relative_to(src_dir).with_suffix("")
-            found.add(".".join(rel.parts[:-1] if path.name == "__init__.py" else rel.parts))
-    return sorted(found)
+            mod = ".".join(rel.parts[:-1] if path.name == "__init__.py" else rel.parts)
+            (runnable if _has_functions(path) else skipped).add(mod)
+    return sorted(runnable), sorted(skipped - runnable)
+
+
+def find_sensitive_modules(src_dir: Path) -> list[str]:
+    """Return sorted sensitive targets defining at least one function or method under src_dir."""
+    runnable, _ = _split_sensitive_modules(src_dir)
+    return runnable
 
 
 def mutant_module(mutant_id: str) -> str:
-    """Derive the Python module name before mutmut 3.10.0's 'x_' or 'xǁ' component."""
+    """Derive the Python module name before the last 'x_' or 'xǁ' component (mutmut 3.10.0 rule)."""
     parts = mutant_id.split(".")
-    for idx, comp in enumerate(parts):
-        if comp.startswith(("x_", "x\u01c1")):
+    for idx in range(len(parts) - 1, -1, -1):
+        if parts[idx].startswith(("x_", "x\u01c1")):
             if idx == 0:
                 break
             return ".".join(parts[:idx])
@@ -127,6 +144,17 @@ def _exec(cmd: list[str], cwd: Path, env: dict[str, str], timeout: int) -> subpr
         raise ValueError(f"mutmut execution failed: {exc}") from exc
 
 
+def _format_failure(step: str, res: subprocess.CompletedProcess[str]) -> str:
+    parts = [f"{step} failed (exit {res.returncode})"]
+    stderr = res.stderr.strip()
+    if stderr:
+        parts.append(f"stderr:\n{stderr}")
+    stdout_tail = "\n".join(res.stdout.splitlines()[-20:]).strip()
+    if stdout_tail:
+        parts.append(f"stdout (last 20 lines):\n{stdout_tail}")
+    return "\n".join(parts)
+
+
 def _run_mutmut(modules: list[str], src_dir: Path) -> str:
     repo_root = src_dir.resolve().parent
     with tempfile.TemporaryDirectory(prefix="vigil-mutmut-") as tmp:
@@ -149,10 +177,10 @@ def _run_mutmut(modules: list[str], src_dir: Path) -> str:
         env = dict(os.environ, PYTHONPATH=str(work / "src"))
         run_res = _exec([sys.executable, "-m", "mutmut", "run", *(f"{m}.*" for m in modules)], work, env, 900)
         if run_res.returncode != 0:
-            raise ValueError(f"mutmut run failed (exit {run_res.returncode}): {run_res.stderr.strip()}")
+            raise ValueError(_format_failure("mutmut run", run_res))
         res = _exec([sys.executable, "-m", "mutmut", "results", "--all", "true"], work, env, 60)
         if res.returncode != 0:
-            raise ValueError(f"mutmut results failed (exit {res.returncode}): {res.stderr.strip()}")
+            raise ValueError(_format_failure("mutmut results", res))
         return res.stdout
 
 
@@ -165,7 +193,13 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--run", action="store_true")
     args = parser.parse_args(argv)
 
-    modules = find_sensitive_modules(args.src)
+    try:
+        modules, skipped = _split_sensitive_modules(args.src)
+    except (OSError, ValueError) as exc:
+        print(str(exc))
+        return 1
+    for mod in skipped:
+        print(f"check_mutation: {mod} defines no functions or methods; skipping")
     if not modules:
         print("check_mutation: no sensitive modules under src/vigil/ yet; skipping")
         return 0
