@@ -1,0 +1,317 @@
+"""Check one record line as the writer must produce it (docs/record-format.md).
+
+A problem names where it is and the rule broken. It never repeats a value or a map key read
+from the line: a key that is not a plain lower-case word is shown as ``*``.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from collections.abc import Iterator, Mapping
+
+from vigil.record.vocab import VOCABULARIES
+
+FORMAT = "vigil.record/1.0"
+STRING_CAP = 120
+TIER_REASON_CAP = 512
+LINE_BYTES = 1024 * 1024
+DEPTH_LIMIT = 12
+ENTRIES_LIMIT = 1000
+PORT_RANGE = (1, 65535)
+AGENT_TYPES: Mapping[int, str | None] = {0: "Unknown", 1: "Native", 2: "LangChain", 3: "AutoGen", 4: "CrewAI", 99: None}
+
+_KEY = re.compile(r"[a-z][a-z0-9_-]{0,39}")
+_UUID4 = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}")
+_UTC_SECOND = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z")
+_DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
+_TIME_OF_DAY = re.compile(r"\d{1,2}:\d{2}")
+_HEX16 = re.compile(r"[0-9a-f]{16}")
+_MACHINE_ID = re.compile(r"[A-Za-z0-9-]{8,64}")
+_CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f]")
+_READER = re.compile(r"scan_coverage\.readers\.[^.\[\]]+\.(state|reason)")
+_STAND_INS = frozenset({"unknown", "not-confirmed", "n/a", ""})
+
+_REGISTRY_ID = re.compile(r"[a-z0-9][a-z0-9-]{1,63}")
+_VERSION = re.compile(r"[A-Za-z0-9][A-Za-z0-9._+-]{0,63}")
+_PROJECT = re.compile(r"p[1-9][0-9]*")
+_SHAPES: Mapping[str, re.Pattern[str]] = {
+    "run.instances.value[].rule_sets[]": re.compile(r"managed|user|user-local|p[1-9][0-9]*/(project|local)"),
+    "run.instances.value[].project": _PROJECT,
+    "permissions.agent.rule_sets.value[].project": _PROJECT,
+    "credentials.in_settings.value[].project": _PROJECT,
+    "permissions.browser.powers.value[]": re.compile(r"[A-Za-z][A-Za-z0-9.]{0,63}|other"),
+    "ai_agent.uid": _REGISTRY_ID,
+    "connections.native_hosts.value[].peer": _REGISTRY_ID,
+    "permissions.agent.shared_settings_with.value[]": _REGISTRY_ID,
+    "not_installed.value[]": _REGISTRY_ID,
+    "ai_agent.version": _VERSION,
+    "run.instances.value[].version": _VERSION,
+    "install.versions_on_disk.value[]": _VERSION,
+    "scan.tool_version": _VERSION,
+    "scan.registry_version": _VERSION,
+    "install.team_id.value": re.compile(r"[A-Z0-9]{10}"),
+}
+_PROJECT_PATHS = frozenset(path for path, shape in _SHAPES.items() if shape is _PROJECT)
+
+_I = "run.instances.value[]."
+_A = "permissions.agent."
+_RS = "permissions.agent.rule_sets.value[]."
+_TS = "connections.tool_servers.value[]."
+_FIELDS: Mapping[str, str] = {
+    "record_type": "record_type",
+    "machine.os": "machine.os",
+    "machine.arch": "machine.arch",
+    "disclosure.source": "disclosure.source",
+    "disclosure.included[]": "disclosure.included",
+    "context.run_as": "context.run_as",
+    "install.kind.value": "install.kind",
+    "install.state.value": "install.state",
+    "install.source.value": "install.source",
+    "install.signature.value": "install.signature",
+    _I + "launched_from.value": "launched_from",
+    _I + "launch_flags.value[]": "launch_flags",
+    _I + "starting_mode.value": "starting_mode",
+    _I + "starting_mode.determined_by": "determined_by",
+    _I + "widest_in_force.value": "widest_in_force",
+    _A + "starting_mode.value": "starting_mode",
+    _A + "starting_mode.determined_by": "determined_by",
+    _A + "sandbox.value": "permissions.agent.sandbox",
+    _A + "widest_configured.value": "widest_configured",
+    _RS + "scope": "rule scope",
+    _RS + "default_mode": "rule-set default_mode",
+    _RS + "rule_shapes[].list": "rule_shapes[].list",
+    _RS + "rule_shapes[].tool": "rule_shapes[].tool",
+    "permissions.os.sandboxed.value": "permissions.os.sandboxed",
+    "permissions.os.declared_capabilities.value[]": "declared_capabilities",
+    "permissions.os.privacy_grants.value[].service": "privacy_grants[].service",
+    "permissions.os.privacy_grants.value[].decision": "privacy_grants[].decision",
+    "permissions.browser.site_access.value": "site_access",
+    "credentials.in_reach.value[].kind": "credential kind",
+    "credentials.in_reach.value[].protection": "credential protection",
+    "credentials.in_reach.value[].loaded_in_agent": "credential loaded_in_agent",
+    "credentials.in_settings.value[].kind": "credential kind",
+    "credentials.in_settings.value[].scope": "rule scope",
+    "credentials.used.value[].kind": "credential kind",
+    "credentials.used.value[].how": "used.how",
+    _TS + "scope": "rule scope",
+    _TS + "source": "tool-server source",
+    _TS + "transport": "tool-server transport",
+    _TS + "launched[]": "tool-server launched",
+    "connections.hooks.value[].event": "hook event",
+    "connections.hooks.value[].source": "hook source",
+    "connections.native_hosts.value[].signature": "native_hosts[].signature",
+    "connections.remote_control.value[].channel": "remote_control.channel",
+    "connections.remote_control.value[].dm_policy": "remote_control.dm_policy",
+    "exposure.listening.value[].bound": "exposure.bound",
+    "exposure.listening.value[].owner": "exposure.listening[].owner",
+    "flags[].value": "flags",
+}
+"""Where each closed vocabulary is used in a line; ``[]`` marks a list entry."""
+_KEYS: Mapping[str, str] = {_RS + "groups": "rule group", "activity.tool_uses.value": "tool-use kind"}
+_YES_NO = frozenset(
+    {
+        "enabled.value",
+        "install.publisher_confirmed.value",
+        "run.running.value",
+        "run.as_background_service.value",
+        "run.ever_used.value",
+        _A + "managed_settings.value",
+        _A + "bypass_available.value",
+        _A + "bypass_previously_accepted.value",
+        _RS + "rule_shapes[].wide",
+        "connections.browser_link.value",
+        "connections.remote_relay.value",
+        _TS + "enabled",
+        "connections.remote_control.value[].enabled",
+        "connections.remote_control.value[].credential_present",
+        "machine.management.value.managed_preferences_present",
+        "scan_coverage.full_disk_access.value",
+    }
+)
+_COMPOSITE_MAPS = frozenset({"activity.tool_uses", "permissions.agent.projects"})
+_ALWAYS_COVERED = "permissions.agent.widest_configured"
+_REQUIRED = ("format", "record_type", "observed_at", "scan.uid", "machine.uid", "disclosure.source", "context.run_as")
+_DATES = frozenset({_I + "started_on", "run.last_active_on.value", "run.last_opened_on.value"})
+_DERIVED_IDS = frozenset({"context.user_uid", _I + "instance_uid"})
+
+
+def _walk(root: object) -> Iterator[tuple[str, object, int]]:
+    """Yield each node with its path and nesting level, depth first, without recursion."""
+    stack: list[tuple[str, object, int]] = [("", root, 0)]
+    while stack:
+        path, node, level = stack.pop()
+        if isinstance(node, dict | list):
+            level += 1
+        yield path, node, level
+        if isinstance(node, dict):
+            children = [(f"{path}.{_shown(key)}" if path else _shown(key), child) for key, child in node.items()]
+        elif isinstance(node, list):
+            children = [(f"{path}[]", child) for child in node]
+        else:
+            continue
+        stack.extend((child_path, child, level) for child_path, child in reversed(children))
+
+
+def _shown(key: str) -> str:
+    return key if _KEY.fullmatch(key) else "*"
+
+
+def _dig(node: object, dotted: str) -> object:
+    for key in dotted.split("."):
+        if not isinstance(node, dict) or key not in node:
+            return None
+        node = node[key]
+    return node
+
+
+def _in(row: str, value: object) -> bool:
+    return isinstance(value, str) and value in VOCABULARIES[row]
+
+
+def _answer(path: str, answer: dict) -> list[str]:
+    problems: list[str] = []
+    value = answer["value"]
+    if answer.get("strength") == "unknown":
+        if value is not None:
+            problems.append(f"{path}: an unknown answer has a null value")
+        if not _in("reason", answer.get("reason")):
+            problems.append(f"{path}: an unknown answer needs a reason from the vocabulary")
+    else:
+        if value is None:
+            problems.append(f"{path}: a null value is allowed only when strength is unknown")
+        if not isinstance(answer.get("basis"), list) or not answer["basis"]:
+            problems.append(f"{path}: an answer that is not unknown needs a non-empty basis list")
+    if isinstance(value, str) and value.strip().lower() in _STAND_INS:
+        problems.append(f"{path}: a word standing in for unknown is written as a value")
+    composite = isinstance(value, list) or (path in _COMPOSITE_MAPS and value is not None)
+    covered = "coverage" in answer and answer["coverage"] != "partial"
+    if covered and not composite and path != _ALWAYS_COVERED:
+        problems.append(f"{path}: an answer that is not composite carries coverage only when part was unread")
+    return problems
+
+
+def _object(path: str, node: dict) -> list[str]:
+    if "strength" not in node:
+        if "value" in node and ("basis" in node or "reason" in node):
+            return [f"{path}: an answer without a strength"]
+        return []
+    problems: list[str] = []
+    if not _in("strength", node["strength"]):
+        problems.append(f"{path}.strength: not a value of the strength vocabulary")
+    for name, row in (("basis", "basis"), ("missing", "reason")):
+        entries = node.get(name, [])
+        if not isinstance(entries, list) or not all(_in(row, entry) for entry in entries):
+            problems.append(f"{path}.{name}: not a list of {row} values")
+    if "reason" in node and not _in("reason", node["reason"]):
+        problems.append(f"{path}.reason: not a value of the reason vocabulary")
+    if "coverage" in node and not _in("coverage", node["coverage"]):
+        problems.append(f"{path}.coverage: not a value of the coverage vocabulary")
+    if "value" in node:
+        problems.extend(_answer(path, node))
+    elif not path.endswith(".value[]"):
+        problems.append(f"{path}: an answer object without a value")
+    elif node["strength"] == "unknown" or not node.get("basis"):
+        problems.append(f"{path}: a part is determined and carries its own basis")
+    return problems
+
+
+def _scalar(path: str, node: object, line: dict) -> list[str]:
+    problems: list[str] = []
+    if isinstance(node, bool):
+        problems.append(f"{path}: a boolean; the record never carries one")
+    row = _FIELDS.get(path) or ("yes/no answers" if path in _YES_NO else None)
+    reader = _READER.fullmatch(path)
+    if reader:
+        row = "scan_coverage.readers state" if reader.group(1) == "state" else "reason"
+    if row and node is not None and not _in(row, node):
+        problems.append(f"{path}: not a value of the {row} vocabulary")
+    shape = _SHAPES.get(path)
+    paths_shown = "project-paths" in (_dig(line, "disclosure.included") or [])
+    if shape and not (path in _PROJECT_PATHS and paths_shown):
+        if not (isinstance(node, str) and shape.fullmatch(node)):
+            problems.append(f"{path}: not of the documented shape")
+    if path == "exposure.listening.value[].port":
+        if type(node) is not int or not PORT_RANGE[0] <= node <= PORT_RANGE[1]:
+            problems.append(f"{path}: not a whole number in the port range")
+    if path in _DERIVED_IDS and not (isinstance(node, str) and _HEX16.fullmatch(node)):
+        problems.append(f"{path}: not 16 lower-case hex characters")
+    if isinstance(node, str):
+        problems.extend(_text(path, node))
+    return problems
+
+
+def _text(path: str, text: str) -> list[str]:
+    problems: list[str] = []
+    if text == "not-applicable":
+        problems.append(f"{path}: 'not-applicable' is written; a field that does not apply is left out")
+    if _CONTROL.search(text):
+        problems.append(f"{path}: contains a control character")
+    if len(text) > (TIER_REASON_CAP if path == "tier_reason" else STRING_CAP):
+        problems.append(f"{path}: longer than its cap")
+    if path in _DATES and not _DATE.fullmatch(text):
+        problems.append(f"{path}: not a date")
+    if path != "observed_at" and _TIME_OF_DAY.search(text):
+        problems.append(f"{path}: looks like a time of day; the record carries dates only")
+    return problems
+
+
+def _common(line: dict) -> list[str]:
+    problems = [f"{name}: missing; every line carries it" for name in _REQUIRED if _dig(line, name) is None]
+    if line.get("format") != FORMAT:
+        problems.append("format: not the version 1.0 format string")
+    if not (isinstance(line.get("observed_at"), str) and _UTC_SECOND.fullmatch(line["observed_at"])):
+        problems.append("observed_at: not a time in utc to the second")
+    included = _dig(line, "disclosure.included")
+    if not (isinstance(included, list) and all(isinstance(name, str) for name in included)):
+        problems.append("disclosure.included: must be a list of names")
+    elif included != sorted(included):
+        problems.append("disclosure.included: must be sorted")
+    if not (isinstance(_dig(line, "scan.uid"), str) and _UUID4.fullmatch(_dig(line, "scan.uid"))):
+        problems.append("scan.uid: not a lower-case version 4 uuid")
+    if not (isinstance(_dig(line, "machine.uid"), str) and _MACHINE_ID.fullmatch(_dig(line, "machine.uid"))):
+        problems.append("machine.uid: not of the documented shape")
+    return problems
+
+
+def _agent_type(line: dict) -> list[str]:
+    agent = line.get("ai_agent")
+    if not isinstance(agent, dict):
+        return []
+    type_id = agent.get("type_id")
+    if isinstance(type_id, bool) or type_id not in AGENT_TYPES:
+        return ["ai_agent.type_id: not a number from the vocabulary"]
+    problems: list[str] = []
+    caption = AGENT_TYPES[type_id]
+    if (caption is not None and agent.get("type") != caption) or (caption is None and not agent.get("type")):
+        problems.append("ai_agent.type: does not match its type_id")
+    if line.get("record_type") == "ai_app" and type_id != 0:
+        problems.append("ai_agent.type_id: every ai_app is 0")
+    return problems
+
+
+def validate_line(line: str) -> list[str]:
+    """Return the problems found in one record line; an empty list means the line is valid."""
+    try:
+        data = json.loads(line)
+    except (ValueError, RecursionError):
+        return ["line: not one complete json object"]
+    if not isinstance(data, dict):
+        return ["line: not one json object"]
+    problems = _common(data) + _agent_type(data)
+    if len(line.encode("utf-8")) > LINE_BYTES:
+        problems.append("line: longer than the line-size limit")
+    nodes = list(_walk(data))
+    if max(level for _path, _node, level in nodes) > DEPTH_LIMIT:
+        problems.append("line: nested deeper than the limit")
+    for path, node, _level in nodes:
+        if isinstance(node, dict | list) and len(node) > ENTRIES_LIMIT:
+            problems.append(f"{path}: more entries than the limit")
+        if path in _KEYS and isinstance(node, dict):
+            row = _KEYS[path]
+            problems.extend(f"{path}: a key outside the {row} vocabulary" for key in node if not _in(row, key))
+        if isinstance(node, dict):
+            problems.extend(_object(path, node))
+        elif not isinstance(node, list):
+            problems.extend(_scalar(path, node, data))
+    return problems
