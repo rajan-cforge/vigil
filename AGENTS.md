@@ -38,6 +38,7 @@ Full text: `docs/product-definition.md`. Record: `docs/record-format.md`. Claims
 src/vigil/
   registry/    known agents, apps and components: data and value types
   record/      vocabularies, line validator, file reader, writer
+  scan/        write_scan: runs the readers and hands findings to the writer
   runstate/    process and launchd snapshot; which known agents are running
   discovery/   later: which registry entries are installed
   readers/     later: one scan module per reader
@@ -45,11 +46,16 @@ tools/         CI checks (standard library scripts)
 tests/<package>/   mirrors src/vigil/<package>/
 ```
 
-- `src/` uses the Python standard library only. No network module (`socket`, `http`,
-  `urllib`, `ssl`), no `pickle`, `eval` or `exec` anywhere in `src/`.
+- `src/` may import only the standard-library modules on the allowlist in
+  `tools/check_imports.py`. The list lives there, in one place. No `eval` or `exec`
+  anywhere in `src/`.
 - `vigil.registry` imports nothing from `vigil`.
-- `vigil.record` imports nothing from `vigil`. The registry and the clock reach the writer
-  through the machine mapping (ruling of 2026-12-03).
+- `vigil.record` imports nothing from `vigil`. It keeps the writer, the line validator and
+  the file reader; the writer takes findings plus the machine mapping and never reads the
+  machine. The registry and the clock reach the writer through the machine mapping
+  (rulings of 2026-12-03).
+- `vigil.scan` owns `write_scan` and may import any `vigil` package. Nothing imports
+  `vigil.scan`.
 - `vigil.runstate` imports `vigil.registry` only. It is the one package allowed
   `subprocess`: argument lists, a timeout on every call, never `shell=True`.
 - `src/` never imports `tools/` or `tests/`; `tools/` never imports `src/` (it reads files
@@ -62,7 +68,7 @@ tests/<package>/   mirrors src/vigil/<package>/
 
 | Owner | Owns (code and its tests) |
 | --- | --- |
-| Claude | `src/vigil/registry/`, `src/vigil/record/` (writer and validator, with the reader) |
+| Claude | `src/vigil/registry/`, `src/vigil/record/` (writer and validator, with the reader), `tests/__init__.py` (empty; no other agent adds it) |
 | Codex | `src/vigil/runstate/` |
 | Antigravity | `tools/`, `.github/workflows/ci.yml` |
 | The owner | Everything else: `AGENTS.md`, `CLAUDE.md`, `docs/`, `pyproject.toml`, `requirements-dev.*`, `CODEOWNERS`, `.github/review-gate/` |
@@ -71,7 +77,9 @@ An agent edits only what it owns. A needed change elsewhere goes in its report a
 
 ## Tests
 
-- Tests first. A test that fails for the stated reason is committed before the code.
+- Tests first. A test that fails for the stated reason is committed before the code, and
+  the tests and the code that makes them pass land in the same pull request; the branch
+  shows the tests committed first. No `xfail`, no `skip`.
 - Every public function has a test whose name contains the function's name.
 - Every public function has at least one test marked `@pytest.mark.happy` and one marked
   `@pytest.mark.unhappy` (markers registered in `pyproject.toml`; unknown markers fail).

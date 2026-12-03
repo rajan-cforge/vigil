@@ -62,7 +62,7 @@ of "this machine"; each means the machine being scanned.
 - Plugins: **installed** and **enabled** are two separate counts.
 
 Tests on `test/record-format` that do not follow the second, third and fourth rulings are
-changed when they are ported (step 5a), before any writer code.
+changed when they are ported (steps 5 and 5s), before the code they test.
 
 ## Phase 0. The skeleton and the two documents
 
@@ -110,17 +110,50 @@ The function part of the old `registry.py` (about 300 lines), minus `_add_asset_
 and `_web_agents`, which read the old database. One pull request if it measures under 400.
 Owner to be assigned.
 
-## Step 5. The record: tests, then the writer (Claude)
+## Step 5. The record: vocabularies, validator, reader, writer (Claude)
+
+Track B's tests are ported in every pull request below: module `claude_monitoring.record`
+becomes `vigil.record`; the document path in `tests/record/spec.py`
+(`docs/design/record-format.md`) becomes `docs/record-format.md`; the rulings above are
+applied. Tests and the code that makes them pass land in the same pull request, the tests
+committed first (ruling of 2026-12-03). No `xfail`, no `skip`.
 
 | PR | Content |
 | --- | --- |
-| 5a | Track B's tests, ported: module `claude_monitoring.record` becomes `vigil.record`; the document path in `tests/record/spec.py` (`docs/design/record-format.md`) becomes `docs/record-format.md`; the rulings above applied. Failing for the stated reason |
-| 5b | Vocabularies and the line validator |
-| 5c | The file reader with its limits |
-| 5d | The writer: identifiers, file naming, atomic write, disclosure list |
+| 5a | Vocabularies and the line validator, with the Track B tests that need only the document, the vocabularies or `validate_line` |
+| 5b | The file reader with its limits, with the Track B reader tests |
+| 5c | The writer: identifiers, file naming, atomic write, disclosure list. It takes findings plus the machine mapping and never reads the machine |
 
-No estimate for 5b to 5d: that code does not exist yet. Each open writer decision in the
+No estimate for 5a to 5c: that code does not exist yet. Each open writer decision in the
 record format is ruled before the pull request that needs it.
+
+## Step 5s. The scan package (`vigil.scan`)
+
+`vigil.scan` owns `write_scan`: it runs the readers on the machine mapping and hands their
+findings to the writer (ruling of 2026-12-03). It may import any `vigil` package; nothing
+imports it. Owner to be assigned.
+
+Track B's end-to-end tests, the ones that call `write_scan` on a fixture machine, move to
+`tests/scan/` with the fixture machine (`homes.py`) and land with this package, not with
+step 5. They are 83, by file at `3a603eb`:
+
+- `test_activity_window.py` (3): `test_window_writer_observed_at_is_the_scan_start`, `test_window_writer_counts_tool_uses_on_the_seven_dates_ending_with_the_scan_date`, `test_window_writer_credentials_used_shares_the_window`
+- `test_copies_and_version.py` (3): `test_copies_writer_counts_the_copies_and_lists_each_version_once`, `test_copies_writer_version_is_the_highest_by_the_part_by_part_order`, `test_copies_writer_install_fields_describe_the_copy_with_the_highest_version`
+- `test_install_signature.py` (3): `test_signature_that_validates_but_fails_only_the_strict_check_is_unsealed_extras`, `test_signature_state_follows_the_check_result_and_is_exact_never_verified`, `test_signature_is_left_out_for_an_install_with_nothing_that_can_be_signed`
+- `test_plan01_schema.py` (5): `test_plan01_schema_every_written_line_obeys_the_answer_rules`, `test_plan01_schema_line_one_is_the_scan_record_and_counts_the_items`, `test_plan01_schema_every_line_repeats_the_six_common_fields`, `test_plan01_schema_writer_never_emits_not_applicable`, `test_plan01_schema_every_item_record_carries_flags_as_a_list`
+- `test_plan02_vocabulary.py` (1): `test_plan02_vocabulary_written_record_uses_only_document_values`
+- `test_plan03_default_egress.py` (6): `test_plan03_document_fixture_values_are_obviously_fake_and_tell_apart`, `test_plan03_document_fixture_plants_every_seeded_string_on_disk`, `test_plan03_default_egress_record_contains_none_of_the_seeded_strings`, `test_plan03_default_egress_scan_really_read_the_seeded_rules`, `test_plan03_default_egress_names_are_replaced_by_placeholders`, `test_plan03_default_egress_disclosure_is_default_and_empty_on_every_line`
+- `test_plan04_include_per_name.py` (8): `test_plan04_include_name_turns_on_exactly_its_own_kind`, `test_plan04_include_name_is_listed_by_disclosure_on_every_line`, `test_plan04_include_rule_shapes_emits_the_stated_structure_and_nothing_after_the_program`, `test_plan04_include_server_programs_emits_the_base_name_only`, `test_plan04_include_account_names_reduces_an_email_to_its_domain`, `test_plan04_include_project_paths_shows_home_as_a_tilde`, `test_plan04_include_names_are_written_sorted`, `test_plan04_include_name_outside_the_list_is_refused`
+- `test_plan05_never.py` (3): `test_plan05_never_with_every_include_name_no_value_argument_or_rule_text_appears`, `test_plan05_never_with_every_include_name_the_scan_still_read_everything`, `test_plan05_never_every_string_under_reduced_shapes_is_a_bare_word`
+- `test_plan06_composite.py` (8): `test_plan06_composite_every_written_list_obeys_the_part_and_coverage_rules`, `test_plan06_composite_widest_configured_is_exact_and_complete_when_every_project_was_read`, `test_plan06_composite_widest_configured_with_an_unread_project_is_partial`, `test_plan06_composite_widest_in_force_is_likely_when_the_dropped_range_is_uncertain`, `test_plan06_composite_widest_in_force_in_a_mode_that_drops_nothing_is_the_widest_rule_group`, `test_plan06_composite_widest_in_force_is_bypass_mode_when_started_with_the_bypass_flag`, `test_plan06_composite_widest_in_force_is_unknown_when_its_rule_sets_or_mode_are_unread`, `test_plan06_composite_install_wide_starting_mode_is_absent_when_instances_carry_their_own`
+- `test_plan07_file.py` (7): `test_plan07_file_name_is_built_from_the_machine_and_scan_ids`, `test_plan07_file_names_cannot_collide_between_scans_users_or_machines`, `test_plan07_file_is_owner_only_and_leaves_no_partial_behind`, `test_plan07_file_is_complete_and_private_before_it_takes_its_final_name`, `test_plan07_file_interrupted_scan_leaves_no_file_under_the_final_name`, `test_plan07_file_scan_stops_if_its_partial_name_already_exists`, `test_plan07_file_scan_does_not_follow_a_link_planted_at_its_partial_name`
+- `test_plan10_identifiers.py` (12): `test_plan10_identifier_writer_reproduces_the_document_test_vector`, `test_plan10_identifier_start_time_is_rounded_down_to_the_whole_second`, `test_plan10_identifier_of_a_session_with_child_processes_is_that_of_its_main_process`, `test_plan10_identifier_dates_are_utc_dates`, `test_plan10_identifier_machine_id_option_must_match_the_documented_shape`, `test_plan10_identifier_machine_uid_is_the_hash_of_the_hardware_uuid`, `test_plan10_identifier_instance_uid_is_not_reproduced_from_anything_the_record_prints`, `test_plan10_identifier_instance_uid_is_reproduced_by_the_same_search_keyed_on_the_hardware_uuid`, `test_plan10_identifier_user_uid_is_not_reproduced_from_anything_the_record_prints`, `test_plan10_identifier_same_session_keeps_its_id_and_a_restarted_one_does_not`, `test_plan10_identifier_machine_id_option_replaces_machine_uid_but_not_the_key_of_the_derived_ids`, `test_plan10_identifier_time_of_day_of_a_session_is_withheld`
+- `test_plan11_enabled.py` (3): `test_plan11_enabled_does_not_change_between_running_and_not_running`, `test_plan11_enabled_is_yes_from_the_registry_for_an_always_on_kind_whether_or_not_it_runs`, `test_plan11_enabled_is_an_answer_object_on_every_item_record`
+- `test_plan12_limits.py` (3): `test_plan12_limits_scan_refuses_to_write_a_list_past_the_limit`, `test_plan12_limits_scan_writes_a_list_exactly_at_the_limit`, `test_plan12_limits_scan_caps_a_name_read_from_the_machine_and_strips_control_characters`
+- `test_plan13_disclosure_source.py` (6): `test_plan13_disclosure_managed_list_overrides_the_command_line`, `test_plan13_disclosure_managed_list_is_recorded_on_every_line`, `test_plan13_disclosure_absent_managed_key_leaves_the_command_line_in_force`, `test_plan13_disclosure_present_managed_key_decides_even_when_its_list_is_empty`, `test_plan13_disclosure_source_is_one_of_the_three_documented_values`, `test_plan13_disclosure_managed_list_with_an_unknown_name_is_refused`
+- `test_plan15_one_name.py` (3): `test_plan15_one_name_rule_shape_uses_the_replacement_name_connections_uses`, `test_plan15_one_name_real_name_appears_in_both_places_only_with_server_names_on`, `test_plan15_one_name_holds_with_two_servers`
+- `test_registry_features.py` (7): `test_features_writer_emits_exactly_the_fields_the_entry_features_bring_in`, `test_features_writer_leaves_out_the_fields_of_a_key_the_entry_does_not_list`, `test_features_writer_field_set_of_one_product_is_the_same_on_another_machine`, `test_features_writer_unsigned_program_leaves_out_team_id_and_certificate_name`, `test_features_writer_nothing_signable_leaves_out_all_four_signature_fields`, `test_features_writer_browser_extension_carries_the_fields_of_its_keys`, `test_features_writer_records_the_version_of_the_registry_it_used`
+- `test_tool_server_names.py` (2): `test_names_writer_default_names_follow_where_each_server_comes_from`, `test_names_writer_server_names_on_gives_every_server_its_real_name`
 
 ## Step 6 onward. Readers, in the ruled order
 
