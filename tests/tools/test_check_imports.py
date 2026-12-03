@@ -25,10 +25,7 @@ def test_check_file_imports_allows_allowlisted_stdlib_and_permitted_boundaries(t
     )
     rec = _write(
         src / "vigil" / "record" / "writer.py",
-        "from __future__ import annotations\n"
-        "import json\n"
-        "import os\n"
-        "from .validator import validate\n",
+        "from __future__ import annotations\nimport json\nimport os\nfrom .validator import validate\n",
     )
     run = _write(
         src / "vigil" / "runstate" / "snapshot.py",
