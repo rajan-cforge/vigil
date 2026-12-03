@@ -95,11 +95,9 @@ def test_scan_lines_reports_only_file_line_and_kind_never_text() -> None:
 
 @pytest.mark.unhappy
 def test_scan_lines_detects_stripe_gitlab_google_oauth_and_slack_webhook_without_leaking() -> None:
-    import tools.check_no_values as mod
-
-    assert mod.__doc__ is not None
-    assert "tripwire" in mod.__doc__.lower()
-    assert "not a guarantee" in mod.__doc__.lower()
+    assert check_no_values.__doc__ is not None
+    assert "tripwire" in check_no_values.__doc__.lower()
+    assert "not a guarantee" in check_no_values.__doc__.lower()
 
     stripe_live = "sk_" + "live_" + "a1B2c3D4e5F6g7H8i9J0k1L2"
     gitlab_pat = "gl" + "pat-" + "a1B2c3D4e5F6g7H8i9J0"
