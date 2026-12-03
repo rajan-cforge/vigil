@@ -54,8 +54,9 @@ tests/<package>/   mirrors src/vigil/<package>/
   `subprocess`: argument lists, a timeout on every call, never `shell=True`.
 - `src/` never imports `tools/` or `tests/`; `tools/` never imports `src/` (it reads files
   as text or syntax trees).
-- Every Python file starts with `from __future__ import annotations`. Public functions have
-  type hints and a one-line docstring. Invariants in code use `if ...: raise`, not `assert`.
+- In every Python file, the first statement after the module docstring is
+  `from __future__ import annotations`. Public functions have type hints and a one-line
+  docstring. Invariants in code use `if ...: raise`, not `assert`.
 
 ## Module ownership
 
@@ -131,6 +132,9 @@ date time | agent | branch | commit | ready-for-review, reviewed or changes-need
 ```
 
 Example: `2026-12-03 14:05 | codex | feat/run-state | 1a2b3c4 | ready-for-review | -`
+
+When marking a branch ready-for-review, also write `git diff main...<branch>` to
+`~/Projects/vigil-notes/research/for-review/diffs/<branch with / as ->-<commit>.diff`.
 
 ## Reports
 
