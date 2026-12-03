@@ -16,6 +16,8 @@ Constants
         tool names in the group.
 
 Functions
+    in_vocabulary(row: str, value: object) -> bool
+        Whether a value is one of the values of a closed vocabulary row.
     validate_line(line: str) -> list[str]
         Check one line as the writer must produce it. Return the problems found; an empty
         list means the line is valid.
@@ -53,6 +55,13 @@ class Product:
         found = self._need(name, "vocabulary")
         if not isinstance(found, Mapping):
             pytest.fail(f"{PRODUCT_MODULE}.{name} must be a mapping", False)
+        return found
+
+    def function(self, name: str) -> object:
+        """Return one of the product's functions."""
+        found = self._need(name, "function")
+        if not callable(found):
+            pytest.fail(f"{PRODUCT_MODULE}.{name} must be callable", False)
         return found
 
     def validate_line(self, line: str) -> list[str]:
