@@ -14,6 +14,14 @@ IDLE = ProcessInfo(1, 0, 0, None)
 USER = 501
 
 
+@pytest.fixture(autouse=True)
+def _block_live_pid_checks(monkeypatch):
+    def unexpected(_pid, _signal):
+        pytest.fail("PID existence checks require a fixture")
+
+    monkeypatch.setattr(runstate.os, "kill", unexpected)
+
+
 @dataclass
 class FixtureAgent:
     id: str
@@ -195,6 +203,7 @@ def test_snapshot_processes_reads_only_numeric_fields_and_executable_paths(monke
     monkeypatch.setattr(runstate.subprocess, "run", fake_run)
     monkeypatch.setattr(runstate, "_load_executable_reader", lambda: fake_executable)
     monkeypatch.setattr(runstate.os, "getuid", lambda: USER)
+    monkeypatch.setattr(runstate.os, "kill", lambda _pid, _signal: None)
     assert runstate.snapshot_processes() == (
         IDLE,
         _process(10, APP),
@@ -203,6 +212,26 @@ def test_snapshot_processes_reads_only_numeric_fields_and_executable_paths(monke
         _process(13, None, uid=4294967294),
     )
     assert seen == [10, 11, 12]
+
+
+@pytest.mark.unhappy
+def test_snapshot_processes_drops_exited_pids_and_keeps_unreadable_live_pids(monkeypatch):
+    checked = []
+
+    def fake_kill(pid, signal):
+        assert signal == 0
+        checked.append(pid)
+        if pid == 10:
+            raise ProcessLookupError
+        if pid == 12:
+            raise PermissionError
+
+    monkeypatch.setattr(runstate, "_load_executable_reader", lambda: lambda pid: APP if pid == 13 else None)
+    monkeypatch.setattr(runstate, "_read_output", lambda _argv: b"1 0 0\n10 1 501\n11 1 501\n12 1 501\n13 1 501")
+    monkeypatch.setattr(runstate.os, "getuid", lambda: USER)
+    monkeypatch.setattr(runstate.os, "kill", fake_kill)
+    assert runstate.snapshot_processes() == (IDLE, _process(11, None), _process(12, None), _process(13, APP))
+    assert checked == [10, 11, 12]
 
 
 @pytest.mark.unhappy
@@ -256,6 +285,7 @@ def test_snapshot_processes_libproc_returns_path_only(monkeypatch):
     monkeypatch.setattr(runstate.ctypes, "CDLL", fake_cdll)
     monkeypatch.setattr(runstate, "_read_output", lambda _argv: b"10 1 501\n11 1 501\n12 1 501")
     monkeypatch.setattr(runstate.os, "getuid", lambda: USER)
+    monkeypatch.setattr(runstate.os, "kill", lambda _pid, _signal: None)
     assert runstate.snapshot_processes() == (
         _process(10, "/Example/App With Spaces"),
         _process(11, None),
@@ -274,6 +304,7 @@ def test_snapshot_processes_libproc_returns_path_only(monkeypatch):
     ("stdout", "expected"),
     [
         (b"PID\tStatus\tLabel\n30\t0\texample.agent\n-\t-9\texample.stopped\n", {"example.agent": 30}),
+        (b"PID\tStatus\tLabel\n30\t0\texample agent\n", {"example agent": 30}),
         (b"PID\tStatus\tLabel\n", {}),
     ],
 )
@@ -293,6 +324,8 @@ def test_snapshot_launchd_pids_parses_running_jobs(monkeypatch, stdout, expected
     [
         b"",
         b"30\t0\n",
+        b"30\t0\texample\textra\n",
+        b"30\tunknown\texample\n",
         b"0\t0\texample.agent\n",
         b"xx\t0\texample.agent\n",
         b"30\t0\t\n",
@@ -343,6 +376,8 @@ def test_compute_run_states_does_not_join_descendants_across_users(registry):
     [
         ("maybe", "unknown", None, None),
         ("unknown", "unknown", None, None),
+        ("unknown", "unknown", "", None),
+        ("unknown", "unknown", " \n\t", None),
         ("unknown", "exact", "missing", None),
         ("unknown", "unknown", "missing", ()),
         ("not-running", "exact", "unexpected", ()),
