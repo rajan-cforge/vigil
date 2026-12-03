@@ -53,3 +53,29 @@ def test_rollup_problems_reports_fields_of_the_wrong_type_without_raising(
     assert isinstance(problems, list)
     assert_problem_form(problems)
     assert product.validate_line(json.dumps(line)) != []
+
+
+def _unhashable(where: str) -> dict:
+    """Return example 1 with a list or a map where a name or reference is expected."""
+    line = spec.example(1)
+    if where == "reference":
+        line["run"]["instances"]["value"][0]["rule_sets"] = [["user"]]
+    elif where == "server name":
+        line["connections"]["tool_servers"]["value"][0]["name"] = ["user-defined-1"]
+    else:
+        line["disclosure"]["included"] = ["rule-shapes"]
+        line["permissions"]["agent"]["rule_sets"]["value"][1]["rule_shapes"] = [
+            {"list": "allow", "tool": "tool-server", "program": {"name": "x"}, "wide": "no", "count": 40}
+        ]
+    return line
+
+
+@pytest.mark.unhappy
+@pytest.mark.parametrize("where", ["reference", "server name", "shape program"])
+def test_rollup_problems_reports_an_unhashable_name_without_raising(product: Product, where: str) -> None:
+    """A list or a map where a name is expected is reported; set lookups never raise on it."""
+    line = _unhashable(where)
+    problems = product.function("rollup_problems")(line)
+    assert problems
+    assert_problem_form(problems)
+    assert product.validate_line(json.dumps(line))
