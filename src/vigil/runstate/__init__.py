@@ -13,7 +13,8 @@ _PROCESS_TABLE = ("process-table",)
 _LAUNCHD = ("process-table", "service-registration")
 _UID_MASK = 2**32 - 1
 _NODE_FAMILY = re.compile(r"(?:node|bun|deno)[0-9.]*", re.IGNORECASE)
-_LAUNCHD_ROW = re.compile(rb"([1-9][0-9]*|-)\t-?[0-9]+\t([^\s]+)")
+_LAUNCHD_PID = re.compile(rb"[1-9][0-9]*|-")
+_LAUNCHD_STATUS = re.compile(rb"-?[0-9]+")
 
 
 class _Agent(Protocol):
@@ -68,7 +69,7 @@ class RunState:
         if self.state not in ("running", "not-running", "unknown"):
             raise ValueError("invalid run-state")
         if self.state == "unknown":
-            if not self.reason or self.strength != "unknown" or self.processes is not None:
+            if not (self.reason and self.reason.strip()) or self.strength != "unknown" or self.processes is not None:
                 raise ValueError("unknown run-state requires a reason and unavailable process evidence")
         elif self.reason is not None or self.strength != "exact" or self.processes is None:
             raise ValueError("known run-state requires exact process evidence")
@@ -123,9 +124,18 @@ def snapshot_processes() -> tuple[ProcessInfo, ...] | None:
         return None
 
     my_uid = os.getuid()
-    return tuple(
-        ProcessInfo(pid, ppid, uid, executable(pid) if uid == my_uid else None) for pid, (ppid, uid) in rows.items()
-    )
+    processes = []
+    for pid, (ppid, uid) in rows.items():
+        path = executable(pid) if uid == my_uid else None
+        if uid == my_uid and path is None:
+            try:
+                os.kill(pid, 0)  # Signal zero checks existence without delivering a signal.
+            except ProcessLookupError:
+                continue
+            except PermissionError:
+                pass
+        processes.append(ProcessInfo(pid, ppid, uid, path))
+    return tuple(processes)
 
 
 def snapshot_launchd_pids() -> dict[str, int] | None:
@@ -140,10 +150,9 @@ def snapshot_launchd_pids() -> dict[str, int] | None:
     jobs: dict[str, int | None] = {}
     try:
         for line in lines[1:]:
-            match = _LAUNCHD_ROW.fullmatch(line)
-            if match is None:
+            raw_pid, status, raw_label = line.split(b"\t")
+            if not (_LAUNCHD_PID.fullmatch(raw_pid) and _LAUNCHD_STATUS.fullmatch(status) and raw_label.strip()):
                 return None
-            raw_pid, raw_label = match.groups()
             label = raw_label.decode()
             if label in jobs:
                 return None
@@ -320,7 +329,7 @@ def compute_run_states(
         basis = _LAUNCHD if agent.launchd_programs else _PROCESS_TABLE
         reason = doubts.get(agent.id)
         if not agent.anchors and not agent.launchd_programs:
-            reason = agent.no_process_reason or "no process anchors or service programs were found"
+            reason = (agent.no_process_reason or "").strip() or "no process anchors or service programs were found"
         elif reason is None and unreadable:
             reason = _count_reason(unreadable, "process", "read")
         elif reason is None and opaque and agent.interpreter_hosted:
