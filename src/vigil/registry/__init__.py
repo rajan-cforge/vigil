@@ -5,6 +5,7 @@ Imports nothing else from ``vigil`` (AGENTS.md, "Package layout and import bound
 
 from __future__ import annotations
 
+from vigil.registry.agents import KNOWN_AGENTS
 from vigil.registry.entry import RegistryEntry
 from vigil.registry.types import JOIN_EXACT, JOIN_HEURISTIC, JOINS, Agent, Component, Tri, TriValue, tilde
 from vigil.registry.vocab import (
@@ -44,6 +45,7 @@ __all__ = [
     "JOINS",
     "JOIN_EXACT",
     "JOIN_HEURISTIC",
+    "KNOWN_AGENTS",
     "OCSF_NATIVE",
     "OCSF_OTHER",
     "OCSF_TYPE_IDS",
