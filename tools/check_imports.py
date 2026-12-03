@@ -19,10 +19,15 @@ FORBIDDEN_SRC_AREAS = frozenset({"tools", "tests"})
 FORBIDDEN_TOOLS_AREAS = frozenset({"src", "vigil", "tests"})
 FORBIDDEN_CALLS = frozenset({"eval", "exec", "compile", "__import__"})
 FORBIDDEN_OS_ATTRS = frozenset({"system", "popen", "fork", "forkpty"})
+NO_PROC_ENV_PACKAGES = frozenset({"vigil.discovery", "vigil.readers"})
+FORBIDDEN_ENV_OS_ATTRS = frozenset({"environ", "environb", "getenv", "getenvb"})
+FORBIDDEN_ARGV_SYS_ATTRS = frozenset({"argv", "orig_argv"})
 VIGIL_ALLOWED_IMPORTS: dict[str, frozenset[str]] = {
     "vigil.registry": frozenset({"vigil.registry"}),
     "vigil.record": frozenset({"vigil.record"}),
     "vigil.runstate": frozenset({"vigil.runstate", "vigil.registry"}),
+    "vigil.discovery": frozenset({"vigil.discovery", "vigil.registry"}),
+    "vigil.readers": frozenset({"vigil.readers", "vigil.registry", "vigil.record.vocab"}),
 }
 
 
@@ -60,9 +65,9 @@ def _iter_import_targets(tree: ast.Module, package_parts: list[str]) -> list[tup
             resolved = _resolve_relative(package_parts, node.level, node.module)
             if resolved is None:
                 targets.append((node.lineno, "<invalid-relative-import>"))
-            elif resolved == "vigil":
+            elif resolved in {"vigil", "vigil.record"}:
                 for alias in node.names:
-                    targets.append((node.lineno, f"vigil.{alias.name}"))
+                    targets.append((node.lineno, f"{resolved}.{alias.name}"))
             elif resolved:
                 targets.append((node.lineno, resolved))
             else:
@@ -85,8 +90,8 @@ def _check_src_target(rel: Path, lineno: int, target: str, current_pkg: str | No
     if top == "vigil":
         if current_pkg not in VIGIL_ALLOWED_IMPORTS:
             return f"{rel}:{lineno}: unlisted vigil subpackage '{current_pkg or 'vigil'}' may not import '{target}'"
-        target_pkg = f"vigil.{parts[1]}" if len(parts) >= 2 else "vigil"
-        if target_pkg not in VIGIL_ALLOWED_IMPORTS[current_pkg]:
+        allowed = VIGIL_ALLOWED_IMPORTS[current_pkg]
+        if not any(target == entry or target.startswith(f"{entry}.") for entry in allowed):
             return f"{rel}:{lineno}: '{current_pkg}' may not import '{target}'"
         return None
     if target not in SRC_STDLIB_ALLOWLIST:
@@ -106,10 +111,12 @@ def _check_tools_target(rel: Path, lineno: int, target: str) -> str | None:
     return None
 
 
-def _check_src_ast_calls(rel: Path, tree: ast.Module) -> list[str]:
+def _check_src_ast_calls(rel: Path, tree: ast.Module, current_pkg: str | None) -> list[str]:
     os_aliases = {"os"}
+    sys_aliases = {"sys"}
     importlib_aliases = {"importlib"}
     builtins_aliases = {"builtins"}
+    no_proc_env = current_pkg in NO_PROC_ENV_PACKAGES
     violations: list[str] = []
 
     for node in ast.walk(tree):
@@ -118,6 +125,8 @@ def _check_src_ast_calls(rel: Path, tree: ast.Module) -> list[str]:
                 bound = alias.asname or alias.name
                 if alias.name == "os":
                     os_aliases.add(bound)
+                elif alias.name == "sys":
+                    sys_aliases.add(bound)
                 elif alias.name == "importlib":
                     importlib_aliases.add(bound)
                 elif alias.name == "builtins":
@@ -126,6 +135,12 @@ def _check_src_ast_calls(rel: Path, tree: ast.Module) -> list[str]:
             for alias in node.names:
                 if _is_forbidden_os_attr(alias.name):
                     violations.append(f"{rel}:{node.lineno}: forbidden os import 'os.{alias.name}' in src/")
+                elif no_proc_env and alias.name in FORBIDDEN_ENV_OS_ATTRS:
+                    violations.append(f"{rel}:{node.lineno}: '{current_pkg}' may not read 'os.{alias.name}'")
+        elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module == "sys":
+            for alias in node.names:
+                if no_proc_env and alias.name in FORBIDDEN_ARGV_SYS_ATTRS:
+                    violations.append(f"{rel}:{node.lineno}: '{current_pkg}' may not read 'sys.{alias.name}'")
         elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module == "logging":
             for alias in node.names:
                 if alias.name in {"handlers", "config"}:
@@ -134,6 +149,12 @@ def _check_src_ast_calls(rel: Path, tree: ast.Module) -> list[str]:
                     )
 
     for node in ast.walk(tree):
+        if no_proc_env and isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name):
+            base, attr = node.value.id, node.attr
+            if base in os_aliases and attr in FORBIDDEN_ENV_OS_ATTRS:
+                violations.append(f"{rel}:{node.lineno}: '{current_pkg}' may not read 'os.{attr}'")
+            elif base in sys_aliases and attr in FORBIDDEN_ARGV_SYS_ATTRS:
+                violations.append(f"{rel}:{node.lineno}: '{current_pkg}' may not read 'sys.{attr}'")
         if not isinstance(node, ast.Call):
             continue
         func = node.func
@@ -170,7 +191,7 @@ def check_file_imports(path: Path, root: Path, *, area: str) -> list[str]:
             msg = _check_src_target(rel, lineno, target, current_pkg)
             if msg is not None:
                 violations.append(msg)
-        violations.extend(_check_src_ast_calls(rel, tree))
+        violations.extend(_check_src_ast_calls(rel, tree, current_pkg))
     else:
         for lineno, target in targets:
             msg = _check_tools_target(rel, lineno, target)
