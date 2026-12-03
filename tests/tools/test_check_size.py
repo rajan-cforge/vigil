@@ -56,12 +56,14 @@ def test_check_size_fails_above_limit_including_binary_and_states_exceptions_uns
 
 
 @pytest.mark.happy
-def test_main_returns_zero_for_numstat_under_limit(tmp_path: Path) -> None:
+def test_main_returns_zero_for_numstat_under_limit(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     policy_file = tmp_path / "policy.json"
     policy_file.write_text(json.dumps(_policy()), encoding="utf-8")
     numstat_file = tmp_path / "numstat.txt"
     numstat_file.write_text("150\t20\ttools/a.py\n500\t0\ttests/test_a.py\n", encoding="utf-8")
     assert main(["--policy", str(policy_file), "--numstat-file", str(numstat_file)]) == 0
+    assert main(["--policy", str(policy_file)]) == 0
+    assert "nothing measured" in capsys.readouterr().out
 
 
 @pytest.mark.unhappy
