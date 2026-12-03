@@ -7,7 +7,6 @@ import pytest
 
 from tools.check_coverage import (
     READERS_EXEMPTIONS,
-    STRICT_FILES,
     check_coverage_report,
     compute_percent,
     expected_strict_files,
@@ -49,12 +48,11 @@ def test_compute_percent_rejects_empty_or_malformed_summary() -> None:
 
 
 @pytest.mark.happy
-def test_is_strict_file_uses_explicit_tuple_and_all_readers_unless_exempt(
+def test_is_strict_file_covers_all_record_and_readers_unless_exempt(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    assert STRICT_FILES == ("src/vigil/record/writer.py", "src/vigil/record/disclosure.py")
-    assert is_strict_file("src/vigil/record/writer.py") is True
-    assert is_strict_file("src/vigil/record/disclosure.py") is True
+    assert is_strict_file("src/vigil/record/write.py") is True
+    assert is_strict_file("src/vigil/record/vocab.py") is True
     assert is_strict_file("src/vigil/readers/credentials.py") is True
     assert is_strict_file("src/vigil/readers/tool_servers.py") is True
 
@@ -63,10 +61,9 @@ def test_is_strict_file_uses_explicit_tuple_and_all_readers_unless_exempt(
 
 
 @pytest.mark.unhappy
-def test_is_strict_file_ignores_filename_matching_and_rejects_blank_exemption_reason(
+def test_is_strict_file_skips_non_strict_packages_and_rejects_blank_exemption(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    assert is_strict_file("src/vigil/record/disclosure_rules.py") is False
     assert is_strict_file("src/vigil/registry/types.py") is False
     assert is_strict_file("src/vigil/runstate/__init__.py") is False
 
@@ -76,16 +73,17 @@ def test_is_strict_file_ignores_filename_matching_and_rejects_blank_exemption_re
 
 
 @pytest.mark.happy
-def test_expected_strict_files_lists_existing_strict_files_on_disk(tmp_path: Path) -> None:
+def test_expected_strict_files_lists_all_record_and_non_exempt_reader_files(tmp_path: Path) -> None:
     src = tmp_path / "src"
     (src / "vigil" / "record").mkdir(parents=True)
     (src / "vigil" / "readers").mkdir(parents=True)
-    (src / "vigil" / "record" / "writer.py").write_text("from __future__ import annotations\n", encoding="utf-8")
+    (src / "vigil" / "record" / "write.py").write_text("from __future__ import annotations\n", encoding="utf-8")
     (src / "vigil" / "record" / "vocab.py").write_text("from __future__ import annotations\n", encoding="utf-8")
     (src / "vigil" / "readers" / "env_reader.py").write_text("from __future__ import annotations\n", encoding="utf-8")
     assert expected_strict_files(src) == [
         "src/vigil/readers/env_reader.py",
-        "src/vigil/record/writer.py",
+        "src/vigil/record/vocab.py",
+        "src/vigil/record/write.py",
     ]
 
 
@@ -100,8 +98,7 @@ def test_check_coverage_report_passes_when_all_thresholds_met(tmp_path: Path) ->
     for rel in (
         "vigil/registry/types.py",
         "vigil/runstate/__init__.py",
-        "vigil/record/writer.py",
-        "vigil/record/disclosure.py",
+        "vigil/record/write.py",
         "vigil/readers/credentials.py",
     ):
         p = src / rel
@@ -111,8 +108,7 @@ def test_check_coverage_report_passes_when_all_thresholds_met(tmp_path: Path) ->
         {
             "src/vigil/registry/types.py": _summary(90, 81, 10, 9),
             "src/vigil/runstate/__init__.py": _summary(80, 76, 20, 19),
-            "src/vigil/record/writer.py": _summary(40, 40, 12, 12),
-            "src/vigil/record/disclosure.py": _summary(20, 20, 6, 6),
+            "src/vigil/record/write.py": _summary(40, 40, 12, 12),
             "src/vigil/readers/credentials.py": _summary(30, 30, 8, 8),
         }
     )
@@ -120,19 +116,20 @@ def test_check_coverage_report_passes_when_all_thresholds_met(tmp_path: Path) ->
 
 
 @pytest.mark.unhappy
-def test_check_coverage_report_fails_below_thresholds_missing_strict_or_malformed(tmp_path: Path) -> None:
+def test_check_coverage_report_fails_when_record_write_below_100_or_missing_strict(tmp_path: Path) -> None:
     no_branch = _report({"src/vigil/registry/types.py": _summary(10, 10, 0, 0)}, branch_coverage=False)
     assert any("branch" in v for v in check_coverage_report(no_branch))
 
     src = tmp_path / "src"
     (src / "vigil" / "record").mkdir(parents=True)
+    (src / "vigil" / "record" / "write.py").write_text("from __future__ import annotations\n", encoding="utf-8")
     (src / "vigil" / "record" / "disclosure.py").write_text("from __future__ import annotations\n", encoding="utf-8")
 
     low = _report(
         {
             "src/vigil/registry/types.py": _summary(100, 80, 0, 0),
             "src/vigil/runstate/__init__.py": _summary(90, 85, 10, 9),
-            "src/vigil/record/writer.py": _summary(10, 10, 4, 3),
+            "src/vigil/record/write.py": _summary(10, 10, 4, 3),
             "src/vigil/readers/credentials.py": _summary(10, 9, 2, 2),
         }
     )
@@ -140,9 +137,9 @@ def test_check_coverage_report_fails_below_thresholds_missing_strict_or_malforme
     joined = "\n".join(violations)
     assert "90%" in joined
     assert "vigil.runstate" in joined
-    assert "writer.py" in joined
+    assert "src/vigil/record/write.py" in joined
     assert "credentials.py" in joined
-    assert "disclosure.py" in joined
+    assert "src/vigil/record/disclosure.py" in joined
     assert "missing from coverage report" in joined
     assert len(violations) == 5
 

@@ -20,13 +20,20 @@ def _write(path: Path, text: str) -> Path:
 
 
 @pytest.mark.happy
-def test_find_sensitive_modules_discovers_record_runstate_and_readers(tmp_path: Path) -> None:
+def test_find_sensitive_modules_lists_record_runstate_and_each_reader_module(tmp_path: Path) -> None:
     src = tmp_path / "src"
     _write(src / "vigil" / "registry" / "types.py", "from __future__ import annotations\n")
     _write(src / "vigil" / "runstate" / "__init__.py", "from __future__ import annotations\n")
     _write(src / "vigil" / "record" / "writer.py", "from __future__ import annotations\n")
+    _write(src / "vigil" / "readers" / "__init__.py", "")
     _write(src / "vigil" / "readers" / "credentials.py", "from __future__ import annotations\n")
-    assert find_sensitive_modules(src) == ["vigil.readers", "vigil.record", "vigil.runstate"]
+    _write(src / "vigil" / "readers" / "env.py", "from __future__ import annotations\n")
+    assert find_sensitive_modules(src) == [
+        "vigil.readers.credentials",
+        "vigil.readers.env",
+        "vigil.record",
+        "vigil.runstate",
+    ]
 
 
 @pytest.mark.unhappy
@@ -70,33 +77,43 @@ def test_parse_mutmut_results_fails_closed_on_empty_bad_line_or_unknown_status()
 
 
 @pytest.mark.happy
-def test_check_mutation_score_passes_at_or_above_threshold() -> None:
+def test_check_mutation_score_passes_when_every_target_meets_threshold() -> None:
     results = {
-        "killed": [f"vigil.runstate.m_{i}" for i in range(8)],
+        "killed": [
+            *[f"vigil.record.m_{i}" for i in range(10)],
+            *[f"vigil.runstate.m_{i}" for i in range(8)],
+            *[f"vigil.readers.credentials.m_{i}" for i in range(4)],
+        ],
         "survived": [
             "vigil.runstate.calc.x\u01c1Box\u01c1double__mutmut_1",
             "vigil.runstate.m_9",
+            "vigil.readers.credentials.m_4",
             "vigil.registry.ignored_1",
         ],
     }
-    assert check_mutation_score(results, min_score=80.0, module_prefixes=["vigil.runstate"]) == []
+    targets = ["vigil.record", "vigil.runstate", "vigil.readers.credentials"]
+    assert check_mutation_score(results, min_score=80.0, module_prefixes=targets) == []
 
 
 @pytest.mark.unhappy
-def test_check_mutation_score_fails_below_threshold_or_with_zero_mutants() -> None:
-    low = {
-        "killed": [f"vigil.runstate.m_{i}" for i in range(7)],
-        "survived": ["vigil.runstate.calc.x\u01c1Box\u01c1double__mutmut_1", "vigil.runstate.m_8"],
-        "timeout": ["vigil.runstate.m_9"],
+def test_check_mutation_score_enforces_per_target_floor_and_reports_empty_targets() -> None:
+    # vigil.record is 100% (95/95), vigil.runstate is 33.3% (5/15); pooled would be 90.9%, must fail!
+    results = {
+        "killed": [
+            *[f"vigil.record.m_{i}" for i in range(95)],
+            *[f"vigil.runstate.m_{i}" for i in range(5)],
+        ],
+        "survived": [
+            "vigil.runstate.calc.x\u01c1Box\u01c1double__mutmut_1",
+            *[f"vigil.runstate.s_{i}" for i in range(9)],
+        ],
     }
-    violations = check_mutation_score(low, min_score=80.0, module_prefixes=["vigil.runstate"])
-    assert len(violations) == 1
-    assert "70.0%" in violations[0]
-    assert "vigil.runstate.calc.x\u01c1Box\u01c1double__mutmut_1" in violations[0]
-
-    empty_violations = check_mutation_score(low, min_score=80.0, module_prefixes=["vigil.record"])
-    assert len(empty_violations) == 1
-    assert "no mutants" in empty_violations[0]
+    violations = check_mutation_score(
+        results, min_score=80.0, module_prefixes=["vigil.record", "vigil.runstate", "vigil.readers.env"]
+    )
+    assert len(violations) == 2
+    assert any("vigil.runstate" in v and "33.3%" in v for v in violations)
+    assert any("vigil.readers.env" in v and "no mutants" in v for v in violations)
 
 
 @pytest.mark.happy
@@ -122,7 +139,7 @@ def test_main_skips_when_no_sensitive_modules_and_prints_unkilled_even_on_pass(
 
 
 @pytest.mark.unhappy
-def test_main_returns_one_on_low_score_missing_file_or_timeout(
+def test_main_returns_one_on_low_score_exit_code_2_or_timeout(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     src = tmp_path / "src"
@@ -141,6 +158,15 @@ def test_main_returns_one_on_low_score_missing_file_or_timeout(
     assert rc == 1
     assert "50.0%" in out
     assert "vigil.runstate.calc.x\u01c1Box\u01c1double__mutmut_1: survived" in out
+
+    def _return_exit_2(*_args: object, **_kwargs: object) -> subprocess.CompletedProcess[str]:
+        return subprocess.CompletedProcess(args=["mutmut"], returncode=2, stdout="", stderr="bad args")
+
+    monkeypatch.setattr(subprocess, "run", _return_exit_2)
+    rc_exit2 = main(["--src", str(src), "--run"])
+    out_exit2 = capsys.readouterr().out
+    assert rc_exit2 == 1
+    assert "exit 2" in out_exit2
 
     def _raise_timeout(*_args: object, **_kwargs: object) -> object:
         raise subprocess.TimeoutExpired(cmd=["mutmut"], timeout=5)
