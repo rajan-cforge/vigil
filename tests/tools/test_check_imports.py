@@ -19,6 +19,8 @@ def test_check_file_imports_allows_allowlisted_stdlib_and_permitted_boundaries(t
     reg = _write(
         src / "vigil" / "registry" / "data.py",
         "from __future__ import annotations\n"
+        "from collections.abc import Mapping\n"
+        "import logging\n"
         "from pathlib import Path\n"
         "from . import types\n"
         "from vigil.registry.types import Agent\n",
@@ -54,6 +56,9 @@ def test_check_file_imports_rejects_non_allowlisted_stdlib_and_third_party(tmp_p
         "import pickle\n"
         "import ftplib\n"
         "import webbrowser\n"
+        "import logging.handlers\n"
+        "from logging.handlers import SocketHandler\n"
+        "from logging import handlers\n"
         "import subprocess\n"
         "import ctypes\n"
         "import pty\n"
@@ -71,6 +76,7 @@ def test_check_file_imports_rejects_non_allowlisted_stdlib_and_third_party(tmp_p
         "pickle",
         "ftplib",
         "webbrowser",
+        "logging.handlers",
         "subprocess",
         "ctypes",
         "pty",
@@ -78,6 +84,7 @@ def test_check_file_imports_rejects_non_allowlisted_stdlib_and_third_party(tmp_p
         "tests",
     ):
         assert mod in joined
+    assert sum("logging.handlers" in v for v in violations) == 3
 
 
 @pytest.mark.unhappy
