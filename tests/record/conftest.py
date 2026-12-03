@@ -1,0 +1,66 @@
+"""Fixtures for the record-format tests, and the product API they call.
+
+The tests under ``tests/record/`` were written before the code (Track B) and define the
+API ``vigil.record`` offers. It never reads the machine: ``write_scan``, which does, is in
+``vigil.scan`` and its tests are under ``tests/scan/`` (rulings of 2026-12-03).
+
+Constants
+    VOCABULARIES: Mapping[str, tuple[str, ...]]
+        Every closed vocabulary, keyed by the "Field" cell of the document's "Vocabularies"
+        table with the backticks removed, values in document order. A row that says "The `X`
+        values" holds X's values followed by its own. Rows that are not closed word lists
+        are left out: the type-id pairs, "rule group membership", and the rows the document
+        checks by a pattern.
+    RULE_GROUP_PROGRAMS: Mapping[str, tuple[str, ...]]
+        For each rule group whose row in "Rule groups" lists them, the programs, rules or
+        tool names in the group.
+
+Functions
+    validate_line(line: str) -> list[str]
+        Check one line as the writer must produce it. Return the problems found; an empty
+        list means the line is valid.
+
+The reader and the writer join this list in the pull requests that bring them. Until a
+name exists, every test that needs it fails with a message naming it.
+"""
+
+from __future__ import annotations
+
+import importlib
+from collections.abc import Mapping
+
+import pytest
+
+PRODUCT_MODULE = "vigil.record"
+
+
+class Product:
+    """The product API, looked up at call time so a missing piece fails the test that needs it."""
+
+    def _need(self, name: str, role: str) -> object:
+        try:
+            module = importlib.import_module(PRODUCT_MODULE)
+        except ModuleNotFoundError as exc:
+            if exc.name != PRODUCT_MODULE:
+                raise
+            pytest.fail(f"record {role} not implemented: {PRODUCT_MODULE}.{name} (the module does not exist)", False)
+        if not hasattr(module, name):
+            pytest.fail(f"record {role} not implemented: {PRODUCT_MODULE}.{name}", False)
+        return getattr(module, name)
+
+    def constant(self, name: str) -> Mapping:
+        """Return one of the product's vocabulary constants."""
+        found = self._need(name, "vocabulary")
+        if not isinstance(found, Mapping):
+            pytest.fail(f"{PRODUCT_MODULE}.{name} must be a mapping", False)
+        return found
+
+    def validate_line(self, line: str) -> list[str]:
+        """Call the product's ``validate_line``."""
+        return self._need("validate_line", "line validator")(line)
+
+
+@pytest.fixture
+def product() -> Product:
+    """The product API; touching a missing piece fails that test."""
+    return Product()
