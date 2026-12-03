@@ -322,3 +322,29 @@ def test_validate_line_checks_the_team_id_shape_unless_the_answer_is_unknown_and
     line = spec.example(1)
     line["install"]["team_id"] = answer
     assert "install.team_id.value: not of the documented shape" in product.validate_line(json.dumps(line))
+
+
+def _leaf_paths(node: object, prefix: tuple = ()) -> list[tuple]:
+    found = [prefix] if prefix else []
+    if isinstance(node, dict):
+        for key, child in node.items():
+            found += _leaf_paths(child, (*prefix, key))
+    elif isinstance(node, list):
+        for index, child in enumerate(node):
+            found += _leaf_paths(child, (*prefix, index))
+    return found
+
+
+@pytest.mark.unhappy
+@pytest.mark.parametrize("number", sorted(spec.examples()))
+def test_validate_line_never_raises_on_a_container_where_any_field_should_be(product: Product, number: int) -> None:
+    """Any field of a worked example replaced by a list, a map or a nested one is reported or accepted, not raised."""
+    base = spec.example(number)
+    for where in _leaf_paths(base):
+        for bad in ([], {}, [["x"]], {"k": [1]}, [{"a": 1}]):
+            line = json.loads(json.dumps(base))
+            node = line
+            for key in where[:-1]:
+                node = node[key]
+            node[where[-1]] = bad
+            assert isinstance(product.validate_line(json.dumps(line)), list), where
