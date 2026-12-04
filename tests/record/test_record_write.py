@@ -752,3 +752,14 @@ def test_write_record_refuses_a_registry_whose_tool_server_names_are_not_a_list_
     machine["registry"]["tool_servers"] = names
     with pytest.raises(product.error, match="^the registry is not a mapping with a version and its entries$"):
         product.function("write_record")(machine, _scan_fields(), {}, tmp_path)
+
+
+@pytest.mark.happy
+def test_write_record_takes_a_registry_without_tool_server_names_as_knowing_none(
+    product: Product, tmp_path: Path
+) -> None:
+    """A registry with no tool_servers list knows no real server names: the file is written, Example 2 included."""
+    machine = _machine(_agent(2))
+    del machine["registry"]["tool_servers"]
+    lines = _lines(product.function("write_record")(machine, _scan_fields(), {_agent(2)[0]: _agent(2)[2]}, tmp_path))
+    assert lines[0]["item_count"] == 1 and lines[0]["item_refused"] == []
