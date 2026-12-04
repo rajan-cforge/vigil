@@ -229,3 +229,23 @@ def test_evidence_problems_never_repeat_the_path_read(product: Product) -> None:
     secret = _HOME + "/clients/acme-secret-project/.example-coder/settings.json"
     problems = _problems(product, _with_evidence(rule=[{"file": secret, "line": 1}]))
     assert problems and not any("acme-secret-project" in p or "someone" in p for p in problems)
+
+
+@pytest.mark.happy
+def test_evidence_problems_finds_nothing_in_the_worked_example() -> None:
+    """The checker alone, on Example 1 with the worked example's evidence, finds nothing."""
+    from vigil.record.evidence import evidence_problems
+
+    assert evidence_problems(_with_evidence(), lambda key: key) == []
+
+
+@pytest.mark.unhappy
+def test_evidence_problems_names_keys_only_through_the_shown_function() -> None:
+    """A key read from the machine reaches a problem only as the caller's shown function writes it."""
+    from vigil.record.evidence import evidence_problems
+
+    line = {"permissions": {"acme-secret-server": {"evidence": [{"file": "~/x"}]}}, "disclosure": {"omitted": 7}}
+    assert evidence_problems(line, lambda key: "*" if "secret" in key else key) == [
+        "disclosure.omitted: a sorted list of names from the vocabulary",
+        "permissions.*.evidence: only on an answer or a credential entry",
+    ]
