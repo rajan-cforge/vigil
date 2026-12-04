@@ -282,3 +282,54 @@ def test_evidence_reports_every_misplaced_holder(product: Product) -> None:
         "permissions.agent.managed_settings.evidence[].file: a path, the home folder written as ~",
         f"{_KEY}: a credential entry carries file only",
     } <= set(problems)
+
+
+# --- Owner's rulings, 2026-12-04.
+@pytest.mark.unhappy
+@pytest.mark.parametrize("field", ["tool_uses", "active_days"])
+def test_evidence_reports_evidence_on_an_activity_answer(product: Product, field: str) -> None:
+    """Activity answers carry no evidence: a transcript's path is never written."""
+    line = _with_evidence()
+    line["activity"][field]["evidence"] = [{"file": "~/.example-coder/transcripts/one.jsonl"}]
+    assert f"activity.{field}.evidence: activity answers carry no evidence" in _problems(product, line)
+
+
+@pytest.mark.unhappy
+@pytest.mark.parametrize(
+    "file",
+    [
+        "~/.example-coder/projects/-" + "Users" + "-someone-work-acme/settings.json",
+        "~/.example-coder/projects/-" + "home" + "-someone-acme/settings.json",
+        "-" + "Users" + "-someone-acme/settings.json",
+    ],
+    ids=["macos-home", "linux-home", "leading"],
+)
+def test_evidence_reports_a_path_holding_an_encoded_home_folder(product: Product, file: str) -> None:
+    """A folder named after an absolute path (-Users-<name>-...) carries the user name; it is reported."""
+    line = _with_evidence(rule=[{"file": file, "line": 1}])
+    assert f"{_RULES}.file: a path, the home folder written as ~" in _problems(product, line)
+
+
+@pytest.mark.happy
+@pytest.mark.parametrize("name", ["id_ed25519", "id_rsa_work", "deploy-key"])
+def test_evidence_accepts_an_ssh_key_file_name(product: Product, name: str) -> None:
+    """SSH key file names are allowed in credential evidence."""
+    assert _problems(product, _with_evidence(key=[{"file": f"~/.ssh/{name}"}])) == []
+
+
+@pytest.mark.happy
+def test_evidence_accepts_credential_evidence_on_the_whole_in_settings_answer(product: Product) -> None:
+    """Evidence for credentials found in settings sits on the whole answer, file only."""
+    line = _with_evidence()
+    line["credentials"]["in_settings"]["evidence"] = [{"file": "~/work/p/.example-coder/settings.local.json"}]
+    assert _problems(product, line) == []
+
+
+@pytest.mark.unhappy
+def test_evidence_reports_evidence_on_an_in_settings_entry(product: Product) -> None:
+    """An in_settings entry is not an answer; its evidence belongs on the whole answer."""
+    line = _with_evidence()
+    line["credentials"]["in_settings"]["value"][0]["evidence"] = [{"file": "~/x"}]
+    assert "credentials.in_settings.value[].evidence: only on an answer or a credential entry" in _problems(
+        product, line
+    )
