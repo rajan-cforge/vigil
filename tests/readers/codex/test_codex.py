@@ -281,3 +281,142 @@ def test_read_codex_session_gaps_preserve_attributed_evidence(tmp_path, monkeypa
         "not-looked-at",
         "unreadable",
     ]
+
+
+@pytest.mark.happy
+def test_read_codex_answers_use_record_strength_basis_and_coverage(tmp_path):
+    managed = _file(
+        tmp_path,
+        "legacy",
+        """
+        [mcp_servers]
+        [mcp_servers.fixture]
+        command = "fixture"
+        [mcp_servers.fixture.oauth]
+        client_secret = "fixture"
+    """,
+    )
+    answers = read_codex(_agent(), **_settings(tmp_path, legacy_managed=managed, trusted_projects=None))
+    assert answers["permissions.agent.shared_settings_with"] == {
+        "value": ["chatgpt-desktop"],
+        "strength": "exact",
+        "basis": ["registry"],
+        "coverage": "complete",
+    }
+    assert answers["permissions.agent.projects"] == {"value": None, "strength": "unknown", "reason": "not-looked-at"}
+    servers = answers["connections.tool_servers"]
+    assert servers == {
+        "value": [
+            {"name": "user-defined-1", "scope": "managed", "source": "managed", "transport": "stdio", "enabled": "yes"}
+        ],
+        "strength": "exact",
+        "basis": ["settings-file"],
+        "coverage": "partial",
+        "missing": ["held-in-vendor-account", "not-looked-at"],
+    }
+    assert answers["credentials.in_settings"] == {
+        "value": [{"kind": "token-shaped-in-settings", "count": 1, "scope": "managed"}],
+        "strength": "likely",
+        "basis": ["settings-file"],
+        "coverage": "partial",
+        "missing": ["held-in-vendor-account", "not-looked-at"],
+    }
+
+
+@pytest.mark.unhappy
+@pytest.mark.parametrize("table", ["env", "http_headers", "oauth"])
+@pytest.mark.parametrize(("raw", "reason"), [("{}", "not-looked-at"), ("false", "unreadable")])
+def test_read_codex_marks_opaque_and_invalid_inline_credential_tables(tmp_path, table, raw, reason):
+    cfg = _file(tmp_path, "config", f'[mcp_servers.fixture]\ncommand = "fixture"\n{table} = {raw}\n')
+    result = read_codex(_agent(), **_settings(tmp_path, user=cfg))
+    assert result["credentials.in_settings"]["reason"] == reason
+    assert result["connections.tool_servers"]["missing"] == ["held-in-vendor-account"]
+
+
+@pytest.mark.unhappy
+@pytest.mark.parametrize(
+    "body",
+    [
+        "mcp_servers = {}",
+        'mcp_servers.bad = false\n[mcp_servers.good]\ncommand = "fixture"',
+        '[mcp_servers.bad]\ncommand = 42\n[mcp_servers.good]\ncommand = "fixture"',
+    ],
+)
+def test_read_codex_invalid_server_does_not_poison_other_declarations(tmp_path, body):
+    cfg = _file(tmp_path, "config", body)
+    servers = read_codex(_agent(), **_settings(tmp_path, user=cfg))["connections.tool_servers"]
+    if body.endswith("}"):
+        assert servers["reason"] == "not-looked-at"
+    else:
+        assert servers["value"][0]["name"] == "user-defined-1"
+        assert servers["missing"] == ["held-in-vendor-account", "unreadable"]
+
+
+@pytest.mark.unhappy
+def test_read_codex_absent_unattributed_and_unsafe_sessions_cannot_prove_use(tmp_path, monkeypatch):
+    import os
+
+    unseen = read_codex(_agent())["run.ever_used"]
+    assert unseen == {"value": None, "strength": "unknown", "reason": "not-looked-at"}
+    missing = read_codex(_agent(), sessions=(tmp_path / "absent",))["run.ever_used"]
+    assert missing["value"] is None
+    foreign = _session(tmp_path, "fixture-other", "read-only")
+    only_turn = _file(
+        tmp_path, "only-turn", '{"type":"turn_context","payload":{"sandbox_policy":{"type":"read-only"}}}'
+    )
+    for path in (foreign, only_turn):
+        answer = read_codex(_agent(), sessions=(path,))["run.ever_used"]
+        assert answer["reason"] == "shared-with-another-agent"
+
+    link = tmp_path / "linked-session"
+    link.symlink_to(foreign)
+    actual_open = os.open
+
+    def guarded_open(path, flags):
+        assert flags == os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW
+        return actual_open(path, flags)
+
+    monkeypatch.setattr(os, "open", guarded_open)
+    for path in (link, tmp_path, Path("relative")):
+        answer = read_codex(_agent(), sessions=(path,))["run.ever_used"]
+        assert answer == {"value": None, "strength": "unknown", "reason": "unreadable"}
+
+
+@pytest.mark.happy
+def test_read_codex_transcript_keeps_only_static_matches_at_exact_byte_cap(tmp_path, monkeypatch):
+    import os
+
+    from vigil.readers.codex import _sessions
+
+    path = _session(tmp_path, "codex-tui", "read-only")
+    size = path.stat().st_size
+    fdopen = os.fdopen
+    json_stream = _sessions.JsonStream
+
+    def guarded_fdopen(fd, mode, *, buffering):
+        assert buffering == 0
+        return fdopen(fd, mode, buffering=buffering)
+
+    def guarded_stream(source, *, max_bytes, chunk_size):
+        assert max_bytes == size
+        assert chunk_size == 1
+        return json_stream(source, max_bytes=max_bytes, chunk_size=chunk_size)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(_sessions, "_LIMIT", size)
+        patch.setattr(_sessions, "JsonStream", guarded_stream)
+        patch.setattr(os, "fdopen", guarded_fdopen)
+        result = read_codex(_agent(), sessions=(path,))
+    assert result["permissions.agent.sandbox"] == {"value": "read-only", "strength": "exact", "basis": ["transcript"]}
+
+
+@pytest.mark.happy
+@pytest.mark.parametrize("policy", ["on-request", "never", "on-failure"])
+def test_read_codex_session_selection_keeps_only_allowlisted_policy_metadata(policy):
+    from io import BytesIO
+
+    from vigil.readers.codex import _sessions
+
+    row = {"type": "turn_context", "payload": {"approval_policy": policy, "unknown": "invented-value"}}
+    stream = _sessions.JsonStream(BytesIO(json.dumps(row).encode()), chunk_size=1)
+    assert _sessions._record(stream) == {"type": "turn_context", "approval_policy": policy}
