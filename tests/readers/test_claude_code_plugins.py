@@ -417,6 +417,7 @@ def test_load_claude_code_plugin_index_and_read_claude_code_plugins_PluginIndex_
     (sym_sk / "SKILL.md").symlink_to(good_sk / "SKILL.md")
     dir_sk = p_sk / "skills" / "sub" / "SKILL.md"
     dir_sk.mkdir(parents=True)
+    (p_sk / "skills" / "README.md").write_text("# readme", encoding="utf-8")
     _write_json(sk_dir / "installed_plugins.json", {"plugins": {"psk@m": [{"installPath": str(p_sk)}]}})
     locked_sk.chmod(0o000)
     try:
