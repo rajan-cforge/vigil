@@ -10,10 +10,11 @@ import stat
 from collections import defaultdict
 from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from fnmatch import fnmatchcase
 from pathlib import Path
 
+from vigil.discovery._launchd import _metadata, _MetadataNotRead
 from vigil.registry import JOIN_EXACT, Agent, Component, RegistryEntry, Tri, TriValue
 
 _PATH_KINDS = {"native-program": stat.S_ISREG, "package": stat.S_ISDIR}
@@ -23,16 +24,19 @@ _APP_SEARCH_DEPTH = 2  # The application folder itself is at depth zero.
 
 @dataclass(frozen=True)
 class Roots:
-    """The absolute home, application folders and Homebrew prefix to inspect."""
+    """The absolute home, application, Homebrew and system LaunchAgents locations."""
 
     home: Path
     applications: tuple[Path, ...]
     brew: Path
+    system_launch_agents: tuple[Path, ...] = ()
 
     def __post_init__(self) -> None:
-        if not isinstance(self.applications, tuple):
-            raise ValueError("application folders must be a tuple")
-        if not all(path.is_absolute() for path in (self.home, *self.applications, self.brew)):
+        if not isinstance(self.applications, tuple) or not isinstance(self.system_launch_agents, tuple):
+            raise ValueError("application and LaunchAgents folders must be tuples")
+        if not all(
+            path.is_absolute() for path in (self.home, *self.applications, self.brew, *self.system_launch_agents)
+        ):
             raise ValueError("discovery roots must be absolute paths")
 
 
@@ -139,6 +143,67 @@ def _read_bundle(path: Path) -> _Bundle | None:
     return _Bundle(path, identifier, version or None)
 
 
+@dataclass
+class _LaunchJobs:
+    programs: dict[str, tuple[Path, Path]] = field(default_factory=dict)
+    unreadable: set[str] = field(default_factory=set)
+    unsearched: set[str] = field(default_factory=set)
+    ambiguous: set[str] = field(default_factory=set)
+
+
+def _read_job(folder: Path, parent: int, name: str, labels: set[str], jobs: _LaunchJobs) -> None:
+    # A filename is useful when reporting uncertainty, never as proof of the label.
+    candidates = labels & {Path(name).stem} or labels
+    try:
+        flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+        fd = os.open(name, flags, dir_fd=parent)
+        with os.fdopen(fd, "rb", buffering=0) as source:
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                raise ValueError("launchd property list must be a regular file")
+            label, program = _metadata(source, labels)
+    except _MetadataNotRead:
+        jobs.unsearched.update(candidates)
+        return
+    except (OSError, ValueError):
+        jobs.unreadable.update(candidates)
+        return
+    if label not in labels:
+        return
+    if program is None or not Path(program).is_absolute():
+        jobs.unsearched.add(label)
+        return
+    search = _Search()
+    try:
+        location = search.location(Path(program))
+    except ValueError:
+        jobs.unreadable.add(label)
+        return
+    if search.unreadable:
+        jobs.unreadable.add(label)
+    elif location is None or not stat.S_ISREG(location[1]):
+        jobs.unsearched.add(label)
+    else:
+        path = location[0]
+        previous = jobs.programs.setdefault(label, (folder / name, path))
+        if previous[1] != path:
+            jobs.ambiguous.add(label)
+
+
+def _scan_launchd(roots: Roots, labels: set[str]) -> _LaunchJobs:
+    jobs = _LaunchJobs()
+    for folder in (roots.home / "Library" / "LaunchAgents", *roots.system_launch_agents):
+        try:
+            with _directory_fd(folder) as fd:
+                for name in sorted(os.listdir(fd)):
+                    if name.endswith(".plist"):
+                        _read_job(folder, fd, name, labels, jobs)
+        except (FileNotFoundError, NotADirectoryError):
+            continue
+        except OSError:
+            jobs.unreadable.update(labels)
+    return jobs
+
+
 def _inside_bundle(path: Path) -> bool:
     return any(part.lower().endswith(".app") for part in path.parts)
 
@@ -228,12 +293,12 @@ def _component(entry: RegistryEntry, path: Path, kind: str, source: str) -> Comp
     return Component(kind, name, str(path), JOIN_EXACT, source)
 
 
-def _installed(entry: RegistryEntry, found: bool, helpers: bool, searched: bool, search: _Search) -> TriValue:
+def _installed(found: bool, helpers: bool, searched: bool, search: _Search) -> TriValue:
     if found:
         return TriValue(Tri.YES)
     if search.unreadable:
-        return TriValue(Tri.UNKNOWN, "unreadable", "An install location or bundle property list could not be read.")
-    if not searched or search.unsearched or entry.launchd_labels:
+        return TriValue(Tri.UNKNOWN, "unreadable", "An install location or property list could not be read.")
+    if not searched or search.unsearched:
         return TriValue(Tri.UNKNOWN, "not-looked-at", "Some install locations are outside discovery's current scope.")
     if helpers:
         return TriValue(Tri.UNKNOWN, "cannot-be-known-from-disk", "A helper was found without its primary install.")
@@ -241,7 +306,7 @@ def _installed(entry: RegistryEntry, found: bool, helpers: bool, searched: bool,
 
 
 def _discover_entry(
-    entry: RegistryEntry, roots: Roots, bundles: dict[str, list[_Bundle]], app_search: _Search
+    entry: RegistryEntry, roots: Roots, bundles: dict[str, list[_Bundle]], app_search: _Search, jobs: _LaunchJobs
 ) -> Agent:
     search = _Search(unsearched=bool(entry.extension_ids))
     anchors: dict[Path, None] = {}
@@ -283,15 +348,33 @@ def _discover_entry(
                 anchors[path] = None
                 components.setdefault(("helper", path), _component(entry, path, "helper", "helper path"))
 
+    programs = {}
+    if entry.launchd_labels:
+        searched = True
+        search.unsearched |= not roots.system_launch_agents
+        for label in entry.launchd_labels:
+            if label in jobs.programs and label not in jobs.ambiguous:
+                plist, program = jobs.programs[label]
+                programs[label] = str(program)
+                components["launch_agent", plist] = Component(
+                    "launch_agent", label, str(plist), JOIN_EXACT, "LaunchAgent Label"
+                )
+                found = True
+            elif label in jobs.unreadable:
+                search.unreadable = True
+            elif label in jobs.unsearched or label in jobs.ambiguous:
+                search.unsearched = True
+
     return Agent(
         id=entry.slug,
         name=entry.name,
         known=True,
-        installed=_installed(entry, found, bool(components), searched, search),
+        installed=_installed(found, bool(components), searched, search),
         aliases=entry.aliases,
         version=max(versions, key=_version_key, default=None),
         components=tuple(components.values()),
         anchors=tuple(str(path) for path in anchors),
+        launchd_programs=programs,
         interpreter_hosted=entry.interpreter_hosted,
     )
 
@@ -305,4 +388,6 @@ def discover(entries: Iterable[RegistryEntry], roots: Roots) -> tuple[Agent, ...
         if any(entry.install_kind == "app" and entry.bundle_ids for entry in entries)
         else {}
     )
-    return tuple(_discover_entry(entry, roots, bundles, app_search) for entry in entries)
+    labels = {label for entry in entries for label in entry.launchd_labels}
+    jobs = _scan_launchd(roots, labels) if labels else _LaunchJobs()
+    return tuple(_discover_entry(entry, roots, bundles, app_search, jobs) for entry in entries)
