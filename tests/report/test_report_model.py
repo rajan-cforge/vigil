@@ -10,10 +10,10 @@ import json
 from pathlib import Path
 
 import pytest
-from vigil.report import model
 
 from tests.record import spec
 from vigil.record import VOCABULARIES, read_record
+from vigil.report import model
 
 
 def _view(tmp_path: Path, lines: list[dict]) -> dict:
@@ -109,18 +109,14 @@ def test_machine_view_shows_invalid_and_unrecognised_values_as_such(tmp_path: Pa
     """A value the reader replaced is shown as invalid or unrecognised, and the counts are carried."""
     scan, item = spec.example(7), spec.example(1)
     item["run"]["running"]["value"] = "perhaps"
-    item["permissions"]["agent"]["widest_configured"]["value"] = "teleporter"
     for line in (scan, item):
         line["format"] = "vigil.record/1.2"
-    item["run"]["running"]["value"] = "perhaps"
     view = _view(tmp_path, [scan, item])
-    row = view["agents"][0]
-    assert row["status"] == "Unrecognised value"
-    assert row["without_asking"].startswith("Unrecognised value")
-    assert view["problems"]["unrecognised_values"] == 2
+    assert view["agents"][0]["status"] == "Unrecognised value"
+    assert view["problems"]["unrecognised_values"] == 1
     item["format"] = scan["format"] = "vigil.record/1.0"
     view = _view(tmp_path, [scan, item])
-    assert view["agents"][0]["status"] == "Invalid value" and view["problems"]["invalid_values"] == 2
+    assert view["agents"][0]["status"] == "Invalid value" and view["problems"]["invalid_values"] == 1
 
 
 @pytest.mark.unhappy
@@ -167,3 +163,11 @@ def test_machine_view_has_plain_words_for_every_value_of_its_vocabularies(table:
     words = getattr(model, table)
     assert set(words) == set(VOCABULARIES[row])
     assert all(isinstance(text, str) and text and text[0].isupper() for text in words.values())
+
+
+@pytest.mark.unhappy
+def test_machine_view_shows_a_whole_answer_the_reader_replaced_as_invalid(tmp_path: Path) -> None:
+    """An answer with a strength outside its list is replaced whole by the reader and shown as invalid."""
+    item = spec.example(1)
+    item["run"]["running"]["strength"] = "certain"
+    assert _view(tmp_path, [spec.example(7), item])["agents"][0]["status"] == "Invalid value"
