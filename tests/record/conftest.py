@@ -40,11 +40,14 @@ name exists, every test that needs it fails with a message naming it.
 from __future__ import annotations
 
 import importlib
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 
 import pytest
 
 PRODUCT_MODULE = "vigil.record"
+DOCUMENTED_SERVER_NAMES = frozenset({"browser-driver"})
+"""Real tool-server names the worked examples show under default disclosure: Example 1's browser-driver is a server a
+plugin from a known marketplace supplies ('Reduced shapes'). The registry hands such names to the writer."""
 
 
 class Product:
@@ -83,9 +86,9 @@ class Product:
             pytest.fail(f"{PRODUCT_MODULE}.{name} must be callable", False)
         return found
 
-    def validate_line(self, line: str) -> list[str]:
-        """Call the product's ``validate_line``."""
-        return self._need("validate_line", "line validator")(line)
+    def validate_line(self, line: str, *, known_server_names: Collection[str] = DOCUMENTED_SERVER_NAMES) -> list[str]:
+        """Call the product's ``validate_line`` with the tool-server names the worked examples treat as known."""
+        return self._need("validate_line", "line validator")(line, known_server_names=known_server_names)
 
 
 @pytest.fixture

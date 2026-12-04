@@ -68,6 +68,10 @@ CAUGHT = frozenset(
 )
 CAUGHT_MUTATIONS = [m for m in MUTATIONS if m[0] in CAUGHT]
 HOSTILE = "<script>hostile-marker-7Q</script>"
+_UNKNOWN_SERVER_NAME = (
+    "connections.tool_servers.value[].name: "
+    "a replacement name or a name the registry knows, unless server-names is included"
+)
 # A problem: where (a path, or "line"), then the rule, in lower case; never a value from the line.
 PROBLEM = re.compile(r"(line|[a-z_*][a-z0-9_*-]*(\.[a-z0-9_*-]+|\[\])*): [a-z0-9 ',;./()\[\]_-]+")
 
@@ -1295,10 +1299,7 @@ def test_validate_line_reports_a_server_name_no_registry_could_give_under_defaul
     """Without server-names, a name is user-defined-N, plugin-defined-N, or a registry name: plain lower-case."""
     line = spec.example(1)
     line["connections"]["tool_servers"]["value"][0]["name"] = name
-    assert (
-        "connections.tool_servers.value[].name: a replacement name or a registry name, unless server-names is included"
-        in (product.validate_line(json.dumps(line)))
-    )
+    assert _UNKNOWN_SERVER_NAME in (product.validate_line(json.dumps(line)))
 
 
 @pytest.mark.happy
@@ -1322,3 +1323,29 @@ def test_validate_line_accepts_an_unknown_dropped_range_over_a_rule_set_that_was
     instance["widest_in_force"] = {"value": None, "strength": "unknown", "reason": "unreadable"}
     instance["dropped_in_starting_mode"] = {"value": None, "strength": "unknown", "reason": "unreadable"}
     assert product.validate_line(json.dumps(line)) == []
+
+
+# --- Codex's P2 on 4ecd2f2: a real server name needs the registry, not just the right shape.
+@pytest.mark.unhappy
+@pytest.mark.parametrize("name", ["notes-server", "browser-driver2", "acme-internal"])
+def test_validate_line_reports_a_plain_server_name_the_registry_does_not_know(product: Product, name: str) -> None:
+    """Under default disclosure a real name passes only when the registry knows it; the right shape is not enough."""
+    line = spec.example(1)
+    line["connections"]["tool_servers"]["value"][0]["name"] = name
+    assert _UNKNOWN_SERVER_NAME in (product.validate_line(json.dumps(line)))
+
+
+@pytest.mark.happy
+def test_validate_line_accepts_a_server_name_the_registry_knows(product: Product) -> None:
+    """A name the caller says the registry knows passes under default disclosure."""
+    line = spec.example(1)
+    line["connections"]["tool_servers"]["value"][0]["name"] = "notes-server"
+    known = frozenset({"browser-driver", "notes-server"})
+    assert product.validate_line(json.dumps(line), known_server_names=known) == []
+
+
+@pytest.mark.unhappy
+def test_validate_line_reports_example_1_browser_driver_when_the_registry_knows_no_names(product: Product) -> None:
+    """With no known names given, even Example 1's browser-driver is reported: the default is to know none."""
+    problems = product.validate_line(json.dumps(spec.example(1)), known_server_names=())
+    assert [p for p in problems if p.startswith("connections.tool_servers.value[].name:")]

@@ -83,7 +83,11 @@ def _machine(*agents: tuple[str, dict, dict]) -> dict:
         "hardware_uuid": VECTOR["U"],
         "user_id": VECTOR["uid"],
         "now": NOW,
-        "registry": {"version": "2026.12.1", "entries": {uid: entry for uid, entry, _fields in agents}},
+        "registry": {
+            "version": "2026.12.1",
+            "entries": {uid: entry for uid, entry, _fields in agents},
+            "tool_servers": ["browser-driver"],
+        },
     }
 
 
@@ -724,3 +728,27 @@ def test_record_error_from_the_writer_carries_no_chained_os_error(
     with pytest.raises(product.error) as refused:
         _write(product, tmp_path / "missing", [_agent(2)])
     assert refused.value.__cause__ is None and refused.value.__suppress_context__
+
+
+@pytest.mark.unhappy
+def test_write_record_refuses_a_line_whose_server_name_the_registry_does_not_know(
+    product: Product, tmp_path: Path
+) -> None:
+    """Without the registry naming browser-driver, Example 1's line is refused and named."""
+    write = product.function("write_record")
+    machine = _machine(_agent(1))
+    machine["registry"]["tool_servers"] = []
+    lines = _lines(write(machine, _scan_fields(), {_agent(1)[0]: _agent(1)[2]}, tmp_path))
+    assert lines[0]["item_refused"] == [_agent(1)[0]]
+
+
+@pytest.mark.unhappy
+@pytest.mark.parametrize("names", ["browser-driver", [7], {"browser-driver": 1}])
+def test_write_record_refuses_a_registry_whose_tool_server_names_are_not_a_list_of_names(
+    product: Product, tmp_path: Path, names: object
+) -> None:
+    """The registry's known tool-server names are a list of names; anything else refuses the file."""
+    machine = _machine(_agent(2))
+    machine["registry"]["tool_servers"] = names
+    with pytest.raises(product.error, match="^the registry is not a mapping with a version and its entries$"):
+        product.function("write_record")(machine, _scan_fields(), {}, tmp_path)

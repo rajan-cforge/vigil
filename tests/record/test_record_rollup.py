@@ -15,7 +15,7 @@ from tests.record.test_validate_line import assert_problem_form
 @pytest.mark.parametrize("number", sorted(spec.examples()))
 def test_rollup_problems_finds_nothing_in_a_worked_example(product: Product, number: int) -> None:
     """Every worked example's fields agree with one another."""
-    assert product.function("rollup_problems")(spec.example(number)) == []
+    assert product.function("rollup_problems")(spec.example(number), known_server_names={"browser-driver"}) == []
 
 
 HOSTILE_SHAPES = [
