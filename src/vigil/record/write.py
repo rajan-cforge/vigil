@@ -34,6 +34,10 @@ _ITEM_OWNED = frozenset({"format", "record_type", "observed_at", "scan", "machin
 _ITEM_OWNED |= {"tier_reason", "flags", "ai_agent.name", "ai_agent.uid", "ai_agent.type_id", "ai_agent.type"}
 _SCAN_OWNED = frozenset({"format", "record_type", "observed_at", "scan.uid", "machine.uid", "disclosure", "context"})
 _SCAN_OWNED |= {"scan.registry_version", "item_count", "item_refused"}
+_OMITTED = "[omitted]"
+_SERVERS = "connections.tool_servers.value[]"
+_REFERENCES = "run.instances.value[].rule_sets[]"
+_PROJECT_FIELDS = (".value[].project",)
 _SCAN_OWNED |= {"machine.hardware_uuid", "machine.serial_number", "machine.host_name", "scan.account_name"}
 _SERIAL = re.compile(r"[A-Za-z0-9]{1,32}")
 _CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f]")
@@ -107,20 +111,29 @@ def _check_machine(machine: object) -> tuple[str, int, float, str, Mapping[str, 
     registry = machine.get("registry")
     version = registry.get("version") if isinstance(registry, Mapping) else None
     entries = registry.get("entries") if isinstance(registry, Mapping) else None
-    servers = registry.get("tool_servers", []) if isinstance(registry, Mapping) else None
-    named = isinstance(servers, list) and all(isinstance(name, str) for name in servers)
-    if not isinstance(version, str) or not isinstance(entries, Mapping) or not named:
+    if not isinstance(version, str) or not isinstance(entries, Mapping):
         raise RecordError("the registry is not a mapping with a version and its entries")
-    return hardware_uuid, user_id, now, version, entries, frozenset(servers)
+    return hardware_uuid, user_id, now, version, entries
 
 
-def _without_evidence(node: object) -> object:
-    """Return a copy with every evidence key left out (--omit evidence)."""
-    if isinstance(node, dict):
-        return {key: _without_evidence(value) for key, value in node.items() if key != "evidence"}
+def _omit(node: object, omitted: list[str], path: str = "") -> object:
+    """Return a copy with what the omit names leave out ("How a company leaves things out")."""
     if isinstance(node, list):
-        return [_without_evidence(value) for value in node]
-    return node
+        return [_omit(value, omitted, f"{path}[]") for value in node]
+    if not isinstance(node, dict):
+        if "project-paths" in omitted and isinstance(node, str) and path.endswith(_PROJECT_FIELDS):
+            return _OMITTED
+        if "project-paths" in omitted and isinstance(node, str) and path == _REFERENCES and ":" in node:
+            return f"{node.split(':')[0]}:{_OMITTED}"
+        return _OMITTED if "server-names" in omitted and path == _SERVERS + ".name" else node
+    copy: dict = {}
+    for key, value in node.items():
+        dropped = {"evidence": "evidence", "rule_shapes": "rule-shapes"}.get(str(key))
+        if dropped in omitted or (key == "program" and path == _SERVERS and "server-programs" in omitted):
+            continue
+        server = key == "program" and node.get("tool") == "tool-server" and "server-names" in omitted
+        copy[key] = _OMITTED if server else _omit(value, omitted, f"{path}.{key}" if path else str(key))
+    return copy
 
 
 def _omitted(omit: object) -> list[str]:
@@ -144,20 +157,10 @@ def _identity(machine: Mapping[str, object], hardware_uuid: str) -> dict[str, st
     return found
 
 
-def _disclosure(include: object, managed_include: object, omitted: list[str]) -> dict[str, object]:
-    names, source = (
-        (managed_include, "managed-preferences") if managed_include is not None else (include, "command-line")
-    )
-    if isinstance(names, str) or not isinstance(names, Sequence):
-        raise RecordError("an include list is not a list of names")
-    if not all(in_vocabulary("disclosure.included", name) for name in names):
-        raise RecordError("an include name is not one the record format lists")
-    if source == "command-line" and not names and not omitted:
-        source = "default"
-    disclosure: dict[str, object] = {"included": sorted(set(names)), "source": source}
-    if omitted:
-        disclosure["omitted"] = omitted
-    return disclosure
+def _disclosure(omit: object, managed_omit: object) -> dict[str, object]:
+    names, source = (managed_omit, "managed-preferences") if managed_omit is not None else (omit, "command-line")
+    omitted = _omitted(names)
+    return {"omitted": omitted, "source": "default" if source == "command-line" and not omitted else source}
 
 
 def _common(record_type: object, observed_at: str, scan_uid: str, machine_uid: str, shared: dict) -> dict:
@@ -171,9 +174,7 @@ def _common(record_type: object, observed_at: str, scan_uid: str, machine_uid: s
     }
 
 
-def _item_line(
-    parts: tuple[str, str, str, dict], uid: str, entry: object, fields: object, known: frozenset[str]
-) -> str | None:
+def _item_line(parts: tuple[str, str, str, dict], uid: str, entry: object, fields: object) -> str | None:
     """Build and check one item line; None when it cannot be written or fails validate_line."""
     if not isinstance(entry, Mapping) or not isinstance(fields, Mapping):
         return None
@@ -190,7 +191,7 @@ def _item_line(
         if not isinstance(path, str) or _owns(path, _ITEM_OWNED) or not _place(line, path, value):
             return None
     text = _text(line)
-    return text if text is not None and validate_line(text, known_server_names=known) == [] else None
+    return text if text is not None and validate_line(text) == [] else None
 
 
 def write_record(
@@ -199,13 +200,12 @@ def write_record(
     agents: Mapping[str, Mapping[str, object]],
     out_dir: Path,
     *,
-    include: Sequence[str] = (),
-    managed_include: Sequence[str] | None = None,
-    machine_id: str | None = None,
     omit: Sequence[str] = (),
+    managed_omit: Sequence[str] | None = None,
+    machine_id: str | None = None,
 ) -> Path:
     """Write one record file: the scan record, then one checked line per agent; return its path."""
-    hardware_uuid, user_id, now, registry_version, entries, servers = _check_machine(machine)
+    hardware_uuid, user_id, now, registry_version, entries = _check_machine(machine)
     if machine_id is not None and not (isinstance(machine_id, str) and _MACHINE_ID.fullmatch(machine_id)):
         raise RecordError("--machine-id is not of the documented shape")
     if not isinstance(agents, Mapping) or any(uid not in entries for uid in agents):
@@ -214,11 +214,12 @@ def write_record(
         not isinstance(p, str) or _owns(p, _SCAN_OWNED) for p in scan_fields
     ):
         raise RecordError("the scan fields set a field the writer owns")
-    omitted = _omitted(omit)
+    disclosure = _disclosure(omit, managed_omit)
+    omitted = disclosure["omitted"]
     machine_uid = machine_id if machine_id is not None else _hex16(hardware_uuid)
     scan_uid = str(uuid.uuid4())
     shared = {
-        "disclosure": _disclosure(include, managed_include, omitted),
+        "disclosure": disclosure,
         "context": {"run_as": "user", "user_uid": _hex16(f"{hardware_uuid}:{user_id}")},
     }
     observed_at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(math.floor(now)))
@@ -229,11 +230,11 @@ def write_record(
     size = 0
     for uid in sorted(agents):
         try:
-            fields = _without_evidence(agents[uid]) if "evidence" in omitted else agents[uid]
+            fields = _omit(agents[uid], omitted) if omitted else agents[uid]
         except RecursionError:
             refused.append(uid)
             continue
-        text = _item_line(parts, uid, entries[uid], fields, servers)
+        text = _item_line(parts, uid, entries[uid], fields)
         if (
             text is None
             or len(written) >= ITEM_LIMIT

@@ -173,8 +173,8 @@ def write_scan(
     machine: Mapping[str, object],
     out_dir: Path,
     *,
-    include: Sequence[str] = (),
-    managed_include: Sequence[str] | None = None,
+    omit: Sequence[str] = (),
+    managed_omit: Sequence[str] | None = None,
     machine_id: str | None = None,
 ) -> Path:
     """Run discovery, run-state and the readers on the caller's machine mapping and write one record file."""
@@ -203,8 +203,8 @@ def write_scan(
             _scan_fields(machine, agents, readers, seconds),
             agent_fields,
             out_dir,
-            include=include,
-            managed_include=managed_include,
+            omit=omit,
+            managed_omit=managed_omit,
             machine_id=machine_id,
         )
     except RecordError as refused:
