@@ -422,3 +422,21 @@ def test_read_record_replaces_a_list_and_then_reaches_nothing_inside_it(product:
     scan["item_refused"] = ["B-ID", "A-ID"]
     found = _read(product, _file(tmp_path, [scan]))
     assert found.scan["item_refused"] == INVALID and found.invalid_values == 1
+
+
+@pytest.mark.unhappy
+def test_read_record_replaces_a_project_path_its_record_says_was_omitted(product: Product, tmp_path: Path) -> None:
+    """With project-paths omitted, a path written anyway is replaced; the [omitted] beside it is kept."""
+    scan, item = spec.example(7), spec.example(1)
+    for line in (scan, item):
+        line["disclosure"] = {"omitted": ["evidence", "project-paths"], "source": "command-line"}
+    for instance in item["run"]["instances"]["value"]:
+        instance["project"] = "[omitted]"
+        instance["rule_sets"] = ["user", "project:[omitted]", "local:[omitted]"]
+    for entry in item["permissions"]["agent"]["rule_sets"]["value"] + item["credentials"]["in_settings"]["value"]:
+        if "project" in entry:
+            entry["project"] = "[omitted]"
+    item["run"]["instances"]["value"][1]["project"] = "~/work/leaked"
+    found = _read(product, _file(tmp_path, [scan, item]))
+    projects = [instance["project"] for instance in found.items[0]["run"]["instances"]["value"]]
+    assert projects == ["[omitted]", INVALID] and found.invalid_values == 1
