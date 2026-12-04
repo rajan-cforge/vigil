@@ -119,6 +119,8 @@ def test_group_allow_rule_covers_all_categories() -> None:
     assert group_allow_rule("Read(src/my.env.bak)") == "ungrouped"
     assert group_allow_rule("Read()") == "ungrouped"
     assert group_allow_rule("WebFetch(domain:example.com)") == "ungrouped"
+    assert group_allow_rule("WebFetch(~/.ssh/*)") == "ungrouped"
+    assert group_allow_rule("Read(~/.ssh/*") == "ungrouped"
 
     home = Path("/synthetic/dev")
     assert group_allow_rule("Read(//synthetic/dev)", home=home) == "file-rule-on-home-or-credential-location"
