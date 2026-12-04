@@ -125,6 +125,8 @@ class TestRegistryEntry:
             ({"tier_reason": "x" * 201}, "tier_reason"),
             ({"tier_basis": "hearsay"}, "tier_basis"),
             ({"tier_claims": ("k6",)}, "claim"),
+            ({"tier_claims": ("ABC1",)}, "claim"),
+            ({"tier_claims": ("AG100",)}, "claim"),
             ({"tier_claims": ("K6", "K6")}, "claim"),
             ({"tier_claims": "K6"}, "claim"),
             ({"tier_claims": ()}, "provisional"),
@@ -200,3 +202,9 @@ class TestAliases:
         entry = make(paths=("{home}/.example/*",), bundle_ids=())
         assert entry.aliases == ()
         assert entry.slug not in make().aliases
+
+
+@pytest.mark.happy
+def test_registry_entry_cites_a_claim_with_a_two_letter_prefix():
+    """Claims sections with two-letter ids, such as Antigravity's AG rows, can be cited."""
+    assert make(tier_claims=("AG3", "AG10")).tier_claims == ("AG3", "AG10")
