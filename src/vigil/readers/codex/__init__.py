@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from collections import Counter
 from collections.abc import Sequence
-from hashlib import sha256
 from pathlib import Path
 
 from vigil.readers._toml_stream import _Fact, scan_toml
@@ -39,13 +38,7 @@ _FIELDS = {
     (*_MCP, "http_headers", "*"): frozenset(),
 }
 _TRANSPORTS = (("command", "stdio"), ("url", "streamable-http"))
-_CREDENTIAL_KEYS = {
-    field: frozenset(sha256(name).digest() for name in names)
-    for field, names in {
-        "env": (b"API_KEY", b"ACCESS_TOKEN", b"AUTH_TOKEN", b"CLIENT_SECRET", b"PASSWORD", b"TOKEN"),
-        "http_headers": (b"Authorization", b"authorization", b"Proxy-Authorization", b"X-API-Key", b"x-api-key"),
-    }.items()
-}
+_CREDENTIAL_PARTS = frozenset({"key", "token", "secret", "password", "pass", "auth", "authorization", "credential"})
 
 
 def _unknown(reason: str) -> dict[str, object]:
@@ -74,7 +67,7 @@ def _reason(gaps: set[str]) -> str:
 def _read(path: Path | None) -> tuple[str | None, tuple[_Fact, ...]]:
     if path is None:
         return "not-looked-at", ()
-    status, facts = scan_toml(path, _FIELDS)
+    status, facts = scan_toml(path, _FIELDS, key_parts=_CREDENTIAL_PARTS)
     return ("unreadable" if status == "unreadable" else None), facts
 
 
@@ -148,7 +141,7 @@ def _inventory(
                         credential_gaps.add("unreadable")
                     elif fact.form != "string":
                         credential_gaps.add("unreadable")
-                    elif suffix[0] == "oauth" or fact.groups[1] in _CREDENTIAL_KEYS[suffix[0]]:
+                    elif suffix[0] == "oauth" or fact.key_has_marker:
                         credentials[scope, project] += 1
                     else:
                         credential_gaps.add("cannot-be-known-from-disk")
@@ -210,7 +203,9 @@ def read_codex(
     projects = [_read(path) for path in trusted_projects or ()]
     requirements_status = scan_toml(managed, {})[0] if managed is not None else "not-looked-at"
     legacy_status, legacy_facts = (
-        scan_toml(legacy_managed, _FIELDS) if legacy_managed is not None else ("not-looked-at", ())
+        scan_toml(legacy_managed, _FIELDS, key_parts=_CREDENTIAL_PARTS)
+        if legacy_managed is not None
+        else ("not-looked-at", ())
     )
     legacy = (legacy_status if legacy_status in ("unreadable", "not-looked-at") else None, legacy_facts)
     system_layer, profile_layer = _read(system), _read(profile)
