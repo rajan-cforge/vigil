@@ -40,7 +40,6 @@ _IDENTITY = ("machine.hardware_uuid", "machine.serial_number", "machine.host_nam
 """Machine identity, in the scan record only (owner, 2026-12-04)."""
 _PATH = r"\[omitted\]|~(/[^/]+)+|(/[^/]+)+"
 LEGACY_FORMS = ("p<N> projects", "p<N>/scope references", "run.last_active_on", "disclosure.included")
-"""Forms accepted only until the readers and the writer move to the owner's rulings of 2026-12-04."""
 _PROJECT = re.compile(rf"{_PATH}|p[1-9][0-9]*")
 _LEGACY_INCLUDED = frozenset(VOCABULARIES["disclosure.omitted"]) - {"evidence"}
 _SHAPES: Mapping[str, re.Pattern[str]] = {
@@ -78,6 +77,7 @@ _FIELDS: Mapping[str, str] = {
     "machine.os": "machine.os",
     "machine.arch": "machine.arch",
     "disclosure.source": "disclosure.source",
+    "disclosure.omitted[]": "disclosure.omitted",
     "context.run_as": "context.run_as",
     "install.kind.value": "install.kind",
     "install.state.value": "install.state",
