@@ -612,3 +612,42 @@ def test_compute_run_states_unknown_start_time_leaves_running_evidence_intact(re
     state = _compute(registry, [IDLE, _process(11, APP)], {})["desktop"]
     assert state.state == "running"
     assert state.processes[0].started_at is None
+
+
+@pytest.mark.happy
+@pytest.mark.parametrize(("jobs", "value"), [({}, "no"), ({"example.agent": 10}, "yes")])
+def test_run_state_answers_for_anchored_service(registry, jobs, value):
+    agent = registry[3]
+    agent.anchors = (NODE,)
+    state = _compute([agent], [IDLE, _process(10, NODE)], jobs)[agent.id]
+
+    assert runstate.run_state_answers(state)["run.as_background_service"] == {
+        "value": value,
+        "strength": "exact",
+        "basis": ["service-registration"],
+    }
+
+
+@pytest.mark.unhappy
+@pytest.mark.parametrize(
+    ("jobs", "rival", "reason"),
+    [
+        (None, False, "unreadable"),
+        ({"example.agent": 11}, False, "unreadable"),
+        ({"example.agent": 11}, True, "shared-with-another-agent"),
+    ],
+)
+def test_run_state_answers_for_running_agent_with_uncertain_service(registry, jobs, rival, reason):
+    agent = registry[3]
+    agent.anchors = (APP,)
+    agents = [agent]
+    processes = [IDLE, _process(10, APP)]
+    if rival:
+        agents.append(FixtureAgent("rival", launchd_programs=agent.launchd_programs))
+        processes.append(_process(11, NODE))
+    state = _compute(agents, processes, jobs)[agent.id]
+
+    answers = runstate.run_state_answers(state)
+    assert answers["run.running"] == {"value": "yes", "strength": "exact", "basis": ["process-table"]}
+    assert answers["run.process_count"] == {"value": 1, "strength": "exact", "basis": ["process-table"]}
+    assert answers["run.as_background_service"] == {"value": None, "strength": "unknown", "reason": reason}
