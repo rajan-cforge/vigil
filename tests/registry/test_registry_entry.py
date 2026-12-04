@@ -208,3 +208,23 @@ class TestAliases:
 def test_registry_entry_cites_a_claim_with_a_two_letter_prefix():
     """Claims sections with two-letter ids, such as Antigravity's AG rows, can be cited."""
     assert make(tier_claims=("AG3", "AG10")).tier_claims == ("AG3", "AG10")
+
+
+@pytest.mark.happy
+def test_registry_entry_lists_the_server_names_its_app_bundles():
+    """Owner, 2026-12-04: a name that ships inside a registry vendor's app passes under default disclosure."""
+    assert make(bundled_servers=("example-repl", "example.computer_use")).bundled_servers == (
+        "example-repl",
+        "example.computer_use",
+    )
+
+
+@pytest.mark.unhappy
+@pytest.mark.parametrize(
+    "names",
+    [("Example-Repl",), ("",), ("x" * 65,), ("a b",), ("example-repl", "example-repl"), "example-repl", (7,)],
+    ids=["capitals", "empty", "too-long", "space", "repeat", "text", "number"],
+)
+def test_registry_entry_refuses_a_bundled_server_name_that_is_not_a_plain_name(names):
+    with pytest.raises(ValueError, match="bundled_servers"):
+        make(bundled_servers=names)
