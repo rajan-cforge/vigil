@@ -115,3 +115,61 @@ def test_scan_toml_refuses_links_and_nonregular_files(tmp_path):
     os.mkfifo(fifo)
     for path in (link, fifo, tmp_path, Path("relative.toml")):
         assert scan_toml(path, _FIELDS) == ("unreadable", ())
+
+
+@pytest.mark.happy
+@pytest.mark.parametrize(
+    "body",
+    [
+        b"# comment\r\n  \r\n ignored = {} # final comment",
+        b"a = []\nb = [1, 0.5, 0x4f, 2026-01-01T09:00:00Z]\nc = 0",
+        b"a = ''\n'quoted.key' = 'literal'\n[\"\"]",
+        rb'a = "\b\t\n\r\f\u00FF\U0001F607"',
+        b"a = '''some ' literal'''\n",
+        b'a = """a\\ \r\n \n  b"""\n',
+        b"[[array.example]]\na = 1\n[[array.example]]\na = 2\n",
+    ],
+)
+def test_scan_toml_skips_well_formed_opaque_values(tmp_path, body):
+    file = tmp_path / "fixture.toml"
+    file.write_bytes(body)
+    assert scan_toml(file, _FIELDS) == ("read", ())
+
+
+@pytest.mark.unhappy
+@pytest.mark.parametrize(
+    "body",
+    [
+        rb'a = "\m"',
+        rb'a = "\uZZZZ"',
+        rb'a = "\uD800"',
+        b'a = """bad\\ x"""',
+        b'a = "bad\nquote"',
+        b"= 42",
+        b"[repeated]\n[repeated]",
+        b"k." * 32 + b"end = true",
+        b'ignored = "' + "ø".encode()[:-1] + b'"',
+    ],
+)
+def test_scan_toml_rejects_opaque_values_with_invalid_framing(tmp_path, body):
+    file = tmp_path / "fixture.toml"
+    file.write_bytes(body)
+    assert scan_toml(file, _FIELDS) == ("unreadable", ())
+
+
+@pytest.mark.unhappy
+def test_scan_toml_enforces_read_budget_independently_of_initial_file_size(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from vigil.readers import _toml_stream
+
+    file = tmp_path / "fixture.toml"
+    file.write_bytes(b"# opaque fixture")
+    monkeypatch.setattr(_toml_stream, "_MAX_BYTES", 4)
+    os_fstat = os.fstat
+
+    def short_stat(fd):
+        return SimpleNamespace(st_mode=os_fstat(fd).st_mode, st_size=0)
+
+    monkeypatch.setattr(os, "fstat", short_stat)
+    assert scan_toml(file, _FIELDS) == ("unreadable", ())
