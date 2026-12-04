@@ -153,8 +153,8 @@ MORE_BREACHES = [
     ("a part without its own basis", 1, "credentials.used.value.0.basis", []),
     ("a format of another version", 2, "format", "vigil.record/2.0"),
     ("observed_at with no seconds", 2, "observed_at", "2026-12-01T10:22Z"),
-    ("an included list that is not a list", 2, "disclosure.included", "host-name"),
-    ("an included list out of order", 2, "disclosure.included", ["user-name", "host-name"]),
+    ("an included list that is not a list", 2, "disclosure.included", "profile-names"),
+    ("an included list out of order", 2, "disclosure.included", ["server-names", "project-paths"]),
     ("a scan id that is not a version 4 UUID", 2, "scan.uid", "00000000-0000-0000-0000-000000000000"),
     ("a type id outside the vocabulary", 2, "ai_agent.type_id", 7),
     ("a type caption that does not match its id", 2, "ai_agent.type", "Native"),
@@ -426,7 +426,7 @@ def test_validate_line_counts_the_limit_in_bytes_not_characters(product: Product
 
 
 @pytest.mark.unhappy
-@pytest.mark.parametrize("included", [5, 1.5, True, "host-name", {"host-name": 1}])
+@pytest.mark.parametrize("included", [5, 1.5, True, "profile-names", {"profile-names": 1}])
 def test_validate_line_reports_an_included_list_that_is_not_a_list(product: Product, included: object) -> None:
     """disclosure.included of any other JSON type gives the common-field problem and never raises."""
     line = spec.example(1)
@@ -1349,3 +1349,62 @@ def test_validate_line_reports_example_1_browser_driver_when_the_registry_knows_
     """With no known names given, even Example 1's browser-driver is reported: the default is to know none."""
     problems = product.validate_line(json.dumps(spec.example(1)), known_server_names=())
     assert [p for p in problems if p.startswith("connections.tool_servers.value[].name:")]
+
+
+# --- Machine identity in the scan record (owner, 2026-12-04).
+@pytest.mark.happy
+def test_validate_line_accepts_example_7_with_its_machine_identity(product: Product) -> None:
+    """Example 7 carries the hardware UUID, serial number, host name and account name, and is valid."""
+    line = spec.example(7)
+    assert line["machine"]["hardware_uuid"] and line["machine"]["serial_number"] and line["machine"]["host_name"]
+    assert line["scan"]["account_name"]
+    assert product.validate_line(json.dumps(line)) == []
+
+
+@pytest.mark.unhappy
+@pytest.mark.parametrize(
+    ("dotted", "value"),
+    [
+        ("machine.hardware_uuid", "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d"),
+        ("machine.hardware_uuid", "not-a-uuid"),
+        ("machine.serial_number", "has space"),
+        ("machine.serial_number", "X" * 33),
+    ],
+)
+def test_validate_line_reports_machine_identity_of_the_wrong_shape(product: Product, dotted: str, value: str) -> None:
+    """The hardware UUID is upper-case as macOS prints it; a serial number is 1 to 32 letters and digits."""
+    line = spec.example(7)
+    _put(line, dotted, value)
+    assert f"{dotted}: not of the documented shape" in product.validate_line(json.dumps(line))
+
+
+@pytest.mark.unhappy
+def test_validate_line_reports_a_scan_record_without_its_hardware_uuid(product: Product) -> None:
+    """The scan record always carries the hardware UUID; the other identity fields may be left out."""
+    line = spec.example(7)
+    del line["machine"]["hardware_uuid"], line["machine"]["serial_number"], line["machine"]["host_name"]
+    del line["scan"]["account_name"]
+    assert product.validate_line(json.dumps(line)) == ["machine.hardware_uuid: missing from the scan record"]
+
+
+@pytest.mark.unhappy
+@pytest.mark.parametrize("number", [1, 2])
+def test_validate_line_reports_machine_identity_on_an_item_record(product: Product, number: int) -> None:
+    """Item records do not repeat machine identity; a reader joins them by machine.uid and scan.uid."""
+    line = spec.example(number)
+    _put(line, "machine.hardware_uuid", spec.identifier_vector()["U"])
+    _put(line, "scan.account_name", "example-user")
+    problems = product.validate_line(json.dumps(line))
+    assert "machine.hardware_uuid: only on the scan record" in problems
+    assert "scan.account_name: only on the scan record" in problems
+
+
+@pytest.mark.unhappy
+@pytest.mark.parametrize("name", ["host-name", "user-name"])
+def test_validate_line_reports_the_removed_include_names(product: Product, name: str) -> None:
+    """host-name and user-name are no longer include names: both are machine identity, on by default."""
+    line = spec.example(7)
+    line["disclosure"] = {"included": [name], "source": "command-line"}
+    assert "disclosure.included[]: not a value of the disclosure.included vocabulary" in product.validate_line(
+        json.dumps(line)
+    )

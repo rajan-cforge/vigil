@@ -34,6 +34,8 @@ OWNED_ITEM = {
 }
 OWNED_SCAN = {"format", "record_type", "observed_at", "disclosure", "context", "item_count", "item_refused"}
 MARKER = "zq-machine-marker"
+IDENTITY = ("machine.hardware_uuid", "machine.serial_number", "machine.host_name", "scan.account_name")
+"""Machine identity the writer owns (owner, 2026-12-04)."""
 
 
 def _leaves(node: dict, prefix: str = "") -> dict[str, object]:
@@ -74,7 +76,9 @@ def _scan_fields() -> dict[str, object]:
     return {
         path: value
         for path, value in _leaves(line).items()
-        if path.split(".")[0] not in OWNED_SCAN and path not in ("scan.uid", "machine.uid", "scan.registry_version")
+        if path.split(".")[0] not in OWNED_SCAN
+        and path not in ("scan.uid", "machine.uid", "scan.registry_version")
+        and path not in IDENTITY
     }
 
 
@@ -174,9 +178,9 @@ def test_write_record_writes_a_scan_record_alone_when_no_agent_is_found(product:
 @pytest.mark.parametrize(
     ("options", "included", "source"),
     [
-        ({"include": ["server-names", "host-name"]}, ["host-name", "server-names"], "command-line"),
-        ({"include": ["host-name"], "managed_include": ["rule-shapes"]}, ["rule-shapes"], "managed-preferences"),
-        ({"include": ["host-name"], "managed_include": []}, [], "managed-preferences"),
+        ({"include": ["server-names", "profile-names"]}, ["profile-names", "server-names"], "command-line"),
+        ({"include": ["profile-names"], "managed_include": ["rule-shapes"]}, ["rule-shapes"], "managed-preferences"),
+        ({"include": ["profile-names"], "managed_include": []}, [], "managed-preferences"),
         ({"include": []}, [], "default"),
     ],
     ids=["command-line", "managed-overrides", "managed-empty-still-decides", "nothing-included"],
@@ -334,7 +338,7 @@ def test_write_record_refuses_an_agent_the_registry_does_not_know(product: Produ
     [
         {"include": [MARKER]},
         {"managed_include": [MARKER]},
-        {"include": "host-name"},
+        {"include": "profile-names"},
         {"include": [7]},
         {"machine_id": f"{MARKER} with spaces"},
         {"machine_id": "short"},
@@ -525,7 +529,7 @@ REFUSALS = [
     ({"scan_fields": {"machine.os.deeper": "x"}}, "the scan fields cannot be placed in the scan record"),
     ({"scan_fields": {"machine.os": "linux"}}, "the scan record failed validation"),
     ({"include": 7}, "an include list is not a list of names"),
-    ({"include": "host-name"}, "an include list is not a list of names"),
+    ({"include": "profile-names"}, "an include list is not a list of names"),
     ({"include": ["nothing-like-it"]}, "an include name is not one the record format lists"),
 ]
 
@@ -831,3 +835,73 @@ def test_write_record_writes_the_items_after_one_that_cannot_have_evidence_left_
     broken = _broken(3, "install.copies", _deep(100_000))
     lines = _lines(_write(product, tmp_path, [broken, _agent(1), _agent(2)], omit=["evidence"]))
     assert lines[0]["item_refused"] == [broken[0]] and lines[0]["item_count"] == 2
+
+
+# --- Machine identity in the scan record (owner, 2026-12-04).
+def _identity_machine(**identity: object) -> dict:
+    machine = _machine(_agent(1))
+    machine.update(identity)
+    return machine
+
+
+@pytest.mark.happy
+def test_write_record_writes_machine_identity_in_the_scan_record_only(product: Product, tmp_path: Path) -> None:
+    """Hardware UUID, serial number, host name and account name are in line 1, by default, and on no item line."""
+    write = product.function("write_record")
+    machine = _identity_machine(serial_number="EXAMPLE0001", host_name="example-mac", account_name="example-user")
+    lines = _lines(write(machine, _scan_fields(), {_agent(1)[0]: _agent(1)[2]}, tmp_path))
+    first = lines[0]
+    assert first["machine"]["hardware_uuid"] == VECTOR["U"]
+    assert first["machine"]["serial_number"] == "EXAMPLE0001"
+    assert first["machine"]["host_name"] == "example-mac"
+    assert first["scan"]["account_name"] == "example-user"
+    assert first["disclosure"]["included"] == []
+    for line in lines[1:]:
+        assert not set(IDENTITY) & set(_leaves(line))
+    for line in lines:
+        assert product.validate_line(json.dumps(line)) == []
+
+
+@pytest.mark.unhappy
+@pytest.mark.parametrize(
+    ("identity", "left_out"),
+    [
+        ({}, IDENTITY[1:]),
+        ({"serial_number": "has space", "host_name": "", "account_name": 7}, IDENTITY[1:]),
+        ({"serial_number": None, "host_name": "\x00\x1b", "account_name": ["x"]}, IDENTITY[1:]),
+    ],
+    ids=["not-given", "ill-formed", "control-only"],
+)
+def test_write_record_leaves_out_identity_it_cannot_write(
+    product: Product, tmp_path: Path, identity: dict, left_out: tuple[str, ...]
+) -> None:
+    """A serial number, host name or account name that is missing or ill-formed is left out; the file is written."""
+    write = product.function("write_record")
+    lines = _lines(write(_identity_machine(**identity), _scan_fields(), {_agent(1)[0]: _agent(1)[2]}, tmp_path))
+    assert lines[0]["machine"]["hardware_uuid"] == VECTOR["U"]
+    assert not set(left_out) & set(_leaves(lines[0]))
+    assert product.validate_line(json.dumps(lines[0])) == []
+
+
+@pytest.mark.unhappy
+def test_write_record_names_read_from_the_machine_lose_control_characters_and_are_capped(
+    product: Product, tmp_path: Path
+) -> None:
+    """A host or account name is data: control characters are removed, then it is capped at 120 characters."""
+    write = product.function("write_record")
+    machine = _identity_machine(host_name="ex\u0007ample" + "h" * 200, account_name="us\ter")
+    first = _lines(write(machine, _scan_fields(), {_agent(1)[0]: _agent(1)[2]}, tmp_path))[0]
+    assert first["machine"]["host_name"] == ("example" + "h" * 200)[:120]
+    assert first["scan"]["account_name"] == "user"
+
+
+@pytest.mark.unhappy
+@pytest.mark.parametrize("path", IDENTITY)
+def test_write_record_refuses_scan_fields_that_set_machine_identity(
+    product: Product, tmp_path: Path, path: str
+) -> None:
+    """Machine identity comes from the machine mapping only; scan fields cannot set it."""
+    write = product.function("write_record")
+    fields = {**_scan_fields(), path: "EXAMPLE0002"}
+    with pytest.raises(product.error, match="the scan fields set a field the writer owns"):
+        write(_identity_machine(), fields, {_agent(1)[0]: _agent(1)[2]}, tmp_path)
