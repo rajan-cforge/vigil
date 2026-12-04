@@ -8,6 +8,7 @@ scan record's item_refused. A RecordError refuses the whole file; its message ne
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import math
@@ -40,7 +41,7 @@ class RecordError(Exception):
 
 
 def _hex16(text: str) -> str:
-    return hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]
+    return hashlib.sha256(text.encode()).hexdigest()[:16]
 
 
 def _whole(number: object) -> bool:
@@ -81,9 +82,9 @@ def _place(line: dict, path: object, value: object) -> bool:
 
 
 def _text(line: dict) -> str | None:
-    """Serialise one line, or None when json cannot write it as standard JSON."""
+    """Serialise one line, or None when json cannot write it. NaN is written, then refused by validate_line."""
     try:
-        return json.dumps(line, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
+        return json.dumps(line, ensure_ascii=False, separators=(",", ":"))
     except (TypeError, ValueError, RecursionError):
         return None
 
@@ -119,7 +120,7 @@ def _disclosure(include: object, managed_include: object) -> dict[str, object]:
     return {"included": sorted(set(names)), "source": source}
 
 
-def _common(record_type: str, observed_at: str, scan_uid: str, machine_uid: str, shared: dict) -> dict:
+def _common(record_type: object, observed_at: str, scan_uid: str, machine_uid: str, shared: dict) -> dict:
     return {
         "format": FORMAT,
         "record_type": record_type,
@@ -130,19 +131,18 @@ def _common(record_type: str, observed_at: str, scan_uid: str, machine_uid: str,
     }
 
 
-def _item_line(common: dict, uid: str, entry: object, fields: object) -> str | None:
+def _item_line(parts: tuple[str, str, str, dict], uid: str, entry: object, fields: object) -> str | None:
     """Build and check one item line; None when it cannot be written or fails validate_line."""
     if not isinstance(entry, Mapping) or not isinstance(fields, Mapping):
         return None
     flags = entry.get("flags")
+    if not isinstance(flags, list):
+        return None
     line = {
-        **common,
-        "record_type": entry.get("record_type"),
+        **_common(entry.get("record_type"), *parts),
         "ai_agent": {"name": entry.get("name"), "uid": uid, "type_id": entry.get("type_id"), "type": entry.get("type")},
         "tier_reason": entry.get("tier_reason"),
-        "flags": [{"value": f, "strength": "exact", "basis": ["registry"]} for f in flags]
-        if isinstance(flags, list)
-        else flags,
+        "flags": [{"value": f, "strength": "exact", "basis": ["registry"]} for f in flags],
     }
     for path, value in fields.items():
         if not isinstance(path, str) or _owns(path, _ITEM_OWNED) or not _place(line, path, value):
@@ -178,13 +178,13 @@ def write_record(
         "context": {"run_as": "user", "user_uid": _hex16(f"{hardware_uuid}:{user_id}")},
     }
     observed_at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(math.floor(now)))
-    common = _common("agent", observed_at, scan_uid, machine_uid, shared)
+    parts = (observed_at, scan_uid, machine_uid, shared)
 
     written: list[str] = []
     refused: list[str] = []
     size = 0
     for uid in sorted(agents):
-        text = _item_line(common, uid, entries[uid], agents[uid])
+        text = _item_line(parts, uid, entries[uid], agents[uid])
         if (
             text is None
             or len(written) >= ITEM_LIMIT
@@ -195,7 +195,7 @@ def write_record(
         written.append(text)
         size += len(text.encode("utf-8")) + 1
 
-    scan_line = _common("scan", observed_at, scan_uid, machine_uid, shared)
+    scan_line = _common("scan", *parts)
     scan_line["scan"]["registry_version"] = registry_version
     for path, value in scan_fields.items():
         if not _place(scan_line, path, value):
@@ -209,9 +209,12 @@ def write_record(
 
 
 def _write_atomically(out_dir: Path, name: str, lines: list[str]) -> Path:
-    """Write .<name>.partial, created new with mode 600, flush it to disk, then rename it."""
+    """Write .<name>.partial, created new with mode 600, flush it to disk, then rename it.
+
+    O_CREAT with O_EXCL fails on any existing name, a symbolic link included, so a planted link is never followed.
+    """
     final, partial = out_dir / name, out_dir / f".{name}.partial"
-    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
     try:
         descriptor = os.open(partial, flags, 0o600)
     except FileExistsError:
@@ -220,11 +223,12 @@ def _write_atomically(out_dir: Path, name: str, lines: list[str]) -> Path:
         raise RecordError("the output folder cannot be written") from None
     try:
         with os.fdopen(descriptor, "wb") as handle:
-            handle.write("".join(f"{line}\n" for line in lines).encode("utf-8"))
+            handle.write("".join(f"{line}\n" for line in lines).encode())
             handle.flush()
             os.fsync(handle.fileno())
         os.replace(partial, final)
     except OSError:
-        partial.unlink(missing_ok=True)
+        with contextlib.suppress(OSError):
+            partial.unlink()
         raise RecordError("the record file could not be written") from None
     return final
