@@ -116,11 +116,9 @@ def test_read_grok_build_permissions_absent_files_give_honest_absence(tmp_path: 
             "missing": ["held-in-vendor-account"],
         },
         "permissions.agent.sandbox": {
-            "value": "off",
-            "strength": "exact",
-            "basis": ["settings-file"],
-            "coverage": "partial",
-            "missing": ["held-in-vendor-account"],
+            "value": None,
+            "strength": "unknown",
+            "reason": "undocumented-by-vendor",
         },
         "permissions.agent.projects": {
             "value": {"known": 0, "read": 0},
@@ -133,14 +131,14 @@ def test_read_grok_build_permissions_absent_files_give_honest_absence(tmp_path: 
             "strength": "exact",
             "basis": ["settings-file"],
             "coverage": "partial",
-            "missing": ["held-in-vendor-account"],
+            "missing": ["held-in-vendor-account", "undocumented-by-vendor"],
         },
         "permissions.agent.widest_configured": {
             "value": "no-allow-rules",
             "strength": "exact",
             "basis": ["settings-file"],
             "coverage": "partial",
-            "missing": ["held-in-vendor-account"],
+            "missing": ["held-in-vendor-account", "undocumented-by-vendor"],
         },
     }
 
@@ -149,8 +147,32 @@ def test_read_grok_build_permissions_absent_files_give_honest_absence(tmp_path: 
         user_sandbox_path=tmp_path / ".cursor" / "sandbox.json",
     )
     assert omitted["permissions.agent.projects"] == {"value": None, "strength": "unknown", "reason": "not-looked-at"}
-    assert omitted["permissions.agent.sandbox"]["missing"] == ["held-in-vendor-account", "not-looked-at"]
-    assert omitted["permissions.agent.rule_sets"]["missing"] == ["held-in-vendor-account", "not-looked-at"]
+    assert omitted["permissions.agent.sandbox"] == {
+        "value": None,
+        "strength": "unknown",
+        "reason": "undocumented-by-vendor",
+    }
+    assert omitted["permissions.agent.rule_sets"]["missing"] == [
+        "held-in-vendor-account",
+        "not-looked-at",
+        "undocumented-by-vendor",
+    ]
+
+    # Single allowlist key only (e.g. mcpAllowlist without terminalAllowlist) MUST record IDE fallback gap!
+    mcp_only = tmp_path / "mcp-only.json"
+    _write_json(mcp_only, {"mcpAllowlist": ["github"]})
+    res_mcp_only = read_grok_build_permissions(
+        user_permissions_path=mcp_only,
+        user_sandbox_path=tmp_path / "no-sbox.json",
+        project_dirs=[],
+    )
+    assert res_mcp_only["permissions.agent.widest_configured"] == {
+        "value": "whole-tool-server",
+        "strength": "exact",
+        "basis": ["settings-file"],
+        "coverage": "partial",
+        "missing": ["held-in-vendor-account", "undocumented-by-vendor"],
+    }
 
 
 @pytest.mark.happy
@@ -181,7 +203,16 @@ def test_read_grok_build_permissions_reads_user_project_sandbox_and_validates(tm
             "autoRun": {"allow_instructions": ["run lint", ""], "block_instructions": "no deploy"},
         },
     )
-    _write_json(p1 / ".cursor" / "sandbox.json", {"network": "deny"})
+    _write_json(
+        p1 / ".cursor" / "sandbox.json",
+        {
+            "type": "workspace_readwrite",
+            "additionalReadPaths": ["/synthetic/r"],
+            "network": "deny",
+            "privateTmp": True,
+            "read": {"allow": ["/synthetic/r"]},
+        },
+    )
     _write_json(p2 / ".cursor" / "sandbox.json", {"enabled": True})
 
     result = read_grok_build_permissions(
@@ -229,8 +260,7 @@ def test_read_grok_build_permissions_reads_user_project_sandbox_and_validates(tm
     }
     assert result["permissions.agent.widest_configured"]["value"] == "unrestricted-shell"
 
-    record = example(1)
-    record["run"].pop("instances", None)
+    record = example(4)
     record["permissions"]["agent"]["managed_settings"] = result["permissions.agent.managed_settings"]
     record["permissions"]["agent"]["starting_mode"] = result["permissions.agent.starting_mode"]
     record["permissions"]["agent"]["bypass_available"] = result["permissions.agent.bypass_available"]
@@ -240,13 +270,31 @@ def test_read_grok_build_permissions_reads_user_project_sandbox_and_validates(tm
     record["permissions"]["agent"]["widest_configured"] = result["permissions.agent.widest_configured"]
     assert validate_line(json.dumps(record)) == []
 
-    # Sandbox all on (and matching project sandbox == on)
+    # Sandbox explicit on, explicit insecure_none -> off, and reach-only sandbox -> unknown
     on_sbox = tmp_path / "on-sbox.json"
     _write_json(on_sbox, {"enabled": True})
     on_res = read_grok_build_permissions(
         user_permissions_path=tmp_path / "no-p.json", user_sandbox_path=on_sbox, project_dirs=[p2]
     )
     assert on_res["permissions.agent.sandbox"]["value"] == "on"
+
+    off_sbox = tmp_path / "off-sbox.json"
+    _write_json(off_sbox, {"type": "insecure_none"})
+    off_res = read_grok_build_permissions(
+        user_permissions_path=tmp_path / "no-p.json", user_sandbox_path=off_sbox, project_dirs=[]
+    )
+    assert off_res["permissions.agent.sandbox"]["value"] == "off"
+
+    reach_sbox = tmp_path / "reach-sbox.json"
+    _write_json(reach_sbox, {"type": "workspace_readwrite", "additionalReadPaths": ["/synthetic/r"]})
+    reach_res = read_grok_build_permissions(
+        user_permissions_path=tmp_path / "no-p.json", user_sandbox_path=reach_sbox, project_dirs=[]
+    )
+    assert reach_res["permissions.agent.sandbox"] == {
+        "value": None,
+        "strength": "unknown",
+        "reason": "undocumented-by-vendor",
+    }
 
 
 @pytest.mark.happy
@@ -270,6 +318,13 @@ def test_read_grok_build_permissions_never_buffers_or_repeats_text(
         bufferings.append(buffering)
         return real_fdopen(fd, mode, buffering, *args, **kwargs)  # type: ignore[arg-type]
 
+    def fail_classifier(*_args: object, **_kwargs: object) -> str:
+        pytest.fail("reader must classify rules from stream state without materializing rule text")
+
+    import vigil.readers.grok_build_permissions as gb_mod
+
+    monkeypatch.setattr(gb_mod, "group_grok_build_terminal_rule", fail_classifier)
+    monkeypatch.setattr(gb_mod, "group_grok_build_mcp_rule", fail_classifier)
     monkeypatch.setattr(os, "fdopen", spy_fdopen)
     result = read_grok_build_permissions(
         user_permissions_path=perm, user_sandbox_path=tmp_path / "no-sbox.json", project_dirs=[]
@@ -324,14 +379,26 @@ def test_read_grok_build_permissions_bad_sandbox_project_fifo_oversize_and_args(
         read_grok_build_permissions(user_permissions_path=p, user_sandbox_path=p, project_dirs=["x"])  # type: ignore[list-item]
 
     unr = {"value": None, "strength": "unknown", "reason": "unreadable"}
-    bad_sbox = tmp_path / "bad-sbox.json"
-    bad_sbox.write_text('{"enabled": "yes"}', encoding="utf-8")
-    assert (
-        read_grok_build_permissions(
-            user_permissions_path=tmp_path / "no-p.json", user_sandbox_path=bad_sbox, project_dirs=[]
-        )["permissions.agent.sandbox"]
-        == unr
-    )
+    for bad_sb_raw in (
+        b'{"enabled": "yes"}',
+        b'{"type": 123}',
+        b'{"read": ["/synthetic/a"]}',
+        b'{"write": "bad"}',
+        b'{"filesystem": []}',
+        b'{"additionalReadPaths": "not-array"}',
+        b'{"additionalReadPaths": [1]}',
+        b'{"network": 123}',
+        b'{"network_policy": true}',
+        b'{"privateTmp": "yes"}',
+    ):
+        bad_sbox = tmp_path / "bad-sbox.json"
+        bad_sbox.write_bytes(bad_sb_raw)
+        assert (
+            read_grok_build_permissions(
+                user_permissions_path=tmp_path / "no-p.json", user_sandbox_path=bad_sbox, project_dirs=[]
+            )["permissions.agent.sandbox"]
+            == unr
+        )
 
     fifo = tmp_path / "s.fifo"
     os.mkfifo(fifo)
@@ -364,8 +431,22 @@ def test_read_grok_build_permissions_bad_sandbox_project_fifo_oversize_and_args(
         "coverage": "partial",
         "missing": ["unreadable"],
     }
-    assert res_mix["permissions.agent.rule_sets"]["missing"] == ["held-in-vendor-account", "unreadable"]
-    assert res_mix["permissions.agent.sandbox"] == {
+    assert res_mix["permissions.agent.rule_sets"]["missing"] == [
+        "held-in-vendor-account",
+        "undocumented-by-vendor",
+        "unreadable",
+    ]
+    assert res_mix["permissions.agent.sandbox"] == unr
+
+    # Explicit user sandbox off + unreadable project + explicit project on -> some-sessions with unreadable gap
+    u_off = tmp_path / "u-off-sbox.json"
+    _write_json(u_off, {"enabled": False})
+    res_diff_unr = read_grok_build_permissions(
+        user_permissions_path=user_perm,
+        user_sandbox_path=u_off,
+        project_dirs=[proj_bad, proj_ok],
+    )
+    assert res_diff_unr["permissions.agent.sandbox"] == {
         "value": "some-sessions",
         "strength": "exact",
         "basis": ["settings-file"],
