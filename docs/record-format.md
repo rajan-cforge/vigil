@@ -437,7 +437,7 @@ vigil scan --omit project-paths,server-names
 | `variable-names` | Names of environment variables that hold a credential in a settings file, and names passed to tool servers |
 | `profile-names` | Credential profile, context and key-file names |
 | `account-names` | The accounts an agent is signed in to |
-| `unrecognised-names` | Bundle identifiers and package names of installed items the registry does not know |
+| `unrecognised-names` | Bundle identifiers and package names of installed items the registry does not know, and the names in `possible_tools`, written `[omitted]` |
 | `rule-shapes` | `rule_sets[].rule_shapes` ("Reduced shapes") |
 | `server-programs` | `connections.tool_servers[].program` ("Reduced shapes") |
 | `evidence` | Every `evidence` field ("Evidence") |
@@ -487,6 +487,7 @@ the reader knows, is a defect in the writer and is an invalid value. The four co
 | `ai_agent.type_id` / `type` | `0` / `Unknown`, `1` / `Native`, `2` / `LangChain`, `3` / `AutoGen`, `4` / `CrewAI`, `99` / the framework's name |
 | `install.kind` | `app`, `native-program`, `package`, `browser-extension`, `editor-extension`, `built-in-feature` |
 | `install.state` | `ok`, `cannot-start`, `incomplete` |
+| `possible_tools.signal` | `tool-server-config`, `known-vendor-signature`, `background-service` |
 | `install.source` | `vendor-download`, `app-store`, `package-manager`, `browser-store`, `loaded-unpacked`, `built-in` |
 | `install.signature` | `signed-and-intact`, `signed-intact-unsealed-extras`, `signed-and-broken`, `unsigned`. Left out where the install has nothing that can be signed: a browser extension, or a package with no native program in it |
 | `starting_mode` | `manual`, `accept-edits`, `plan`, `auto`, `bypass`, `dont-ask`, `other` |
@@ -693,6 +694,7 @@ the scan did not observe.
 | `unreadable_processes` | Answer: count |
 | `unattributed_runtime_processes` | Answer: count of interpreter processes (node, python) no reader could tie to an agent |
 | `unrecognised` | Answer whose value is `{apps, browser_extensions, editor_extensions, packages}`: counts of installed items the registry does not know |
+| `possible_tools` | Answer: the unlisted-tool sweep's "possible AI tools, not assessed" (owner, 2026-12-04), a list of `{name, signal}`: the name found and what found it. Not assessed: nothing about such a tool is claimed beyond that it was found. Coverage says what the sweep could not search |
 | `not_installed` | Answer: registry ids looked for and not found. Absence is a checked fact, so it is written |
 | `item_count` | Plain count of the item records that follow |
 | `item_refused` | Plain sorted list of the registry ids whose item records were built but refused by the writer's line validator, `[]` when none. A refused item is a Vigil defect, and the report names it rather than leaving it absent |
@@ -793,6 +795,23 @@ Limits, so a hostile or broken file cannot exhaust the reader:
 | String length | 512 characters for `tier_reason`; 1,024 for a path (a project reference, a `rule_sets` reference, `evidence[].file`); 120 for every other string | The value is shown as "invalid value" and counted |
 
 The scan writes within the same limits and fails its own run if it would exceed one.
+
+## Finding severity
+
+Both reports rank each finding by this fixed table (owner, 2026-12-04), so the same machine always gets the same
+rank. Highest matching rank wins.
+
+| Rank | When |
+|---|---|
+| Critical | The agent can run any command without asking (bypass mode in force, or `unrestricted-shell` or `interpreter-or-shell` in force) **and** a long-lived credential is in reach (cloud key, SSH key without passphrase, token in a settings file). Or a port listening on every interface or on a network address. |
+| High | Any of those permissions without a credential in reach; a token written in a settings file; a file rule on the home folder or a credential folder; bypass previously accepted. |
+| Medium | `runs-other-commands` or `package-runner-or-installer` rules; tool servers from outside the registry or a known marketplace; sandbox off; no managed policy. |
+| Low | Narrow rules only; credentials in reach but protected (system keychain, passphrase). |
+| Not checked | Every gap, with its reason. Never ranked as safe, never counted as zero. |
+
+Rules: "in force" means `widest_in_force`, which includes bypass mode, not `widest_configured`. An
+unknown input never lowers a rank; the finding shows the rank it would have if the unknown were the
+worst case, marked "unconfirmed: <reason>".
 
 ## Round trip: a test machine's inventory filled in by hand
 
@@ -1366,6 +1385,7 @@ found" from "not looked at".
   "unreadable_processes": {"value": 0, "strength": "exact", "basis": ["process-table"]},
   "unattributed_runtime_processes": {"value": 2, "strength": "exact", "basis": ["process-table"]},
   "unrecognised": {"value": {"apps": 14, "browser_extensions": 5, "editor_extensions": 4, "packages": 31}, "strength": "exact", "basis": ["file-metadata", "browser-profile", "package-metadata"], "coverage": "partial", "missing": ["unreadable"]},
+  "possible_tools": {"value": [{"name": "example-notes-server", "signal": "tool-server-config"}], "strength": "exact", "basis": ["file-metadata"], "coverage": "complete"},
   "not_installed": {"value": ["example-meeting-assistant", "example-other-cli"], "strength": "exact", "basis": ["file-metadata", "process-table"], "coverage": "complete"},
   "item_count": 7,
   "item_refused": []

@@ -224,3 +224,38 @@ def test_product_answers_takes_a_clock_that_is_not_a_number(tmp_path: Path) -> N
     machine["now"] = "noon"
     agent = Agent(id="antigravity-cli", name="Antigravity CLI", known=True, installed=TriValue(Tri.YES))
     assert "activity.tool_uses" in product_answers(agent, machine, machine["roots"], {})
+
+
+@pytest.mark.happy
+def test_write_scan_writes_the_unlisted_sweep_as_possible_tools(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The sweep runs and its result is the scan record's possible_tools, with its reader state."""
+    from vigil import scan
+    from vigil.discovery import PossibleTool, UnlistedSweep
+
+    found = UnlistedSweep((PossibleTool("example-notes-server", "tool-server-config"),), ("not-looked-at",))
+    monkeypatch.setattr(scan, "sweep_unlisted", lambda *_args, **_kwargs: found)
+    first = _scan(tmp_path, _every_product(tmp_path))[0]
+    assert first["possible_tools"] == {
+        "value": [{"name": "example-notes-server", "signal": "tool-server-config"}],
+        "strength": "exact",
+        "basis": ["file-metadata"],
+        "coverage": "partial",
+        "missing": ["not-looked-at"],
+    }
+    assert first["scan_coverage"]["readers"]["unlisted-sweep"] == {"state": "ran"}
+
+
+@pytest.mark.unhappy
+def test_write_scan_records_a_failed_sweep(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A sweep that raises leaves possible_tools unknown, unreadable, and the reader failed."""
+    from vigil import scan
+
+    def broken(*_args: object, **_kwargs: object) -> object:
+        raise OSError("broken sweep")
+
+    monkeypatch.setattr(scan, "sweep_unlisted", broken)
+    first = _scan(tmp_path, _every_product(tmp_path))[0]
+    assert first["possible_tools"] == {"value": None, "strength": "unknown", "reason": "unreadable"}
+    assert first["scan_coverage"]["readers"]["unlisted-sweep"] == {"state": "failed", "reason": "unreadable"}

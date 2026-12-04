@@ -954,3 +954,11 @@ def test_write_record_keeps_the_keys_after_one_it_leaves_out(product: Product, t
     fields["permissions.agent.rule_sets"] = {"evidence": rule_sets["evidence"], **rule_sets}
     item = _lines(_write(product, tmp_path, [(uid, entry, fields)], omit=["evidence"]))[1]
     assert item["permissions"]["agent"]["rule_sets"]["value"] == rule_sets["value"]
+
+
+@pytest.mark.happy
+def test_write_record_omits_possible_tool_names_with_unrecognised_names(product: Product, tmp_path: Path) -> None:
+    """The scan record's possible tools keep their signal; their names are [omitted] with unrecognised-names."""
+    first = _lines(_write(product, tmp_path, [_agent(2)], omit=["unrecognised-names"]))[0]
+    assert [tool["name"] for tool in first["possible_tools"]["value"]] == ["[omitted]"]
+    assert first["possible_tools"]["value"][0]["signal"] == "tool-server-config"
