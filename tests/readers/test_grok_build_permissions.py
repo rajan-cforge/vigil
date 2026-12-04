@@ -161,7 +161,7 @@ def test_read_grok_build_permissions_reads_user_project_sandbox_and_validates(tm
         user_perm,
         {
             "terminalAllowlist": ["git status", "git status", "node *"],
-            "mcpAllowlist": ["github", "github/get_pr"],
+            "mcpAllowlist": ["github", "github", "github/get_pr"],
             "autoRun": {
                 "allow_instructions": "allow running unit tests",
                 "block_instructions": ["never push", "never push"],
@@ -240,11 +240,11 @@ def test_read_grok_build_permissions_reads_user_project_sandbox_and_validates(tm
     record["permissions"]["agent"]["widest_configured"] = result["permissions.agent.widest_configured"]
     assert validate_line(json.dumps(record)) == []
 
-    # Sandbox all on
+    # Sandbox all on (and matching project sandbox == on)
     on_sbox = tmp_path / "on-sbox.json"
     _write_json(on_sbox, {"enabled": True})
     on_res = read_grok_build_permissions(
-        user_permissions_path=tmp_path / "no-p.json", user_sandbox_path=on_sbox, project_dirs=[]
+        user_permissions_path=tmp_path / "no-p.json", user_sandbox_path=on_sbox, project_dirs=[p2]
     )
     assert on_res["permissions.agent.sandbox"]["value"] == "on"
 
