@@ -198,14 +198,16 @@ def _read_project_rule_sets(
 
 def read_claude_code_rules(
     *,
-    managed_path: Path,
+    managed_path: Path | None = None,
     user_path: Path,
     home: Path | None = None,
     project_dirs: Sequence[Path] | None = None,
 ) -> dict[str, dict[str, object]]:
     """Read Claude Code's managed, user, project, and local settings into rule-set answers."""
-    if not isinstance(managed_path, Path) or not isinstance(user_path, Path):
-        raise TypeError("managed_path and user_path must be Path instances")
+    if managed_path is not None and not isinstance(managed_path, Path):
+        raise TypeError("managed_path must be a Path or None")
+    if not isinstance(user_path, Path):
+        raise TypeError("user_path must be a Path")
     if home is not None and not isinstance(home, Path):
         raise TypeError("home must be a Path or None")
     if project_dirs is not None and (
@@ -215,8 +217,11 @@ def read_claude_code_rules(
     ):
         raise TypeError("project_dirs must be a sequence of Path instances or None")
 
-    dropin_failed, dropins = _list_managed_dropins(managed_path.parent / _MANAGED_DROPIN_DIRNAME)
-    managed_failed, managed_entry = _build_rule_set("managed", [managed_path, *dropins], home=home)
+    if managed_path is None:
+        dropin_failed, managed_failed, managed_entry = False, False, None
+    else:
+        dropin_failed, dropins = _list_managed_dropins(managed_path.parent / _MANAGED_DROPIN_DIRNAME)
+        managed_failed, managed_entry = _build_rule_set("managed", [managed_path, *dropins], home=home)
     user_failed, user_entry = _build_rule_set("user", [user_path], home=home)
 
     if project_dirs is None:
@@ -246,7 +251,7 @@ def read_claude_code_rules(
         }
 
     missing: list[str] = []
-    if project_dirs is None:
+    if managed_path is None or project_dirs is None:
         missing.append(_UNLOOKED_REASON)
     if unreadable:
         missing.append("unreadable")

@@ -288,14 +288,16 @@ def _unknown(reason: str) -> dict[str, object]:
 
 def read_claude_code_modes(
     *,
-    managed_path: Path,
+    managed_path: Path | None = None,
     user_path: Path,
     project_dirs: Sequence[Path] | None = None,
     remote_managed_path: Path | None = None,
 ) -> dict[str, dict[str, object]]:
     """Read Claude Code's managed_settings, sandbox, bypass_available, and bypass_previously_accepted."""
-    if not isinstance(managed_path, Path) or not isinstance(user_path, Path):
-        raise TypeError("managed_path and user_path must be Path instances")
+    if managed_path is not None and not isinstance(managed_path, Path):
+        raise TypeError("managed_path must be a Path or None")
+    if not isinstance(user_path, Path):
+        raise TypeError("user_path must be a Path")
     if remote_managed_path is not None and not isinstance(remote_managed_path, Path):
         raise TypeError("remote_managed_path must be a Path or None")
     if project_dirs is not None and (
@@ -305,7 +307,9 @@ def read_claude_code_modes(
     ):
         raise TypeError("project_dirs must be a sequence of Path instances or None")
 
-    file_failed, file_managed = _merge_managed_files(managed_path)
+    file_failed, file_managed = (
+        _merge_managed_files(managed_path) if managed_path is not None else (False, _ModeFields())
+    )
     r_status, r_data = _read_mode_file(remote_managed_path) if remote_managed_path is not None else ("missing", None)
     remote_fields = r_data or _ModeFields()
     u_status, u_data = _read_mode_file(user_path)
@@ -321,6 +325,8 @@ def read_claude_code_modes(
         managed_answer = _answer("yes")
     elif any_managed_unreadable:
         managed_answer = _unknown("unreadable")
+    elif managed_path is None:
+        managed_answer = _unknown("not-looked-at")
     else:
         managed_answer = _answer("no", ["held-in-vendor-account", "not-looked-at"])
 
