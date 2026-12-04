@@ -102,6 +102,9 @@ def _instance(line: dict, instance: dict) -> list[str]:
         problems.append(
             f"{_I}.dropped_in_starting_mode: written exactly when the starting mode is known and not bypass"
         )
+    dropped_answer = instance.get("dropped_in_starting_mode")
+    if isinstance(dropped_answer, dict) and dropped_answer.get("strength") != "likely":
+        problems.append(f"{_I}.dropped_in_starting_mode: always likely")
     dropped = _dig(instance, "dropped_in_starting_mode.value")
     if without_range or not isinstance(dropped, dict):
         return problems
@@ -132,10 +135,17 @@ def _rule_sets(line: dict) -> list[str]:
         if sum(_count(n) for n in (groups if isinstance(groups, dict) else {}).values()) != rule_set.get("allow"):
             problems.append("permissions.agent.rule_sets.value[].groups: counts do not add up to the allow count")
     known = {_set_name(rule_set) for rule_set in sets}
+    sets_partial = _dig(line, "permissions.agent.rule_sets.coverage") == "partial"
     for instance in _maps(_dig(line, "run.instances.value")):
         references = instance.get("rule_sets")
-        if not isinstance(references, list) or any(not isinstance(n, str) or n not in known for n in references):
+        if not isinstance(references, list) or any(not isinstance(n, str) for n in references):
             problems.append(f"{_I}.rule_sets: names a rule set the record does not carry")
+            continue
+        unread = [name for name in references if name not in known]
+        if unread and not sets_partial:
+            problems.append(f"{_I}.rule_sets: names a rule set the record does not carry")
+        elif unread and _dig(instance, "widest_in_force.strength") != "unknown":
+            problems.append(f"{_I}.widest_in_force: unknown when a rule set it names was not read")
     configured = _dig(line, "permissions.agent.widest_configured")
     if isinstance(configured, dict) and configured.get("strength") != "unknown":
         if configured.get("strength") != _dig(line, "permissions.agent.rule_sets.strength"):
@@ -172,6 +182,8 @@ def _shapes(line: dict, included: list) -> list[str]:
             if shape.get("tool") == "tool-server":
                 if not isinstance(program, str) or program not in servers:
                     problems.append(f"{_SHAPES}[].program: a tool-server rule carries a server's name")
+            elif "program" in shape and shape.get("tool") != "shell":
+                problems.append(f"{_SHAPES}[].program: only on a shell or tool-server rule")
             elif program not in (None, "[other]") and not (isinstance(program, str) and _PROGRAM.fullmatch(program)):
                 problems.append(f"{_SHAPES}[].program: breaks the character rule and is not [other]")
         for name in ("allow", "ask", "deny"):
