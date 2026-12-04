@@ -148,3 +148,31 @@ def test_listening_answers_records_partial_coverage_for_unreadable_and_unattribu
         "coverage": "partial",
         "missing": ["cannot-be-known-from-disk", "not-looked-at", "unreadable"],
     }
+
+
+@pytest.mark.happy
+def test_snapshot_listeners_retains_owning_pid_and_specific_address_scope(monkeypatch):
+    _api(
+        monkeypatch,
+        table=_fds((4, 2)),
+        sockets={4: _socket(8123, b"\xc0\x00\x02\x01")},
+        starts=(200, 200, 200, 200),
+    )
+    snapshot = exposure.snapshot_listeners(_running(_match(31), _match(32)))
+
+    assert snapshot.listeners == (
+        exposure.Listener(31, 8123, "specific-address"),
+        exposure.Listener(32, 8123, "specific-address"),
+    )
+    assert snapshot.missing == ()
+
+
+@pytest.mark.unhappy
+def test_snapshot_listeners_keeps_unidentified_and_saturated_processes_unknown(monkeypatch):
+    calls = _api(monkeypatch, table=b"", saturated=True, starts=(200,))
+
+    snapshot = exposure.snapshot_listeners(_running(_match(), _match(32, started_at=None)))
+
+    assert snapshot.listeners is None
+    assert set(snapshot.missing) == {"unreadable", "not-looked-at"}
+    assert calls == [(31, 3), (31, 1)]
