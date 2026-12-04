@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 
+import vigil.discovery as discovery
 from vigil.discovery import Roots, sweep_unlisted
 from vigil.registry import RegistryEntry
 
@@ -133,3 +134,64 @@ def test_sweep_unlisted_records_a_launchagents_folder_gap(tmp_path, scope, shape
 
     assert [(hit.name, hit.signal) for hit in result.hits] == [("Different App", "known-vendor-signature")]
     assert result.missing == (reason,)
+
+
+@pytest.mark.unhappy
+def test_sweep_unlisted_limits_each_hidden_folder_independently(tmp_path, monkeypatch):
+    roots = _roots(tmp_path)
+    monkeypatch.setattr(discovery, "_MAX_SWEEP_ENTRIES", 1)
+    noisy = roots.home / ".noisy"
+    noisy.mkdir()
+    for idx in range(3):
+        (noisy / f"fixture-{idx}").touch()
+    for folder in (".first-tool", ".second-tool"):
+        path = roots.home / folder
+        path.mkdir()
+        (path / "mcp.json").touch()
+
+    result = sweep_unlisted((_entry(),), roots, signed_apps={})
+
+    assert [hit.name for hit in result.hits] == ["first-tool", "second-tool"]
+    assert result.missing == ("not-looked-at",)
+
+
+@pytest.mark.unhappy
+def test_sweep_unlisted_never_opens_top_level_cache_folders(tmp_path, monkeypatch):
+    roots = _roots(tmp_path)
+    excluded = {".npm", ".cache", ".cargo", ".rustup", ".gradle", ".m2", ".Trash"}
+    for name in excluded:
+        folder = roots.home / name
+        folder.mkdir()
+        (folder / "mcp_config.json").touch()
+    open_directory = discovery._directory_fd
+
+    def guard(path, *args):
+        if Path(path).name in excluded:
+            pytest.fail("the sweep opened an excluded folder")
+        return open_directory(path, *args)
+
+    monkeypatch.setattr(discovery, "_directory_fd", guard)
+    result = sweep_unlisted((_entry(),), roots, signed_apps={})
+
+    assert result.hits == ()
+    assert result.missing == ("not-looked-at",)
+
+
+@pytest.mark.happy
+def test_sweep_unlisted_uses_tool_name_inside_config_folder(tmp_path):
+    roots = _roots(tmp_path)
+    parent = roots.home / ".config"
+    one = parent / "first-tool"
+    two = parent / "second-tool" / "settings"
+    one.mkdir(parents=True)
+    two.mkdir(parents=True)
+    (one / "mcp.json").touch()
+    (two / "mcp_config.json").touch()
+
+    result = sweep_unlisted((_entry(),), roots, signed_apps={})
+
+    assert [(hit.name, hit.signal) for hit in result.hits] == [
+        ("first-tool", "tool-server-config"),
+        ("second-tool", "tool-server-config"),
+    ]
+    assert result.missing == ()
