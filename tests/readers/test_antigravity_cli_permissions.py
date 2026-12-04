@@ -50,6 +50,8 @@ def test_default_antigravity_cli_settings_path_rejects_non_path() -> None:
         ("unsandboxed(*)", "unrestricted-shell"),
         ("unsandboxed(node *)", "interpreter-or-shell"),
         ("read_file(~/.ssh/*)", "file-rule-on-home-or-credential-location"),
+        ("read_file(~/.ssh/(x))", "file-rule-on-home-or-credential-location"),
+        ("  read_file ( ~/.ssh/(x) )  ", "file-rule-on-home-or-credential-location"),
         ("write_file(/synthetic/home/*)", "file-rule-on-home-or-credential-location"),
         ("write_file(/**)", "file-rule-on-home-or-credential-location"),
         ("read_file(/synthetic/work/app.py)", "ungrouped"),
@@ -68,7 +70,16 @@ def test_group_antigravity_allow_rule_classifies_ag4_actions(rule: str, expected
 
 @pytest.mark.unhappy
 def test_group_antigravity_allow_rule_handles_malformed_and_bad_types() -> None:
-    for malformed in ("", "command(", "unknown(foo)", "mcp()", "read_file()", "unsandboxed(regex:^ls$)"):
+    for malformed in (
+        "",
+        "command(",
+        "command(foo) extra",
+        "bad action(foo)",
+        "unknown(foo)",
+        "mcp()",
+        "read_file()",
+        "unsandboxed(regex:^ls$)",
+    ):
         assert group_antigravity_allow_rule(malformed) == "ungrouped"
     with pytest.raises(TypeError, match=r"^rule must be a string$"):
         group_antigravity_allow_rule(123)  # type: ignore[arg-type]
@@ -173,7 +184,7 @@ def test_read_antigravity_cli_permissions_parses_settings_rules_modes_proxy_and_
         "coverage": "complete",
     }
 
-    record = example(1)
+    record = example(4)
     record["permissions"]["agent"]["managed_settings"] = result["permissions.agent.managed_settings"]
     record["permissions"]["agent"]["sandbox"] = result["permissions.agent.sandbox"]
     record["permissions"]["agent"]["bypass_available"] = result["permissions.agent.bypass_available"]
@@ -183,7 +194,7 @@ def test_read_antigravity_cli_permissions_parses_settings_rules_modes_proxy_and_
     record["credentials"]["in_settings"] = result["credentials.in_settings"]
     assert validate_line(json.dumps(record)) == []
 
-    # Check mode precedence, explicit empty-string manual mode, sandbox with Auto vs non-Auto, and allowNonWorkspaceAccess
+    # Check mode precedence, empty-string manual mode, Auto vs non-Auto sandbox, and allowNonWorkspaceAccess
     unk_nla = {"value": None, "strength": "unknown", "reason": "not-looked-at"}
     likely_off = {
         "value": "off",

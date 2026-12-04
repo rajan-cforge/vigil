@@ -1,31 +1,42 @@
-"""Reader for Antigravity CLI permissions, sandbox, modes, and proxy credentials (AG2-AG6, AG10).
+"""Zero-buffer reader for Antigravity CLI permissions, sandbox, modes, and proxy credentials (AG2-AG6, AG10).
 
-Documented locations and keys (docs/claims.md AG2-AG6, AG10):
+Documented locations and keys (docs/claims.md AG2-AG6, AG10, settings schema):
 - `~/.gemini/antigravity-cli/settings.json` (sparse persistence: absent keys mean defaults);
-- `agentMode` (`auto`, `default`, `accept-edits`, `plan`), `toolPermission` (`request-review`,
-  `proceed-in-sandbox`, `strict`, `always-proceed` overriding `agentMode`),
-  `enableTerminalSandbox` (default `false`), `allowNonWorkspaceAccess` (default `"off"`),
-  `trustedWorkspaces`, `sandboxProxy` (`username`/`password` counted only, never read),
-  and `permissions` (`allow`, `ask`, `deny` of `action(target)` resources).
-- Project and shared rule file locations are undocumented by the vendor (AG5), and enterprise
-  policy controls live in the cloud console (AG10), recorded honestly as partial/unknown gaps.
+- `agentMode` (`auto`, `default`, `""` explicit manual, `accept-edits`, `plan`), `toolPermission`
+  (`request-review`, `proceed-in-sandbox`, `strict`, `always-proceed` overriding `agentMode`),
+  `enableTerminalSandbox` (bool; when absent, Auto enables the sandbox where available so sandbox
+  state stays `unknown` unless an explicit boolean or non-Auto mode determines it),
+  `allowNonWorkspaceAccess` (bool; default `false`), `trustedWorkspaces`, `sandboxProxy`
+  (`username`/`password` counted only), and `permissions` (`allow`, `ask`, `deny` of `action(target)`
+  resources classified from streaming parser state without materializing rule text, INV-A).
+- Project/shared rule files are undocumented (AG5) and enterprise controls live in the cloud (AG10).
 """
 
 from __future__ import annotations
 
-import hashlib
+from collections.abc import Iterator
 from pathlib import Path
 
-from vigil.readers._json_stream import MAX_FILE_BYTES, UNKNOWN_KEY, BadJson, JsonStream, read_json_file
-from vigil.readers.rules import compute_widest_configured, group_allow_rule, group_shell_allow_rule
+from vigil.readers._json_stream import MAX_FILE_BYTES, UNKNOWN_KEY, JsonStream, read_json_file
+from vigil.readers._rule_stream import (
+    classify_file_rule_stream,
+    classify_mcp_rule_stream,
+    classify_shell_rule_stream,
+    stream_json_rule,
+)
+from vigil.readers.rules import compute_widest_configured
 from vigil.record.vocab import VOCABULARIES
 
 SETTINGS_RELPATH = Path(".gemini/antigravity-cli/settings.json")
-_AGENT_MODES = {"auto": "auto", "default": "manual", "accept-edits": "accept-edits", "plan": "plan"}
+_AGENT_MODES = {"": "manual", "auto": "auto", "default": "manual", "accept-edits": "accept-edits", "plan": "plan"}
 _TOOL_PERMS = ("request-review", "proceed-in-sandbox", "strict", "always-proceed")
+_ACTIONS = ("command", "unsandboxed", "read_file", "write_file", "mcp")
 _WIDEST_ORDER = VOCABULARIES["widest_configured"]
-_UNRESTRICTED_TARGETS = frozenset({"*", "**", ":*", "regex:.*", "regex:.+"})
-_MAX_RULE_CHARS = 8192
+_UNRESTRICTED_TARGETS = ("*", "**", ":*", "regex:.*", "regex:.+")
+
+
+class _NoCloseParen(Exception):
+    """Raised internally when an action(target) stream has no closing parenthesis."""
 
 
 def default_antigravity_cli_settings_path(home: Path) -> Path:
@@ -35,46 +46,64 @@ def default_antigravity_cli_settings_path(home: Path) -> Path:
     return home / SETTINGS_RELPATH
 
 
+def _inner_chars(chars: Iterator[str]) -> Iterator[str]:
+    pending_rparen = 0
+    for ch in chars:
+        if ch in " \t\r\n":
+            yield ch
+            continue
+        if ch == ")":
+            pending_rparen += 1
+            continue
+        if pending_rparen:
+            for _ in range(pending_rparen):
+                yield ")"
+            pending_rparen = 0
+        yield ch
+    if pending_rparen == 0:
+        raise _NoCloseParen
+    for _ in range(pending_rparen - 1):
+        yield ")"
+
+
+def _classify_ag_rule_chars(chars: Iterator[str], home: Path | None) -> str:
+    act_cands = _ACTIONS
+    act_pos = 0
+    act_ws = False
+    action: str | None = None
+    for ch in chars:
+        if ch == "(":
+            action = next((a for a in act_cands if len(a) == act_pos), None)
+            break
+        if ch in " \t\r\n":
+            if act_pos > 0:
+                act_ws = True
+        elif act_ws:
+            act_cands = ()
+        else:
+            if act_cands:
+                act_cands = tuple(a for a in act_cands if act_pos < len(a) and a[act_pos] == ch)
+            act_pos += 1
+    if action is None:
+        return "ungrouped"
+    try:
+        inner = _inner_chars(chars)
+        if action in ("command", "unsandboxed"):
+            return classify_shell_rule_stream(inner, unrestricted=_UNRESTRICTED_TARGETS)
+        if action in ("read_file", "write_file"):
+            return classify_file_rule_stream(inner, home=home)
+        return classify_mcp_rule_stream(inner)
+    except _NoCloseParen:
+        return "ungrouped"
+
+
 def group_antigravity_allow_rule(rule: str, *, home: Path | None = None) -> str:
     """Classify an Antigravity CLI `action(target)` allow rule into a record rule group."""
     if not isinstance(rule, str):
         raise TypeError("rule must be a string")
     if home is not None and not isinstance(home, Path):
         raise TypeError("home must be a Path or None")
-    text = rule.strip()
-    if "(" not in text or not text.endswith(")"):
-        return "ungrouped"
-    idx = text.index("(")
-    action = text[:idx].strip()
-    target = text[idx + 1 : -1].strip()
-    if not target:
-        return "ungrouped"
-    if action in ("command", "unsandboxed"):
-        if target in _UNRESTRICTED_TARGETS:
-            return "unrestricted-shell"
-        if target.startswith("regex:"):
-            return "ungrouped"
-        return group_shell_allow_rule(f"Bash({target})")
-    if action in ("read_file", "write_file"):
-        norm = f"//{target.lstrip('/')}" if target.startswith("/") and not target.startswith("//") else target
-        return group_allow_rule(f"Read({norm})", home=home)
-    if action == "mcp":
-        if target in ("*", "**") or "/" not in target or target.endswith(("/*", ":*")):
-            return "whole-tool-server"
-    return "ungrouped"
-
-
-def _read_allow_rule_for_classification(stream: JsonStream) -> tuple[bytes, str]:
-    if stream.ws() != 34:
-        raise BadJson
-    stream._next()  # noqa: SLF001 - consume opening quote for single allow-rule classification
-    digest = hashlib.sha256()
-    chars: list[str] = []
-    while (ch := stream._next_string_char()) is not None:  # noqa: SLF001
-        digest.update(ch.encode("utf-8"))
-        if len(chars) < _MAX_RULE_CHARS:
-            chars.append(ch)
-    return (digest.digest()[:16], "".join(chars))
+    return _classify_ag_rule_chars(iter(rule), home)
 
 
 def _scan_permissions(stream: JsonStream, home: Path | None) -> tuple[int, int, int, dict[str, int]]:
@@ -84,10 +113,9 @@ def _scan_permissions(stream: JsonStream, home: Path | None) -> tuple[int, int, 
     groups: dict[str, int] = {}
 
     def on_allow() -> None:
-        digest, rule_text = _read_allow_rule_for_classification(stream)
+        digest, grp = stream_json_rule(stream, lambda it: _classify_ag_rule_chars(it, home))
         if digest not in allow_seen:
             allow_seen.add(digest)
-            grp = group_antigravity_allow_rule(rule_text, home=home)
             groups[grp] = groups.get(grp, 0) + 1
 
     def on_hash(bucket: set[bytes]) -> None:
@@ -110,10 +138,10 @@ def _scan_permissions(stream: JsonStream, home: Path | None) -> tuple[int, int, 
 
 def _scan_settings(
     stream: JsonStream, home: Path | None
-) -> tuple[str | None, str | None, bool, bool, int, bool, tuple[int, int, int, dict[str, int]]]:
+) -> tuple[str | None, str | None, bool | None, bool, int, bool, tuple[int, int, int, dict[str, int]]]:
     agent_mode: str | None = None
     tool_perm: str | None = None
-    sandbox_on = False
+    sandbox_explicit: bool | None = None
     non_ws = False
     trusted_seen: set[bytes] = set()
     proxy_cred = False
@@ -133,7 +161,7 @@ def _scan_settings(
         trusted_seen.add(stream.hash_string())
 
     def on_root(k: str | object, _ln: int) -> None:
-        nonlocal agent_mode, tool_perm, sandbox_on, non_ws, perms
+        nonlocal agent_mode, tool_perm, sandbox_explicit, non_ws, perms
         if k == "agentMode":
             stream.ws()
             raw = stream.match_string(_AGENT_MODES)
@@ -143,15 +171,9 @@ def _scan_settings(
             raw = stream.match_string(_TOOL_PERMS)
             tool_perm = raw if isinstance(raw, str) else "other"
         elif k == "enableTerminalSandbox":
-            sandbox_on = stream.read_bool()
+            sandbox_explicit = stream.read_bool()
         elif k == "allowNonWorkspaceAccess":
-            byte = stream.ws()
-            if byte in (116, 102):
-                non_ws = stream.read_bool()
-            elif byte == 34:
-                non_ws = stream.match_string(("off",)) is UNKNOWN_KEY
-            else:
-                raise BadJson
+            non_ws = stream.read_bool()
         elif k == "trustedWorkspaces":
             stream.scan_array(on_trusted)
         elif k == "sandboxProxy":
@@ -161,19 +183,17 @@ def _scan_settings(
         else:
             stream.skip_value(1)
 
-    stream.scan_object(
-        (
-            "agentMode",
-            "toolPermission",
-            "enableTerminalSandbox",
-            "allowNonWorkspaceAccess",
-            "trustedWorkspaces",
-            "sandboxProxy",
-            "permissions",
-        ),
-        on_root,
+    keys = (
+        "agentMode",
+        "toolPermission",
+        "enableTerminalSandbox",
+        "allowNonWorkspaceAccess",
+        "trustedWorkspaces",
+        "sandboxProxy",
+        "permissions",
     )
-    return (agent_mode, tool_perm, sandbox_on, non_ws, len(trusted_seen), proxy_cred, perms)
+    stream.scan_object(keys, on_root)
+    return (agent_mode, tool_perm, sandbox_explicit, non_ws, len(trusted_seen), proxy_cred, perms)
 
 
 def _unknown(reason: str) -> dict[str, object]:
@@ -207,11 +227,12 @@ def read_antigravity_cli_permissions(
         }
 
     if parsed is None:
+        agent_mode = tool_perm = sandbox_explicit = None
         rule_sets: list[dict[str, object]] = []
-        sandbox_on = non_ws = proxy_cred = False
+        non_ws = proxy_cred = False
         trusted_count = 0
     else:
-        agent_mode, tool_perm, sandbox_on, non_ws, trusted_count, proxy_cred, perms = parsed
+        agent_mode, tool_perm, sandbox_explicit, non_ws, trusted_count, proxy_cred, perms = parsed
         allow_n, ask_n, deny_n, groups = perms
         if tool_perm == "always-proceed":
             default_mode = "bypass"
@@ -232,6 +253,25 @@ def read_antigravity_cli_permissions(
             }
         ]
 
+    if sandbox_explicit is not None:
+        sandbox_ans: dict[str, object] = {
+            "value": "on" if sandbox_explicit else "off",
+            "strength": "exact",
+            "basis": ["settings-file"],
+            "coverage": "partial",
+            "missing": ["held-in-vendor-account"],
+        }
+    elif tool_perm in ("always-proceed", "strict") or agent_mode in ("manual", "accept-edits", "plan"):
+        sandbox_ans = {
+            "value": "off",
+            "strength": "likely",
+            "basis": ["settings-file", "vendor-documentation"],
+            "coverage": "partial",
+            "missing": ["held-in-vendor-account"],
+        }
+    else:
+        sandbox_ans = _unknown("not-looked-at")
+
     widest = compute_widest_configured(
         rule_sets,
         strengths=("exact",),
@@ -247,13 +287,7 @@ def read_antigravity_cli_permissions(
     in_settings = [{"kind": "password-like-in-settings", "count": 1, "scope": "user"}] if proxy_cred else []
     return {
         "permissions.agent.managed_settings": managed,
-        "permissions.agent.sandbox": {
-            "value": "on" if sandbox_on else "off",
-            "strength": "exact",
-            "basis": ["settings-file"],
-            "coverage": "partial",
-            "missing": ["held-in-vendor-account"],
-        },
+        "permissions.agent.sandbox": sandbox_ans,
         "permissions.agent.bypass_available": {
             "value": "yes",
             "strength": "exact",
