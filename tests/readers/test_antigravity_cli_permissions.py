@@ -139,6 +139,7 @@ def test_read_antigravity_cli_permissions_parses_settings_rules_modes_proxy_and_
                 "allow": ["command(python3 *)", "command(python3 *)", "mcp(docs)", "write_file(~/.aws/*)"],
                 "ask": ["command(rm *)"],
                 "deny": ["command(sudo *)", "command(sudo *)"],
+                "extra": 1,
             },
             "ignored": {"nested": [1, True, None, "x"]},
         },
@@ -207,6 +208,20 @@ def test_read_antigravity_cli_permissions_parses_settings_rules_modes_proxy_and_
     _write_json(non_ws, {"allowNonWorkspaceAccess": "on"})
     r_nws = read_antigravity_cli_permissions(settings_path=non_ws)
     assert r_nws["permissions.agent.widest_configured"]["value"] == "file-rule-on-home-or-credential-location"
+
+    # Boolean allowNonWorkspaceAccess with already-wider unrestricted-shell + oversized rule (> 8192 chars)
+    wider_nws = tmp_path / "wider-nws.json"
+    _write_json(
+        wider_nws,
+        {
+            "allowNonWorkspaceAccess": True,
+            "sandboxProxy": {"username": "", "password": ""},
+            "permissions": {"allow": ["command(*)", "read_url(" + "a" * 9000 + ")"]},
+        },
+    )
+    r_wider = read_antigravity_cli_permissions(settings_path=wider_nws)
+    assert r_wider["permissions.agent.widest_configured"]["value"] == "unrestricted-shell"
+    assert r_wider["credentials.in_settings"]["value"] == []
 
 
 @pytest.mark.happy
