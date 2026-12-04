@@ -15,11 +15,17 @@ from fnmatch import fnmatchcase
 from pathlib import Path
 
 from vigil.discovery._launchd import _metadata, _MetadataNotRead
+from vigil.discovery._manifest import _manifest_fields
 from vigil.registry import JOIN_EXACT, Agent, Component, RegistryEntry, Tri, TriValue
 
 _PATH_KINDS = {"native-program": stat.S_ISREG, "package": stat.S_ISDIR}
 _SUPPORTED_KINDS = {"app", *_PATH_KINDS}
 _APP_SEARCH_DEPTH = 2  # The application folder itself is at depth zero.
+_CHROMIUM_STORES = ("Google/Chrome", "Chromium", "Microsoft Edge", "BraveSoftware/Brave-Browser")
+_EDITOR_STORES = (".vscode/extensions", ".vscode-insiders/extensions")
+_CHROMIUM_ID = re.compile(r"[a-p]{32}")
+_EDITOR_ID = re.compile(r"[a-z0-9-]+\.[a-z0-9-]+", re.ASCII | re.IGNORECASE)
+_VERSION = re.compile(r"[0-9][A-Za-z0-9._+-]{0,63}")
 
 
 @dataclass(frozen=True)
@@ -313,10 +319,118 @@ def _installed(found: bool, helpers: bool, searched: bool, search: _Search) -> T
     return TriValue(Tri.NO)
 
 
+def _fields(path: Path, keys: set[str], search: _Search) -> dict[str, str] | None:
+    try:
+        return _manifest_fields(path, keys)
+    except (OSError, ValueError):
+        search.unreadable = True
+        return None
+
+
+def _version_field(value: str, search: _Search) -> str | None:
+    if _VERSION.fullmatch(value):
+        return value
+    search.unreadable = True
+    return None
+
+
+def _extension_dir(directory: Path, search: _Search) -> bool:
+    try:
+        mode = directory.lstat().st_mode
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    except OSError:
+        search.unreadable = True
+        return False
+    if stat.S_ISLNK(mode):
+        search.unsearched = True
+        return False
+    return stat.S_ISDIR(mode)
+
+
+def _extension_children(directory: Path, search: _Search) -> Iterator[Path]:
+    if _extension_dir(directory, search):
+        for child in search.children(directory):
+            if _extension_dir(child, search):
+                yield child
+
+
+def _extensions(entry: RegistryEntry, roots: Roots, search: _Search) -> Iterator[tuple[Path, str]]:
+    if entry.install_kind == "browser-extension":
+        ids = {identifier for identifier in entry.extension_ids if _CHROMIUM_ID.fullmatch(identifier)}
+        search.unsearched |= len(ids) != len(set(entry.extension_ids))
+        if not ids:
+            return
+        for store in _CHROMIUM_STORES:
+            for profile in _extension_children(roots.home / "Library/Application Support" / store, search):
+                extensions = profile / "Extensions"
+                if not _extension_dir(extensions, search):
+                    continue
+                for identifier in sorted(ids):
+                    for version_dir in _extension_children(extensions / identifier, search):
+                        fields = _fields(version_dir / "manifest.json", {"id", "version"}, search)
+                        if fields is not None and fields.get("id", identifier) == identifier:
+                            version = _version_field(fields.get("version", ""), search)
+                            if version is not None:
+                                yield version_dir, version
+        return
+
+    ids = {identifier.lower() for identifier in entry.extension_ids if _EDITOR_ID.fullmatch(identifier)}
+    search.unsearched |= any(not _EDITOR_ID.fullmatch(identifier) for identifier in entry.extension_ids)
+    if not ids:
+        return
+    for store in _EDITOR_STORES:
+        for directory in _extension_children(roots.home / store, search):
+            fields = _fields(directory / "package.json", {"publisher", "name", "version"}, search)
+            if fields is None:
+                continue
+            identifier = f"{fields.get('publisher', '')}.{fields.get('name', '')}"
+            if not _EDITOR_ID.fullmatch(identifier):
+                search.unreadable = True
+            elif identifier.lower() in ids:
+                version = _version_field(fields.get("version", ""), search)
+                if version is not None:
+                    yield directory, version
+
+
+def _package_version(path: Path, template: str, search: _Search) -> tuple[bool, str | None]:
+    parts = Path(template).parts
+    if "node_modules" in parts:
+        package = parts[parts.index("node_modules") + 1 :]
+        expected = "/".join(package) if package else path.name
+        fields = _fields(path / "package.json", {"name", "version"}, search)
+        if fields is None:
+            return False, None
+        name = fields.get("name", "")
+        if not re.fullmatch(r"(?:@[a-z0-9._-]+/)?[a-z0-9._-]+", name):
+            search.unreadable = True
+            return False, None
+        if not fnmatchcase(name, expected):
+            return False, None
+        version = _version_field(fields.get("version", ""), search)
+        return version is not None, version
+    if "Cellar" in parts:
+        version = _version_field(path.name, search)
+        return version is not None, version
+    if "pipx" in parts and "venvs" in parts:
+        versions = []
+        for metadata, mode in search.expand(path, ("lib", "python*", "site-packages", "*.dist-info")):
+            if not stat.S_ISDIR(mode):
+                continue
+            name, _, value = metadata.name.removesuffix(".dist-info").partition("-")
+            if re.sub(r"[-_.]+", "-", name.lower()) == re.sub(r"[-_.]+", "-", path.name.lower()):
+                version = _version_field(value, search)
+                if version:
+                    versions.append(version)
+        return bool(versions), max(versions, key=_version_key, default=None)
+    return True, None
+
+
 def _discover_entry(
     entry: RegistryEntry, roots: Roots, bundles: dict[str, list[_Bundle]], app_search: _Search, jobs: _LaunchJobs
 ) -> Agent:
-    search = _Search(unsearched=bool(entry.extension_ids))
+    extension = entry.install_kind in ("browser-extension", "editor-extension")
+    search = _Search(unsearched=bool(entry.extension_ids) and not extension)
     anchors: dict[Path, None] = {}
     components: dict[tuple[str, Path], Component] = {}
     versions: list[str] = []
@@ -344,11 +458,25 @@ def _discover_entry(
         searched = bool(entry.paths)
         search.unsearched |= bool(entry.bundle_ids)
         is_install = _PATH_KINDS[entry.install_kind]
-        for path, mode in _template_paths(entry.paths, roots, search):
-            if is_install(mode):
+        for template in entry.paths:
+            for path, mode in _template_paths((template,), roots, search):
+                if not is_install(mode):
+                    continue
+                if entry.install_kind == "package":
+                    matches, version = _package_version(path, template, search)
+                    if not matches:
+                        continue
+                    if version is not None:
+                        versions.append(version)
                 found = True
                 anchors[path] = None
                 components[entry.install_kind, path] = _component(entry, path, entry.install_kind, "install path")
+    elif extension and entry.extension_ids:
+        searched = True
+        for path, version in _extensions(entry, roots, search):
+            found = True
+            versions.append(version)
+            components[entry.install_kind, path] = _component(entry, path, entry.install_kind, "extension manifest")
 
     if entry.install_kind in _SUPPORTED_KINDS:
         for path, mode in _template_paths(entry.helper_paths, roots, search):
