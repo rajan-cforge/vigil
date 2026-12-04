@@ -61,7 +61,7 @@ CLAIM_VERDICTS = {
     "AG3": "CONFIRMED",
     "AG4": "CONFIRMED",
 }
-WEAK_VERDICTS = ("PARTLY", "NOT READ", "not reproduced here", "lead")
+WEAK_VERDICTS = ("PARTLY", "NOT READ", "not reproduced here", "lead", "OBSERVED", "CONFIRMED, in part")
 ANCHORS = 22
 
 TEAM_IDS = {
@@ -235,3 +235,11 @@ def test_known_agents_register_the_antigravity_cli_on_its_documented_binary_only
     assert entry.tier_claims == ("AG3", "AG4") and not entry.tier_provisional
     assert not any(".gemini" in p for e in KNOWN_AGENTS for p in (*e.paths, *e.helper_paths))
     assert not {"antigravity-app", "antigravity-ide"} & set(by_slug())
+
+
+@pytest.mark.happy
+def test_known_agents_count_observed_and_partly_confirmed_rows_as_weak():
+    """Owner, 2026-12-04: a row read only on disk, or confirmed in part, makes a tier that cites it provisional."""
+    for verdict in ("OBSERVED on disk; UNDOCUMENTED by the vendor", "CONFIRMED, in part"):
+        assert any(word in verdict for word in WEAK_VERDICTS)
+    assert not any(word in "CONFIRMED" for word in WEAK_VERDICTS)
