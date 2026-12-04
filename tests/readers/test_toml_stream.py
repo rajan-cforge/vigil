@@ -67,6 +67,7 @@ def test_scan_toml_emits_only_canonical_fields_and_allowlisted_literals(tmp_path
         (("sandbox_workspace_write", "network_access"), True),
     ]
     assert facts[1].groups == facts[2].groups == facts[3].groups
+    assert [fact.form for fact in facts] == ["string", "header", "bare", "string", "bare"]
     assert "invented" not in repr(facts)
 
 
@@ -123,6 +124,7 @@ def test_scan_toml_refuses_links_and_nonregular_files(tmp_path):
     [
         b"# comment\r\n  \r\n ignored = {} # final comment",
         b"a = []\nb = [1, 0.5, 0x4f, 2026-01-01T09:00:00Z]\nc = 0",
+        b"n = -inf\np = +nan\nscore = -0.5",
         b"a = ''\n'quoted.key' = 'literal'\n[\"\"]",
         rb'a = "\b\t\n\r\f\u00FF\U0001F607"',
         b"a = '''some ' literal'''\n",
@@ -146,6 +148,8 @@ def test_scan_toml_skips_well_formed_opaque_values(tmp_path, body):
         b'a = """bad\\ x"""',
         b'a = "bad\nquote"',
         b"= 42",
+        b"invalid = +",
+        b"invalid = +true",
         b"[repeated]\n[repeated]",
         b"k." * 32 + b"end = true",
         b'ignored = "' + "ø".encode()[:-1] + b'"',
