@@ -526,3 +526,56 @@ def test_validate_line_reports_item_refused_on_an_item_record(product: Product) 
     line = spec.example(1)
     line["item_refused"] = []
     assert "item_refused: only on the scan record" in product.validate_line(json.dumps(line))
+
+
+# --- credentials.in_reach: protection and loaded_in_agent may each be unknown with a reason code (owner, 2026-12-03).
+_SSH = 1  # the ssh-private-key entry of Example 1's credentials.in_reach
+
+
+@pytest.mark.happy
+@pytest.mark.parametrize("field", ["protection", "loaded_in_agent"])
+@pytest.mark.parametrize("reason", ["unreadable", "not-looked-at", "not-looked-at-needs-consent"])
+def test_validate_line_accepts_an_in_reach_field_that_is_unknown_with_a_reason(
+    product: Product, field: str, reason: str
+) -> None:
+    """The fact could not be read: the field is an unknown answer, and the entry is still written."""
+    line = spec.example(1)
+    line["credentials"]["in_reach"]["value"][_SSH][field] = {"value": None, "strength": "unknown", "reason": reason}
+    assert product.validate_line(json.dumps(line)) == []
+
+
+@pytest.mark.unhappy
+@pytest.mark.parametrize("field", ["protection", "loaded_in_agent"])
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        ({"value": "yes", "strength": "exact", "basis": ["process-table"]}, "a plain value, or an unknown answer"),
+        (["yes"], "a plain value, or an unknown answer"),
+        ({"value": None, "strength": "unknown"}, "an unknown answer needs a reason from the vocabulary"),
+        (
+            {"value": None, "strength": "unknown", "reason": "because"},
+            "an unknown answer needs a reason from the vocabulary",
+        ),
+    ],
+    ids=["known-answer", "a-list", "no-reason", "reason-outside-the-vocabulary"],
+)
+def test_validate_line_reports_an_in_reach_field_that_is_neither_plain_nor_unknown(
+    product: Product, field: str, value: object, expected: str
+) -> None:
+    """Only the unknown form is allowed in place of the plain value; it carries a reason code."""
+    line = spec.example(1)
+    line["credentials"]["in_reach"]["value"][_SSH][field] = value
+    assert [p for p in product.validate_line(json.dumps(line)) if p.endswith(expected)], expected
+
+
+@pytest.mark.unhappy
+@pytest.mark.parametrize("field", ["kind", "count"])
+def test_validate_line_keeps_the_other_in_reach_fields_plain(product: Product, field: str) -> None:
+    """kind and count are never unknown answers: an entry whose kind or count is unknown is not written."""
+    line = spec.example(1)
+    line["credentials"]["in_reach"]["value"][_SSH][field] = {
+        "value": None,
+        "strength": "unknown",
+        "reason": "unreadable",
+    }
+    assert product.validate_line(json.dumps(line)) != []
