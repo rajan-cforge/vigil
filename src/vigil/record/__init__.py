@@ -7,5 +7,14 @@ from __future__ import annotations
 
 from vigil.record.validate import validate_line
 from vigil.record.vocab import RULE_GROUP_PROGRAMS, VOCABULARIES, in_vocabulary
+from vigil.record.write import RecordError, instance_uid, write_record
 
-__all__ = ["RULE_GROUP_PROGRAMS", "VOCABULARIES", "in_vocabulary", "validate_line"]
+__all__ = [
+    "RULE_GROUP_PROGRAMS",
+    "VOCABULARIES",
+    "RecordError",
+    "in_vocabulary",
+    "instance_uid",
+    "validate_line",
+    "write_record",
+]
