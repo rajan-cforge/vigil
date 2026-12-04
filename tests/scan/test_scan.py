@@ -432,3 +432,43 @@ def test_write_scan_turns_a_refused_record_file_into_a_scan_error(tmp_path: Path
         _scan(tmp_path, machine)
     assert str(refused.value) == "the hardware UUID is not in the form macOS prints"
     assert refused.value.__cause__ is None and refused.value.__suppress_context__
+
+
+# --- Codex's review of fbba9b4.
+@pytest.mark.unhappy
+@pytest.mark.parametrize("unsupplied", ["absent", None, 7])
+def test_write_scan_keeps_user_settings_when_no_managed_path_is_supplied(tmp_path: Path, unsupplied: object) -> None:
+    """No managed-settings path: the user's rules still count, and the managed scope is recorded as not looked at."""
+    machine, _program = _plant(tmp_path, ["Bash(*)"])
+    if unsupplied == "absent":
+        del machine["claude_code_managed_settings"]
+    else:
+        machine["claude_code_managed_settings"] = unsupplied
+    lines = _scan(tmp_path, machine)
+    agent = _item(lines, "claude-code")["permissions"]["agent"]
+    assert agent["widest_configured"]["value"] == "unrestricted-shell"
+    for field in ("rule_sets", "widest_configured"):
+        assert agent[field]["coverage"] == "partial" and "not-looked-at" in agent[field]["missing"]
+    assert lines[0]["scan_coverage"]["readers"]["agent-settings"] == {"state": "ran"}
+    assert validate_line(json.dumps(_item(lines, "claude-code"))) == []
+
+
+@pytest.mark.unhappy
+@pytest.mark.parametrize("snapshot", [None, "processes"], ids=["sweep-failed", "wrong-type"])
+def test_write_scan_reports_the_processes_reader_failed_when_its_snapshot_is_unusable(
+    tmp_path: Path, snapshot: object
+) -> None:
+    """A process snapshot that failed or is not a list of processes: the reader row says failed, not ran."""
+    machine, _program = _plant(tmp_path)
+    machine["processes"] = snapshot
+    assert _scan(tmp_path, machine)[0]["scan_coverage"]["readers"]["processes"] == {
+        "state": "failed",
+        "reason": "unreadable",
+    }
+
+
+@pytest.mark.happy
+def test_write_scan_writes_the_activity_window_on_an_agent_record(tmp_path: Path) -> None:
+    """activity.window_days is always written on an agent record, and is always 7."""
+    machine, _program = _plant(tmp_path)
+    assert _item(_scan(tmp_path, machine), "claude-code")["activity"]["window_days"] == 7
