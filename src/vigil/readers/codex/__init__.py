@@ -1,0 +1,258 @@
+"""Codex CLI and ChatGPT Desktop settings evidence."""
+
+from __future__ import annotations
+
+from collections import Counter
+from collections.abc import Sequence
+from hashlib import sha256
+from pathlib import Path
+
+from vigil.readers._toml_stream import _Fact, scan_toml
+from vigil.readers.codex._sessions import _session_evidence
+from vigil.registry import Agent
+
+_IDS = {"codex-cli": "chatgpt-desktop", "chatgpt-desktop": "codex-cli"}
+_MODES = {"read-only": "read-only", "workspace-write": "workspace-write", "danger-full-access": "full-access"}
+_PROFILES = {":read-only": "read-only", ":workspace": "workspace-write", ":danger-full-access": "full-access"}
+_MCP = ("mcp_servers", "*")
+_FIELDS = {
+    ("sandbox_mode",): frozenset(_MODES),
+    ("default_permissions",): frozenset(_PROFILES),
+    ("approval_policy",): frozenset({"on-request", "never", "on-failure"}),
+    ("sandbox_workspace_write", "network_access"): frozenset({True, False}),
+    ("projects",): frozenset(),
+    ("projects", "*", "trust_level"): frozenset({"trusted", "untrusted"}),
+    ("mcp_oauth_credentials_store",): frozenset({"auto", "file", "keyring"}),
+    ("mcp_servers",): frozenset(),
+    _MCP: frozenset(),
+    (*_MCP, "command"): frozenset(),
+    (*_MCP, "url"): frozenset(),
+    (*_MCP, "enabled"): frozenset({True, False}),
+    (*_MCP, "default_tools_approval_mode"): frozenset({"auto", "prompt", "writes", "approve"}),
+    (*_MCP, "tools", "*", "approval_mode"): frozenset({"auto", "prompt", "writes", "approve"}),
+    (*_MCP, "oauth"): frozenset(),
+    (*_MCP, "oauth", "client_secret"): frozenset(),
+    (*_MCP, "env"): frozenset(),
+    (*_MCP, "env", "*"): frozenset(),
+    (*_MCP, "http_headers"): frozenset(),
+    (*_MCP, "http_headers", "*"): frozenset(),
+}
+_TRANSPORTS = (("command", "stdio"), ("url", "streamable-http"))
+_CREDENTIAL_KEYS = {
+    field: frozenset(sha256(name).digest() for name in names)
+    for field, names in {
+        "env": (b"API_KEY", b"ACCESS_TOKEN", b"AUTH_TOKEN", b"CLIENT_SECRET", b"PASSWORD", b"TOKEN"),
+        "http_headers": (b"Authorization", b"authorization", b"Proxy-Authorization", b"X-API-Key", b"x-api-key"),
+    }.items()
+}
+
+
+def _unknown(reason: str) -> dict[str, object]:
+    return {"value": None, "strength": "unknown", "reason": reason}
+
+
+def _answer(
+    value: object, strength: str = "exact", basis: str = "settings-file", missing: set[str] | None = None
+) -> dict[str, object]:
+    answer = {"value": value, "strength": strength, "basis": [basis]}
+    if missing:
+        answer.update(coverage="partial", missing=sorted(missing))
+    elif isinstance(value, (list, dict)):
+        answer["coverage"] = "complete"
+    return answer
+
+
+def _reason(gaps: set[str]) -> str:
+    return next(
+        reason
+        for reason in ("unreadable", "not-looked-at", "held-in-vendor-account", "cannot-be-known-from-disk")
+        if reason in gaps
+    )
+
+
+def _read(path: Path | None) -> tuple[str | None, tuple[_Fact, ...]]:
+    if path is None:
+        return "not-looked-at", ()
+    status, facts = scan_toml(path, _FIELDS)
+    return ("unreadable" if status == "unreadable" else None), facts
+
+
+def _sandbox(layers: Sequence[tuple[str | None, tuple[_Fact, ...]]]) -> dict[str, object]:
+    for key, values in (("default_permissions", _PROFILES), ("sandbox_mode", _MODES)):
+        for gap, facts in reversed(layers):
+            if gap:
+                return _unknown(gap)
+            fact = next((item for item in facts if item.path == (key,)), None)
+            if fact is None:
+                continue
+            if fact.form != "string" or (key == "sandbox_mode" and fact.value not in values):
+                return _unknown("unreadable")
+            if fact.value not in values:
+                return _unknown("cannot-be-known-from-disk")
+            return _answer(values[fact.value], "likely", missing={"not-looked-at", "held-in-vendor-account"})
+    return _unknown("cannot-be-known-from-disk")
+
+
+def _trust(gap: str | None, facts: tuple[_Fact, ...]) -> dict[str, object]:
+    if gap:
+        return _unknown(gap)
+    trust = [fact for fact in facts if fact.path == ("projects", "*", "trust_level")]
+    missing = set()
+    # An inline table may contain additional projects hidden from key selection.
+    for fact in facts:
+        if fact.path == ("projects",) and fact.form != "header":
+            return _unknown("not-looked-at" if fact.form == "table" else "unreadable")
+    if any(fact.value is None for fact in trust):
+        missing.add("unreadable")
+    count = sum(fact.value == "trusted" for fact in trust)
+    return _unknown("unreadable") if missing and not count else _answer(count, missing=missing)
+
+
+def _inventory(
+    layers: Sequence[tuple[str, tuple[str | None, tuple[_Fact, ...]]]], projects_missing: bool
+) -> tuple[dict[str, object], dict[str, object]]:
+    gaps = {"held-in-vendor-account"}
+    if projects_missing:
+        gaps.add("not-looked-at")
+    credential_gaps = set()
+    credentials: Counter[tuple[str, str | None]] = Counter()
+    servers: list[dict[str, str]] = []
+    identities: dict[bytes, int] = {}
+    project_number = 0
+    for scope, (gap, facts) in layers:
+        if scope == "project":
+            project_number += 1
+        project = f"p{project_number}" if scope == "project" else None
+        if gap:
+            gaps.add(gap)
+        grouped: dict[bytes, dict[tuple[str, ...], _Fact]] = {}
+        for fact in facts:
+            if fact.path == ("mcp_servers",) and fact.form != "header":
+                gaps.add("not-looked-at" if fact.form == "table" else "unreadable")
+            if fact.path[:2] == _MCP:
+                suffix = fact.path[2:]
+                if suffix in (("env", "*"), ("http_headers", "*"), ("oauth", "client_secret")):
+                    if fact.form != "string":
+                        credential_gaps.add("unreadable")
+                    elif suffix[0] == "oauth" or fact.groups[1] in _CREDENTIAL_KEYS[suffix[0]]:
+                        credentials[scope, project] += 1
+                    else:
+                        credential_gaps.add("cannot-be-known-from-disk")
+                if suffix in (("env",), ("http_headers",), ("oauth",)) and fact.form != "header":
+                    credential_gaps.add("not-looked-at" if fact.form == "table" else "unreadable")
+                grouped.setdefault(fact.groups[0], {})[suffix] = fact
+
+        for identity, group in grouped.items():
+            declaration = group.get(())
+            if declaration and declaration.form != "header":
+                gaps.add("not-looked-at" if declaration.form == "table" else "unreadable")
+                continue
+            typed_transports = [(group[(key,)].form, label) for key, label in _TRANSPORTS if (key,) in group]
+            enabled = group.get(("enabled",))
+            if len(typed_transports) != 1 or typed_transports[0][0] != "string" or (enabled and enabled.value is None):
+                gaps.add("unreadable")
+                continue
+            number = identities.setdefault(identity, len(identities) + 1)
+            servers.append(
+                {
+                    "name": f"user-defined-{number}",
+                    "scope": scope,
+                    "source": {"user": "user-config", "project": "project-config", "managed": "managed"}[scope],
+                    "transport": typed_transports[0][1],
+                    "enabled": "no" if enabled and enabled.value is False else "yes",
+                }
+            )
+    counts = [
+        {
+            "kind": "token-shaped-in-settings",
+            "count": count,
+            "scope": scope,
+            **({"project": project} if project else {}),
+        }
+        for (scope, project), count in credentials.items()
+    ]
+    credential_gaps.update(gaps)
+    return (
+        _answer(servers, missing=gaps) if servers else _unknown(_reason(gaps)),
+        _answer(counts, "likely", missing=credential_gaps) if counts else _unknown(_reason(credential_gaps)),
+    )
+
+
+def read_codex(
+    agent: Agent,
+    *,
+    user: Path | None = None,
+    system: Path | None = None,
+    managed: Path | None = None,
+    legacy_managed: Path | None = None,
+    profile: Path | None = None,
+    trusted_projects: Sequence[Path] | None = None,
+    sessions: Sequence[Path] | None = None,
+) -> dict[str, dict[str, object]]:
+    """Return Codex-family settings and attributable session answers from caller-selected paths."""
+    if agent.id not in _IDS:
+        return {}
+    user_layer = _read(user)
+    projects = [_read(path) for path in trusted_projects or ()]
+    requirements_status = scan_toml(managed, {})[0] if managed is not None else "not-looked-at"
+    legacy_status, legacy_facts = (
+        scan_toml(legacy_managed, _FIELDS) if legacy_managed is not None else ("not-looked-at", ())
+    )
+    legacy = (legacy_status if legacy_status in ("unreadable", "not-looked-at") else None, legacy_facts)
+    system_layer, profile_layer = _read(system), _read(profile)
+    managed_gaps = {"held-in-vendor-account", "not-looked-at"}
+    if "unreadable" in (requirements_status, legacy_status):
+        managed_gaps.add("unreadable")
+    # Existence of a readable requirements file is evidence even when its keys are opaque.
+    if "read" in (requirements_status, legacy_status):
+        management = _answer("yes", missing=managed_gaps)
+    elif "unreadable" in managed_gaps:
+        management = _unknown("unreadable")
+    elif managed is None or legacy_managed is None:
+        management = _unknown("not-looked-at")
+    else:
+        management = _answer("no", missing=managed_gaps)
+    servers, credentials = _inventory(
+        [
+            ("managed", system_layer),
+            ("managed", legacy),
+            ("user", user_layer),
+            ("user", profile_layer),
+            *(("project", project) for project in projects),
+        ],
+        trusted_projects is None,
+    )
+    project_gaps = {gap for gap, _ in projects if gap}
+    project_answer = (
+        _unknown("not-looked-at")
+        if trusted_projects is None
+        else _answer(
+            {"known": len(projects), "read": len(projects) - sum(gap is not None for gap, _ in projects)},
+            missing=project_gaps,
+        )
+    )
+    use, modes, session_gaps = _session_evidence(agent.id, sessions)
+    sandbox = _sandbox((system_layer, user_layer, profile_layer, *projects, legacy))
+    if modes:
+        mode = next(iter(modes)) if len(modes) == 1 else "some-sessions"
+        sandbox = _answer(mode, basis="transcript", missing=session_gaps)
+    elif sessions is not None and session_gaps and sandbox["value"] is not None:
+        sandbox["missing"] = sorted(set(sandbox["missing"]) | session_gaps)
+    return {
+        "permissions.agent.sandbox": sandbox,
+        "permissions.agent.managed_settings": management,
+        "permissions.agent.bypass_available": (
+            _answer("yes", "likely", "vendor-documentation")
+            if agent.id == "codex-cli"
+            else _unknown("undocumented-by-vendor")
+        ),
+        "permissions.agent.bypass_previously_accepted": _unknown("cannot-be-known-from-disk"),
+        "permissions.agent.shared_settings_with": _answer([_IDS[agent.id]], basis="registry"),
+        "permissions.agent.trusted_projects": _trust(*user_layer),
+        "permissions.agent.projects": project_answer,
+        "connections.tool_servers": servers,
+        "credentials.in_settings": credentials,
+        "run.ever_used": _answer("yes", basis="transcript")
+        if use
+        else _unknown(next(iter(session_gaps)) if len(session_gaps) == 1 else "cannot-be-known-from-disk"),
+    }
