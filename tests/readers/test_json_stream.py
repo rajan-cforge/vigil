@@ -22,7 +22,7 @@ def test_read_json_file_matches_declared_keys_only_and_never_buffers_values(
     target.write_bytes(
         (
             '{"\\u0066lag": true, "off": false, "mode": "o k", '
-            '"\\u0041\\u0046\\u0061\\u0066\\u0039\\uE000": true, '
+            '"\\u004A\\u004F\\u006a\\u006f\\u0039\\uE000": true, '
             '"\\uD800\\uDC00\\uDBFF\\uDFFF": true, '
             f'"{utf8_bounds}": true, '
             f'"secret": "{marker}", "x": "y", "utf8": "é€😀\\uD83D\\uDE00\\b\\f\\n\\r\\t\\/\\"\\\\", '
@@ -41,7 +41,7 @@ def test_read_json_file_matches_declared_keys_only_and_never_buffers_values(
 
     monkeypatch.setattr(os, "fdopen", spy_fdopen)
 
-    hex_key = "AFaf9\ue000"
+    hex_key = "JOjo9\ue000"
     surr_key = "\U00010000\U0010ffff"
     declared = ("flag", "off", "mode", hex_key, surr_key, utf8_bounds)
     allowed_modes = ("o k", "bad")
