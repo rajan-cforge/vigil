@@ -11,7 +11,6 @@ import pytest
 from vigil.readers._json_stream import BadJson, JsonStream
 from vigil.readers._rule_stream import (
     classify_claude_allow_rule_stream,
-    classify_claude_shell_rule_stream,
     classify_file_rule_stream,
     classify_mcp_rule_stream,
     classify_shell_rule_stream,
@@ -77,6 +76,7 @@ SHARED_SHELL_RULE_CASES: tuple[tuple[str, str], ...] = (
     ("bash -o posix -c *", "unrestricted-shell"),
     ("bash +o errexit -c *", "unrestricted-shell"),
     ("bash --norc -c*", "unrestricted-shell"),
+    ("bash -c :*", "unrestricted-shell"),
     # Non-wide shell -c and malformed options -> narrow
     ("bash -c 'echo hi'", "narrow"),
     ("bash --norc -c 'echo hi'", "narrow"),
@@ -219,11 +219,13 @@ def test_classify_mcp_rule_stream_handles_empty_and_narrow() -> None:
 
 
 @pytest.mark.happy
-def test_classify_claude_shell_rule_stream_and_classify_claude_allow_rule_stream_happy() -> None:
+def test_classify_claude_allow_rule_stream_happy() -> None:
     home = Path("/synthetic/dev")
-    assert classify_claude_shell_rule_stream(iter("Bash")) == "unrestricted-shell"
-    assert classify_claude_shell_rule_stream(iter("  Bash( * )  ")) == "unrestricted-shell"
-    assert classify_claude_shell_rule_stream(iter("Bash(sudo *)")) == "destructive-privileged-or-network"
+    assert classify_claude_allow_rule_stream(iter("Bash"), shell_only=True) == "unrestricted-shell"
+    assert classify_claude_allow_rule_stream(iter("  Bash( * )  "), shell_only=True) == "unrestricted-shell"
+    assert (
+        classify_claude_allow_rule_stream(iter("Bash(sudo *)"), shell_only=True) == "destructive-privileged-or-network"
+    )
     assert classify_claude_allow_rule_stream(iter("Bash")) == "unrestricted-shell"
     assert classify_claude_allow_rule_stream(iter("Bash(bash -o posix -c *)")) == "unrestricted-shell"
     assert classify_claude_allow_rule_stream(iter("Read")) == "bare-tool-name"
@@ -239,9 +241,9 @@ def test_classify_claude_shell_rule_stream_and_classify_claude_allow_rule_stream
 
 
 @pytest.mark.unhappy
-def test_classify_claude_shell_rule_stream_and_classify_claude_allow_rule_stream_unhappy() -> None:
+def test_classify_claude_allow_rule_stream_unhappy() -> None:
     for bad in ("", "Read", "Bash(", "Bash(git", "Bash(git) extra", "BashX(*)"):
-        assert classify_claude_shell_rule_stream(iter(bad)) == "ungrouped"
+        assert classify_claude_allow_rule_stream(iter(bad), shell_only=True) == "ungrouped"
     for bad in ("", "mcp__", "mcp____*", "mcp__docs__search", "Read(~/.ssh/*", "Read()", "WebFetch(~/.ssh/*)"):
         assert classify_claude_allow_rule_stream(iter(bad)) == "ungrouped"
 
