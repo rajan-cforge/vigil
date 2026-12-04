@@ -108,9 +108,11 @@ An agent edits only what it owns. A needed change elsewhere goes in its report a
 
 ## Before you mark a branch ready
 
-Every branch that adds or changes code in `vigil.discovery`, `vigil.readers`, `vigil.runstate` or
-`vigil.record` passes these four checks, each shown by tests. The diff file lists those tests under
-the number of the check they cover. A reviewer who finds a gap in one of them sends the branch back.
+Vigil's first release answers the headline questions for each agent at the right level: whether it
+can run any shell command, read or write the home folder or a credential folder, or run in bypass
+mode, and which credentials are in reach. Every branch that adds or changes code in
+`vigil.discovery`, `vigil.readers`, `vigil.runstate` or `vigil.record` passes these three checks,
+each shown by tests. The diff file lists those tests under the number of the check they cover.
 
 1. **Bad input never raises.** An unreadable, malformed, oversized or deeply nested file, and a
    value of the wrong type anywhere in it (number, boolean, string, list, map, null), gives
@@ -123,9 +125,12 @@ the number of the check they cover. A reviewer who finds a gap in one of them se
 3. **Nothing read from the machine is repeated.** No answer, problem message, log line or
    exception text contains a path, file name, key, name or value read from the machine, unless the
    record format allows that field and the disclosure setting turns it on.
-4. **The document's table is covered row by row.** For each field the branch produces or checks,
-   every row of its table in `docs/record-format.md`, and every case in the text around it, has a
-   test.
+
+A review finding is P1 or P2 only when the branch breaks one of these three checks, or gets a
+headline answer wrong: a wider permission reported as narrower, a credential in reach left out, or
+a mode misread. Everything else, such as which group a narrow rule falls in or a rule-set count
+that does not change a headline answer, is a note: it never sends a branch back and is fixed only
+when it is cheap. Group counts in `permissions.agent.rule_sets[].groups` are best effort.
 
 ## Pull requests and branches
 
