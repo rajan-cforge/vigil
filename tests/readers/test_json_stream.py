@@ -439,14 +439,14 @@ def test_read_jsonl_file_recovering_and_skip_to_newline_recover_bad_and_truncate
     seen: list[tuple[object, int]] = []
 
     def on_rec(stream: JsonStream) -> None:
-        stream.scan_object(
-            ("id",),
-            lambda k, ln: (
-                (seen.append((stream.match_string(("ok1", "ok2", "ok3", "ok4", "ok5", "ok6")), ln)))
-                if k == "id"
-                else stream.skip_value(1)
-            ),
-        )
+        def on_entry(k: str | object, ln: int) -> None:
+            if k == "id":
+                stream.ws()
+                seen.append((stream.match_string(("ok1", "ok2", "ok3", "ok4", "ok5", "ok6")), ln))
+            else:
+                stream.skip_value(1)
+
+        stream.scan_object(("id",), on_entry)
 
     assert read_jsonl_file_recovering(log, on_rec) == ("ok", 5)
     assert seen == [("ok1", 1), ("ok2", 3), ("ok3", 5), ("ok4", 6), ("ok5", 7), ("ok6", 8)]
@@ -494,6 +494,21 @@ def test_read_jsonl_file_recovering_and_skip_to_newline_enforce_cap_and_types(tm
         stream.scan_object((), lambda _k, _l: stream.skip_value(1))
 
     assert read_jsonl_file_recovering(growing, on_rec, max_bytes=20) == ("unreadable", 0)
+
+    # Growth exceeding max_bytes during a valid record's on_record also returns unreadable.
+    growing2 = tmp_path / "grow2.jsonl"
+    growing2.write_bytes(b'{"a": 1}\n{"b": "')
+    grew2 = False
+
+    def on_rec2(stream: JsonStream) -> None:
+        nonlocal grew2
+        if not grew2:
+            grew2 = True
+            with growing2.open("ab") as fh:
+                fh.write(b"x" * 100 + b'"}\n')
+        stream.scan_object((), lambda _k, _l: stream.skip_value(1))
+
+    assert read_jsonl_file_recovering(growing2, on_rec2, max_bytes=25) == ("unreadable", 0)
 
     s_cap = JsonStream(io.BytesIO(b"x" * 20), max_bytes=5)
     with pytest.raises(BadJson):
@@ -547,8 +562,11 @@ def test_JsonStream_hash_string_and_read_iso_date_errors() -> None:
         b'"2026/12/03T00:00:00Z"',
         b'"2026-12-03X00:00:00Z"',
         b'"2026-12-03T00:00:00"',
+        b'"2026-12-03T00:00:00."',
         b'"2026-12-03T00:00:00.Z"',
+        b'"2026-12-03T00:00:00Q"',
         b'"2026-12-03T00:00:00Zextra"',
+        b'"2026-12-03T00:00:00+01"',
         b'"2026-12-03T00:00:00+25:00"',
         b'"2026-12-03T00:00:00+01:60"',
         b'"2026-12-03T00:00:00+01-00"',

@@ -1,21 +1,27 @@
-"""Unbuffered byte-by-byte JSON and JSONL stream scanner for INV-A safe readers.
+"""Fixed-chunk JSON and JSONL stream scanner for INV-A safe readers.
 
-Reads regular files opened non-blocking with ``buffering=0``, enforcing ``max_bytes`` on
-every read. Object keys and selected string values are matched incrementally against
-caller-declared static strings without collecting input text; unselected keys yield
-``UNKNOWN_KEY``; skipped strings and numbers validate RFC 8259 / RFC 3629 grammar with
-parser state only. Every yielded key reports its 1-based line number.
+Reads regular files opened non-blocking with ``buffering=0`` in fixed-size chunks
+(``CHUNK_BYTES``), enforcing ``max_bytes`` on every byte without keeping anything beyond
+the chunk buffer. Object keys and selected string values are matched incrementally
+against caller-declared static strings or prefixes without collecting input text;
+unselected keys yield ``UNKNOWN_KEY``; skipped strings and numbers validate RFC 8259 /
+RFC 3629 grammar with parser state only. Every yielded key reports its 1-based line
+number.
 """
 
 from __future__ import annotations
 
+import hashlib
 import os
 import stat
 from collections.abc import Callable, Collection
+from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
 from typing import BinaryIO, TypeVar
 
 MAX_FILE_BYTES = 16 * 1024 * 1024
+MAX_TRANSCRIPT_BYTES = 128 * 1024 * 1024
+CHUNK_BYTES = 8192
 MAX_JSON_DEPTH = 64
 UNKNOWN_KEY: object = object()
 _WS = frozenset(b" \t\r\n")
@@ -37,14 +43,21 @@ class BadJson(ValueError):
     """Raised internally when a JSON or JSONL stream is malformed or exceeds bounds."""
 
 
-class JsonStream:
-    """Byte-by-byte JSON scanner that never buffers unselected keys, strings, or numbers."""
+class _LimitExceeded(BadJson):
+    """Raised internally when a stream exceeds its configured max_bytes cap."""
 
-    def __init__(self, source: BinaryIO, *, max_bytes: int = MAX_FILE_BYTES) -> None:
+
+class JsonStream:
+    """Chunked JSON scanner that never buffers unselected keys, strings, or numbers."""
+
+    def __init__(self, source: BinaryIO, *, max_bytes: int = MAX_FILE_BYTES, chunk_size: int = CHUNK_BYTES) -> None:
         self._source = source
         self._max_bytes = max_bytes
+        self._chunk_size = chunk_size
+        self._buf = b""
+        self._pos = 0
         self._bytes_read = 0
-        self._peeked: int | None = None
+        self._last_byte = -1
         self._line = 1
 
     @property
@@ -53,22 +66,24 @@ class JsonStream:
         return self._line
 
     def _peek(self) -> int:
-        if self._peeked is None:
-            chunk = self._source.read(1)
-            if chunk:
-                self._bytes_read += 1
-                if self._bytes_read > self._max_bytes:
-                    raise BadJson
-                self._peeked = chunk[0]
-            else:
-                self._peeked = -1
-        return self._peeked
+        if self._pos >= len(self._buf):
+            want = min(self._chunk_size, self._max_bytes - self._bytes_read + 1)
+            self._buf = self._source.read(want)
+            self._pos = 0
+            if not self._buf:
+                return -1
+        if self._bytes_read >= self._max_bytes:
+            raise _LimitExceeded
+        return self._buf[self._pos]
 
     def _next(self) -> int:
         byte = self._peek()
-        self._peeked = None
-        if byte == 10:
-            self._line += 1
+        if byte != -1:
+            self._pos += 1
+            self._bytes_read += 1
+            if byte == 10:
+                self._line += 1
+        self._last_byte = byte
         return byte
 
     def ws(self) -> int:
@@ -142,17 +157,112 @@ class JsonStream:
             return chr(((byte & 0x07) << 18) | ((b1 & 0x3F) << 12) | (b2 << 6) | self._read_cont())
         raise BadJson
 
-    def match_string(self, allowed: Collection[str]) -> str | object:
-        """Scan a JSON string and return the matching static string from allowed, or UNKNOWN_KEY."""
+    def match_string(self, allowed: Collection[str], *, prefixes: Collection[str] = ()) -> str | object:
+        """Scan a JSON string and return a matching static string or prefix, or UNKNOWN_KEY."""
         if self._next() != 34:
             raise BadJson
         candidates = tuple(allowed)
+        pref = tuple(prefixes)
+        matched_prefix: str | None = None
         pos = 0
         while (ch := self._next_string_char()) is not None:
             if candidates:
                 candidates = tuple(c for c in candidates if pos < len(c) and c[pos] == ch)
+            if pref:
+                pref = tuple(p for p in pref if p[pos] == ch)
+                hit = next((p for p in pref if len(p) == pos + 1), None)
+                if hit is not None:
+                    matched_prefix = hit
+                    pref = ()
             pos += 1
-        return next((c for c in candidates if len(c) == pos), UNKNOWN_KEY)
+        exact = next((c for c in candidates if len(c) == pos), None)
+        if exact is not None:
+            return exact
+        return matched_prefix if matched_prefix is not None else UNKNOWN_KEY
+
+    def hash_string(self) -> bytes:
+        """Stream a JSON string into SHA-256 without retaining text and return a 16-byte digest."""
+        if self._next() != 34:
+            raise BadJson
+        digest = hashlib.sha256()
+        while (ch := self._next_string_char()) is not None:
+            digest.update(ch.encode("utf-8"))
+        return digest.digest()[:16]
+
+    def _drain_string(self) -> None:
+        while self._next_string_char() is not None:
+            pass
+
+    def _read_digits(self, count: int) -> tuple[int | None, bool]:
+        val = 0
+        for _ in range(count):
+            ch = self._next_string_char()
+            if ch is None:
+                return (None, True)
+            if not ("0" <= ch <= "9"):
+                return (None, False)
+            val = val * 10 + (ord(ch) - 48)
+        return (val, False)
+
+    def read_iso_date(self) -> str | None:
+        """Scan a JSON string as an RFC 3339 timestamp and return its UTC YYYY-MM-DD date or None."""
+        if self._next() != 34:
+            raise BadJson
+        parts: list[int] = []
+        for width, sep in ((4, "-"), (2, "-"), (2, "T t"), (2, ":"), (2, ":"), (2, "")):
+            num, closed = self._read_digits(width)
+            if num is None:
+                if not closed:
+                    self._drain_string()
+                return None
+            parts.append(num)
+            if sep:
+                ch = self._next_string_char()
+                if ch is None or ch not in sep:
+                    if ch is not None:
+                        self._drain_string()
+                    return None
+        ch = self._next_string_char()
+        if ch == ".":
+            ch = self._next_string_char()
+            if ch is None or not ("0" <= ch <= "9"):
+                if ch is not None:
+                    self._drain_string()
+                return None
+            while (ch := self._next_string_char()) is not None and "0" <= ch <= "9":
+                pass
+        if ch in ("Z", "z"):
+            tz_min = 0
+        elif ch in ("+", "-"):
+            sign = 1 if ch == "+" else -1
+            tzh, closed = self._read_digits(2)
+            colon = self._next_string_char() if tzh is not None else None
+            tzm, closed2 = self._read_digits(2) if colon == ":" else (None, closed or colon is None)
+            if tzm is None or tzh is None or tzh > 23 or tzm > 59:
+                if not closed2:
+                    self._drain_string()
+                return None
+            tz_min = sign * (tzh * 60 + tzm)
+        else:
+            if ch is not None:
+                self._drain_string()
+            return None
+        if self._next_string_char() is not None:
+            self._drain_string()
+            return None
+        try:
+            dt = datetime(
+                parts[0],
+                parts[1],
+                parts[2],
+                parts[3],
+                parts[4],
+                parts[5],
+                tzinfo=timezone(timedelta(minutes=tz_min)),
+            )
+        except ValueError:
+            return None
+        return dt.astimezone(UTC).date().isoformat()
 
     def _skip_number(self) -> None:
         if self._peek() == 45:
@@ -272,6 +382,13 @@ class JsonStream:
         if byte != -1:
             raise BadJson
 
+    def skip_to_newline(self) -> None:
+        """Discard remaining bytes on the current line through LF or EOF."""
+        if self._last_byte == 10:
+            return
+        while self._next() not in (10, -1):
+            pass
+
 
 def _open_regular(path: Path, max_bytes: int, reader: Callable[[JsonStream], _T]) -> tuple[str, _T | None]:
     if not isinstance(path, Path):
@@ -315,3 +432,25 @@ def read_jsonl_file(path: Path, on_record: Callable[[JsonStream], None], *, max_
 
     status, _ = _open_regular(path, max_bytes, _run)
     return status
+
+
+def read_jsonl_file_recovering(
+    path: Path, on_record: Callable[[JsonStream], None], *, max_bytes: int = MAX_TRANSCRIPT_BYTES
+) -> tuple[str, int]:
+    """Stream JSONL lines from path, skipping malformed lines and returning (status, skipped_count)."""
+
+    def _run(stream: JsonStream) -> int:
+        skipped = 0
+        while stream.ws() != -1:
+            try:
+                on_record(stream)
+                stream.end_line()
+            except _LimitExceeded:
+                raise
+            except BadJson:
+                skipped += 1
+                stream.skip_to_newline()
+        return skipped
+
+    status, skipped = _open_regular(path, max_bytes, _run)
+    return (status, 0 if skipped is None else skipped)
