@@ -472,3 +472,24 @@ def test_write_scan_writes_the_activity_window_on_an_agent_record(tmp_path: Path
     """activity.window_days is always written on an agent record, and is always 7."""
     machine, _program = _plant(tmp_path)
     assert _item(_scan(tmp_path, machine), "claude-code")["activity"]["window_days"] == 7
+
+
+@pytest.mark.unhappy
+def test_write_scan_leaves_unknown_rule_sets_unknown_when_no_managed_path_is_supplied(tmp_path: Path) -> None:
+    """Unreadable user settings and no managed path: the rule sets stay unknown, with no coverage added."""
+    machine, _program = _plant(tmp_path)
+    del machine["claude_code_managed_settings"]
+    (machine["roots"].home / ".claude" / "settings.json").write_text("not json", encoding="utf-8")
+    agent = _item(_scan(tmp_path, machine), "claude-code")["permissions"]["agent"]
+    assert agent["rule_sets"] == {"value": None, "strength": "unknown", "reason": "unreadable"}
+
+
+@pytest.mark.happy
+def test_write_scan_writes_no_activity_window_on_an_ai_app_record(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """activity is an agent-record block; an AI-enabled app's record has none."""
+    _discovery_settled(monkeypatch, {"claude-code", "ollama"})
+    machine, _program = _plant(tmp_path)
+    item = _item(_scan(tmp_path, machine), "ollama")
+    assert item["record_type"] == "ai_app" and "activity" not in item
