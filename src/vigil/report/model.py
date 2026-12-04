@@ -25,6 +25,7 @@ REASON_WORDS: Mapping[str, str] = {
     "shared-with-another-agent": "Shared with another agent, so it cannot be told apart",
 }
 WIDEST_WORDS: Mapping[str, str] = {
+    "bypass-mode": "Anything, in bypass mode",
     "unrestricted-shell": "Any shell command",
     "interpreter-or-shell": "Any interpreter",
     "runs-other-commands": "Commands that run other commands",
@@ -36,7 +37,7 @@ WIDEST_WORDS: Mapping[str, str] = {
     "whole-tool-server": "A whole tool server",
     "bare-tool-name": "A whole tool",
     "narrow-rules-only": "Narrow rules only",
-    "no-allow-rules": "Nothing without asking",
+    "no-allow-rules": "Asks before every action",
 }
 CREDENTIAL_WORDS: Mapping[str, str] = {
     "signed-in-web-sessions": "Signed-in web sessions",
@@ -98,6 +99,64 @@ def _shown(answer: object, words: Mapping[str, str]) -> str:
     return (found or (value if isinstance(value, str) and not words else "Invalid value")) + _missing(answer)
 
 
+def _in_force(item: Mapping) -> object:
+    """What applies: the widest group in force over the running sessions; with none, what the next start applies."""
+    sessions = _dig(item, "run.instances.value")
+    answers = (
+        [_dig(s, "widest_in_force") for s in sessions if isinstance(s, Mapping)] if isinstance(sessions, list) else []
+    )
+    if not answers:
+        mode = _dig(item, "permissions.agent.starting_mode.value")
+        return (
+            {"value": "bypass-mode", "strength": "exact"}
+            if mode == "bypass"
+            else _dig(item, "permissions.agent.widest_configured")
+        )
+    unknown = [answer for answer in answers if _why(answer) is not None]
+    order = list(WIDEST_WORDS)
+    return (
+        unknown[0]
+        if unknown
+        else min(answers, key=lambda a: order.index(a.get("value")) if a.get("value") in order else 0)
+    )
+
+
+def _why(answer: object) -> str | None:
+    """Why an answer's value cannot be counted, in words; None when it can."""
+    if answer == INVALID or (isinstance(answer, Mapping) and answer.get("value") == INVALID):
+        return "invalid value"
+    if not isinstance(answer, Mapping):
+        return "not in this record"
+    if answer.get("strength") == "unknown":
+        return _reason(answer.get("reason"))
+    value = answer.get("value")
+    return "unrecognised value" if isinstance(value, Mapping) else None
+
+
+def _tally(parts: list[tuple[int, list[str]]]) -> dict[str, object]:
+    """A count with its unknown part: never a bare number when part of it is unknown."""
+    known = sum(count for count, _reasons in parts)
+    unknown = sum(1 for _count, reasons in parts if reasons)
+    text = f"{known}, and {unknown} unknown" if unknown else str(known)
+    reasons = list(dict.fromkeys(reason for _count, found in parts for reason in found))
+    return {"text": text, "known": known, "unknown": unknown, "reasons": reasons}
+
+
+def _parts(answer: object, count: int) -> tuple[int, list[str]]:
+    why = _why(answer)
+    if why is not None:
+        return 0, [why]
+    missing = answer.get("missing") if answer.get("coverage") == "partial" else []  # type: ignore[union-attr]
+    return count, [_reason(reason) for reason in missing] if isinstance(missing, list) else []
+
+
+def _widest_parts(answer: object) -> tuple[int, list[str]]:
+    value = _dig(answer, "value")
+    if _why(answer) is None and not (isinstance(value, str) and value in WIDEST_WORDS):
+        return 0, ["invalid value"]
+    return _parts(answer, int(isinstance(value, str) and value not in _NARROW))
+
+
 def _credentials(answer: object) -> str:
     if not isinstance(answer, Mapping) or answer.get("strength") == "unknown" or answer == INVALID:
         return _shown(answer, {})
@@ -120,9 +179,7 @@ def _agent(item: Mapping) -> dict[str, object]:
         "version": _text(_dig(item, "ai_agent.version")),
         "type": "AI app" if is_app else "Agent",
         "status": _shown(_dig(item, "run.running"), {"yes": "Running", "no": "Stopped"}),
-        "without_asking": "Not applicable to an AI app"
-        if is_app
-        else _shown(_dig(item, "permissions.agent.widest_configured"), WIDEST_WORDS),
+        "without_asking": "Not applicable to an AI app" if is_app else _shown(_in_force(item), WIDEST_WORDS),
         "credentials": "Not applicable to an AI app" if is_app else _credentials(_dig(item, "credentials.in_reach")),
         "last_active": _shown(last, {}),
     }
@@ -148,7 +205,8 @@ def machine_view(found: RecordFile) -> dict[str, object]:
     not_found = [name for name in not_found if isinstance(name, str)] if isinstance(not_found, list) else []
     count = scan.get("item_count")
     refused = scan.get("item_refused")
-    widest = [_dig(item, "permissions.agent.widest_configured.value") for item in items]
+    tools = [item for item in items if item.get("record_type") != "ai_app"]
+    in_force = [_in_force(item) for item in tools]
     return {
         "refused": found.refused,
         "machine": {
@@ -163,11 +221,13 @@ def machine_view(found: RecordFile) -> dict[str, object]:
         "counts": {
             "agents": sum(1 for row in agents if row["type"] == "Agent"),
             "ai_apps": sum(1 for row in agents if row["type"] == "AI app"),
-            "running": sum(1 for row in agents if row["status"] == "Running"),
-            "act_without_asking": sum(
-                1 for v in widest if isinstance(v, str) and v in WIDEST_WORDS and v not in _NARROW
+            "running": _tally(
+                [_parts(a, int(_dig(a, "value") == "yes")) for a in (_dig(i, "run.running") for i in items)]
             ),
-            "credentials_in_reach": sum(_count(_dig(item, "credentials.in_reach")) for item in items),
+            "act_without_asking": _tally([_widest_parts(answer) for answer in in_force]),
+            "credentials_in_reach": _tally(
+                [_parts(a, _count(a)) for a in (_dig(item, "credentials.in_reach") for item in tools)]
+            ),
         },
         "agents": agents,
         "checked": {
