@@ -457,7 +457,7 @@ def test_read_claude_code_rules_one_readable_one_unreadable(tmp_path: Path) -> N
 
 
 @pytest.mark.happy
-def test_read_claude_code_rules_reads_projects_and_locals_in_stable_order(tmp_path: Path) -> None:
+def test_read_claude_code_rules_reads_projects_and_locals_in_caller_order(tmp_path: Path) -> None:
     user = tmp_path / ".claude" / "settings.json"
     _write_json(user, {"permissions": {"allow": ["Read"]}})
     proj_alpha = tmp_path / "repos" / "alpha-secret-name"
@@ -489,20 +489,13 @@ def test_read_claude_code_rules_reads_projects_and_locals_in_stable_order(tmp_pa
         {"permissions": {"allow": ["Bash(*)"], "defaultMode": "plan"}},
     )
 
-    # Caller passes projects unsorted and with a duplicate; order and p1/p2/p3 labels must be stable.
+    # Number projects in exact caller order (not sorted), deduplicating repeated entries by first appearance.
     result = read_claude_code_rules(
         managed_path=tmp_path / "managed-settings.json",
         user_path=user,
         home=Path("/synthetic/dev"),
-        project_dirs=[proj_empty, proj_beta, proj_alpha, proj_beta],
+        project_dirs=[proj_beta, proj_alpha, proj_empty, proj_beta],
     )
-    reversed_result = read_claude_code_rules(
-        managed_path=tmp_path / "managed-settings.json",
-        user_path=user,
-        home=Path("/synthetic/dev"),
-        project_dirs=[proj_alpha, proj_beta, proj_empty],
-    )
-    assert result == reversed_result
     assert result["permissions.agent.projects"] == {
         "value": {"known": 3, "read": 3},
         "strength": "exact",
@@ -520,8 +513,17 @@ def test_read_claude_code_rules_reads_projects_and_locals_in_stable_order(tmp_pa
                 "default_mode": "not-set",
             },
             {
-                "scope": "project",
+                "scope": "local",
                 "project": "p1",
+                "allow": 1,
+                "ask": 0,
+                "deny": 0,
+                "groups": {"unrestricted-shell": 1},
+                "default_mode": "plan",
+            },
+            {
+                "scope": "project",
+                "project": "p2",
                 "allow": 3,
                 "ask": 0,
                 "deny": 1,
@@ -534,7 +536,7 @@ def test_read_claude_code_rules_reads_projects_and_locals_in_stable_order(tmp_pa
             },
             {
                 "scope": "local",
-                "project": "p1",
+                "project": "p2",
                 "allow": 2,
                 "ask": 1,
                 "deny": 0,
@@ -543,15 +545,6 @@ def test_read_claude_code_rules_reads_projects_and_locals_in_stable_order(tmp_pa
                     "file-rule-on-home-or-credential-location": 1,
                 },
                 "default_mode": "not-set",
-            },
-            {
-                "scope": "local",
-                "project": "p2",
-                "allow": 1,
-                "ask": 0,
-                "deny": 0,
-                "groups": {"unrestricted-shell": 1},
-                "default_mode": "plan",
             },
         ],
         "strength": "exact",
@@ -564,12 +557,49 @@ def test_read_claude_code_rules_reads_projects_and_locals_in_stable_order(tmp_pa
         "basis": ["settings-file"],
         "coverage": "complete",
     }
+
+    # Passing alpha first numbers alpha as p1 and beta as p2.
+    alpha_first = read_claude_code_rules(
+        managed_path=tmp_path / "managed-settings.json",
+        user_path=user,
+        home=Path("/synthetic/dev"),
+        project_dirs=[proj_alpha, proj_beta, proj_empty],
+    )
+    proj_scopes = [
+        (entry["scope"], entry["project"])
+        for entry in alpha_first["permissions.agent.rule_sets"]["value"]
+        if "project" in entry
+    ]
+    assert proj_scopes == [("project", "p1"), ("local", "p1"), ("local", "p2")]
+
     # INV-A: no project path or rule text leaks into serialized output.
     dumped = json.dumps(result)
     assert "alpha-secret-name" not in dumped
     assert "beta-secret-name" not in dumped
     assert "gamma-empty" not in dumped
     assert str(tmp_path) not in dumped
+
+
+@pytest.mark.happy
+def test_read_claude_code_rules_wildcard_mcp_rule_is_whole_tool_server(tmp_path: Path) -> None:
+    user = tmp_path / ".claude" / "settings.json"
+    _write_json(user, {"permissions": {"allow": ["mcp__*"]}})
+    result = read_claude_code_rules(
+        managed_path=tmp_path / "managed-settings.json",
+        user_path=user,
+        project_dirs=[],
+    )
+    assert result["permissions.agent.rule_sets"]["value"] == [
+        {
+            "scope": "user",
+            "allow": 1,
+            "ask": 0,
+            "deny": 0,
+            "groups": {"whole-tool-server": 1},
+            "default_mode": "not-set",
+        }
+    ]
+    assert result["permissions.agent.widest_configured"]["value"] == "whole-tool-server"
 
 
 @pytest.mark.happy
