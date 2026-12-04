@@ -611,6 +611,7 @@ def test_JsonStream_match_command_program_and_match_path_markers() -> None:
         (b'"/Users/dev/Library/Keychains/login.keychain-db"', "keychains"),
         (b'"C:\\\\Users\\\\dev\\\\.aws\\\\config"', ".aws"),
         (b'"/Users/dev/my.env.example"', None),
+        (b'"/Users/dev/.env.example"', None),
         (b'"/Users/dev/src/app.py"', None),
         (b'""', None),
     ]

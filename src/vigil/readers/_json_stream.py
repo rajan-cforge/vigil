@@ -264,6 +264,58 @@ class JsonStream:
             return None
         return dt.astimezone(UTC).date().isoformat()
 
+    def match_command_program(self, programs: Collection[str]) -> str | None:
+        """Match the first program basename of a JSON command string without keeping other text."""
+        if self._next() != 34:
+            raise BadJson
+        all_progs = tuple(programs)
+        ch = self._next_string_char()
+        while ch is not None and ch in " \t\r\n":
+            ch = self._next_string_char()
+        candidates = all_progs
+        pos = 0
+        while ch is not None and ch not in " \t\r\n;|&()":
+            if ch == "/":
+                candidates = all_progs
+                pos = 0
+            else:
+                if candidates:
+                    candidates = tuple(p for p in candidates if pos < len(p) and p[pos] == ch)
+                pos += 1
+            ch = self._next_string_char()
+        if ch is not None:
+            self._drain_string()
+        return next((p for p in candidates if len(p) == pos), None)
+
+    def match_path_markers(self, markers: Collection[str]) -> str | None:
+        """Match any lower-case path-segment marker in a JSON path string without buffering text."""
+        if self._next() != 34:
+            raise BadJson
+        all_markers = tuple(markers)
+        active: list[tuple[str, int]] = [(m, 0) for m in all_markers]
+        hit: str | None = None
+
+        def step(ch: str) -> None:
+            nonlocal active, hit
+            next_active: list[tuple[str, int]] = []
+            for m, idx in active:
+                if idx == len(m):
+                    if ch == "/":
+                        hit = m
+                        return
+                elif m[idx] == ch:
+                    next_active.append((m, idx + 1))
+            if ch == "/":
+                next_active.extend((m, 0) for m in all_markers)
+            active = next_active
+
+        while (ch := self._next_string_char()) is not None:
+            if hit is None:
+                step("/" if ch == "\\" else ch.lower())
+        if hit is None:
+            step("/")
+        return hit
+
     def _skip_number(self) -> None:
         if self._peek() == 45:
             self._next()
