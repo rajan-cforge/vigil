@@ -47,6 +47,11 @@ def _whole(node: object) -> bool:
     return type(node) is int and node >= 0
 
 
+def _reasons(answer: dict) -> list[str]:
+    missing = answer.get("missing")
+    return sorted(m for m in missing if isinstance(m, str)) if isinstance(missing, list) else []
+
+
 def _count(node: object) -> int:
     return node if type(node) is int else 0
 
@@ -109,7 +114,7 @@ def _instance(line: dict, instance: dict) -> list[str]:
         return problems
     if dropped.get("low") != dropped.get("high") and force.get("strength") != "likely":
         problems.append(f"{_I}.widest_in_force: likely when the dropped range is uncertain")
-    if force.get("value") != _widest(VOCABULARIES["widest_in_force"], counts, total, certain):
+    if force.get("value") != _widest(VOCABULARIES["widest_in_force"], counts, total - low, certain):
         problems.append(f"{_I}.widest_in_force: not the widest group that may still be in force")
     return problems
 
@@ -135,6 +140,10 @@ def _rule_sets(line: dict) -> list[str]:
     if isinstance(configured, dict) and configured.get("strength") != "unknown":
         if configured.get("strength") != _dig(line, "permissions.agent.rule_sets.strength"):
             problems.append("permissions.agent.widest_configured: strength is not that of the rule sets")
+        sets_answer = _dig(line, "permissions.agent.rule_sets")
+        sets_answer = sets_answer if isinstance(sets_answer, dict) else {}
+        if configured.get("coverage") != sets_answer.get("coverage") or _reasons(configured) != _reasons(sets_answer):
+            problems.append("permissions.agent.widest_configured: coverage and missing are those of the rule sets")
         counts, total = _group_counts(line, None)
         if configured.get("value") != _widest(VOCABULARIES["widest_configured"], counts, total):
             problems.append("permissions.agent.widest_configured: not the widest group counted in the rule sets")
@@ -183,6 +192,15 @@ def _servers(line: dict, included: list) -> list[str]:
         if "program" in server and "server-programs" not in included:
             problems.append(
                 "connections.tool_servers.value[].program: present although server-programs is not included"
+            )
+        program = server.get("program")
+        if (
+            "program" in server
+            and program != "[other]"
+            and not (isinstance(program, str) and _PROGRAM.fullmatch(program))
+        ):
+            problems.append(
+                "connections.tool_servers.value[].program: a base name under the character rule, or [other]"
             )
     return problems
 
