@@ -456,6 +456,19 @@ def test_read_jsonl_file_recovering_and_skip_to_newline_recover_bad_and_truncate
     clean.write_bytes(b'{"id": "ok1"}\n')
     assert read_jsonl_file_recovering(clean, lambda s: s.scan_object((), lambda _k, _l: s.skip_value(1))) == ("ok", 0)
 
+    # Unfinished live trailing line (no newline at EOF) is not counted when ignore_trailing_eof=True,
+    # whereas a newline-terminated bad line still counts as skipped.
+    live_open = tmp_path / "live-open.jsonl"
+    live_open.write_bytes(b'{"id": "ok1"}\n{"id": "partial-no-nl')
+    assert read_jsonl_file_recovering(
+        live_open, lambda s: s.scan_object((), lambda _k, _l: s.skip_value(1)), ignore_trailing_eof=True
+    ) == ("ok", 0)
+    live_bad_nl = tmp_path / "live-bad-nl.jsonl"
+    live_bad_nl.write_bytes(b'{"id": "ok1"}\n{broken\n')
+    assert read_jsonl_file_recovering(
+        live_bad_nl, lambda s: s.scan_object((), lambda _k, _l: s.skip_value(1)), ignore_trailing_eof=True
+    ) == ("ok", 1)
+
     # Direct skip_to_newline when already at newline vs mid-line
     s_mid = JsonStream(io.BytesIO(b"abc\ndef"))
     assert s_mid.ws() == ord("a")
