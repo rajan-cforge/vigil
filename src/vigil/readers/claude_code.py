@@ -29,6 +29,7 @@ PROJECT_SETTINGS_RELPATH = Path(".claude") / "settings.json"
 LOCAL_SETTINGS_RELPATH = Path(".claude") / "settings.local.json"
 
 _MANAGED_DROPIN_DIRNAME = "managed-settings.d"
+_MAX_SETTINGS_BYTES = 16 * 1024 * 1024
 _UNLOOKED_REASON = "not-looked-at"
 _DEFAULT_MODE_MAP: Mapping[str, str] = {
     "default": "manual",
@@ -59,6 +60,8 @@ def _parse_rule_list(permissions: Mapping[str, object], key: str) -> list[str] |
 
 def _read_settings_payload(path: Path) -> tuple[bool, tuple[list[str], list[str], list[str], str | None] | None]:
     try:
+        if path.stat().st_size > _MAX_SETTINGS_BYTES:
+            return (True, None)
         text = path.read_text(encoding="utf-8")
     except FileNotFoundError:
         return (False, None)
@@ -67,7 +70,7 @@ def _read_settings_payload(path: Path) -> tuple[bool, tuple[list[str], list[str]
 
     try:
         data = json.loads(text)
-    except json.JSONDecodeError:
+    except (ValueError, RecursionError):
         return (True, None)
     if not isinstance(data, dict):
         return (True, None)
