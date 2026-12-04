@@ -173,6 +173,9 @@ _SHOWN_KEYS = (
 )
 """Keys a problem may name: format fields and vocabulary words. Any other key is shown as *."""
 _SINGLE_VALUE = frozenset({*_FIELDS, *_SHAPES, *_YES_NO, *_DATES, *_DERIVED_IDS, "exposure.listening.value[].port"})
+_SINGLE_VALUE |= {"credentials.in_reach.value[].count"}
+_MAY_BE_UNKNOWN = frozenset({"credentials.in_reach.value[].protection", "credentials.in_reach.value[].loaded_in_agent"})
+"""Entry fields that may be an unknown answer in place of their plain value ('Composite answers')."""
 """Fields that hold one value; a list or a map there is reported."""
 
 
@@ -392,7 +395,10 @@ def validate_line(line: str) -> list[str]:
             problems.extend(
                 f"{path}: a key outside the {row} vocabulary" for key in node if not in_vocabulary(row, key)
             )
-        if isinstance(node, dict | list) and (path in _SINGLE_VALUE or _READER.fullmatch(path)):
+        if path in _MAY_BE_UNKNOWN and isinstance(node, dict | list):
+            if not (isinstance(node, dict) and node.get("strength") == "unknown"):
+                problems.append(f"{path}: a plain value, or an unknown answer")
+        elif isinstance(node, dict | list) and (path in _SINGLE_VALUE or _READER.fullmatch(path)):
             problems.append(f"{path}: holds one value, not a list or a map")
         if isinstance(node, dict):
             problems.extend(_object(path, node))
