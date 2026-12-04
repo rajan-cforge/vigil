@@ -358,10 +358,10 @@ def _leaf_paths(node: object, prefix: tuple = ()) -> list[tuple]:
 @pytest.mark.unhappy
 @pytest.mark.parametrize("number", sorted(spec.examples()))
 def test_validate_line_never_raises_on_a_container_where_any_field_should_be(product: Product, number: int) -> None:
-    """Any field replaced by a container, a number or a boolean is reported or accepted, never raised."""
+    """Any field replaced by a container, number, boolean, string or null is reported or accepted, never raised."""
     base = spec.example(number)
     for where in _leaf_paths(base):
-        for bad in ([], {}, [["x"]], {"k": [1]}, [{"a": 1}], 0, 7, -1, True, False):
+        for bad in ([], {}, [["x"]], {"k": [1]}, [{"a": 1}], 0, 7, -1, True, False, "x", "", None):
             line = json.loads(json.dumps(base))
             node = line
             for key in where[:-1]:
@@ -774,7 +774,7 @@ def _one_instance(mode: dict, force: dict, dropped: dict | None, rule_sets: list
     instance.update({"starting_mode": mode, "widest_in_force": force, "rule_sets": rule_sets})
     instance.pop("dropped_in_starting_mode")
     if dropped is not None:
-        instance["dropped_in_starting_mode"] = {"value": dropped, "strength": "exact", "basis": ["settings-file"]}
+        instance["dropped_in_starting_mode"] = {"value": dropped, "strength": "likely", "basis": ["settings-file"]}
     return line
 
 
@@ -1061,3 +1061,147 @@ def test_validate_line_widest_configured_carries_the_coverage_of_its_rule_sets(
     if configured.get("coverage") == "complete":
         configured.pop("missing", None)
     assert expected in product.validate_line(json.dumps(line))
+
+
+# --- AGENTS.md, "Before you mark a branch ready", check 3: nothing read from the machine is repeated.
+MARKER = "zq-machine-marker"
+
+
+@pytest.mark.unhappy
+@pytest.mark.parametrize("number", sorted(spec.examples()))
+def test_validate_line_never_repeats_a_string_or_key_from_the_line(product: Product, number: int) -> None:
+    """Every string in a worked example, and every map key, replaced by a marker: no problem repeats it."""
+    base = spec.example(number)
+    for where in _leaf_paths(base):
+        line = json.loads(json.dumps(base))
+        node = line
+        for key in where[:-1]:
+            node = node[key]
+        if isinstance(node[where[-1]], str):
+            node[where[-1]] = MARKER
+            assert not [p for p in product.validate_line(json.dumps(line)) if MARKER in p], where
+        if isinstance(node, dict):
+            node[MARKER] = node.pop(where[-1])
+            assert not [p for p in product.validate_line(json.dumps(line)) if MARKER in p], where
+
+
+# --- Check 4: the document's text around the 5a-3 fields, case by case.
+@pytest.mark.unhappy
+def test_validate_line_reports_a_dropped_range_that_is_not_likely(product: Product) -> None:
+    """dropped_in_starting_mode is always likely: it applies a documented rule to rules read from a file."""
+    line = spec.example(1)
+    line["run"]["instances"]["value"][0]["dropped_in_starting_mode"]["strength"] = "exact"
+    assert "run.instances.value[].dropped_in_starting_mode: always likely" in product.validate_line(json.dumps(line))
+
+
+@pytest.mark.unhappy
+@pytest.mark.parametrize("tool", ["file", "web", "subagent", "other"])
+def test_validate_line_reports_a_program_on_a_rule_that_is_neither_shell_nor_tool_server(
+    product: Product, tool: str
+) -> None:
+    """For a rule that is not a shell rule and names no tool server, program is absent."""
+    line = _with_rule_shapes()
+    shape = line["permissions"]["agent"]["rule_sets"]["value"][1]["rule_shapes"][2]
+    shape.update({"tool": tool, "program": "x"})
+    assert "permissions.agent.rule_sets.value[].rule_shapes[].program: only on a shell or tool-server rule" in (
+        product.validate_line(json.dumps(line))
+    )
+
+
+@pytest.mark.happy
+def test_validate_line_accepts_an_unknown_widest_in_force_over_a_rule_set_that_was_not_read(product: Product) -> None:
+    """A managed rule set that exists but could not be read is referenced, and widest_in_force is unknown."""
+    line = spec.example(1)
+    instance = line["run"]["instances"]["value"][0]
+    instance["rule_sets"] = ["managed", *instance["rule_sets"]]
+    instance["widest_in_force"] = {"value": None, "strength": "unknown", "reason": "unreadable"}
+    line["permissions"]["agent"]["rule_sets"]["missing"] = ["not-looked-at-needs-consent", "unreadable"]
+    line["permissions"]["agent"]["widest_configured"]["missing"] = ["not-looked-at-needs-consent", "unreadable"]
+    assert product.validate_line(json.dumps(line)) == []
+
+
+@pytest.mark.unhappy
+def test_validate_line_reports_a_known_widest_in_force_over_a_rule_set_that_was_not_read(product: Product) -> None:
+    """With a referenced rule set not read, widest_in_force cannot be known."""
+    line = spec.example(1)
+    instance = line["run"]["instances"]["value"][0]
+    instance["rule_sets"] = ["managed", *instance["rule_sets"]]
+    line["permissions"]["agent"]["rule_sets"]["missing"] = ["not-looked-at-needs-consent", "unreadable"]
+    line["permissions"]["agent"]["widest_configured"]["missing"] = ["not-looked-at-needs-consent", "unreadable"]
+    assert f"{_I.replace('.0', '[]')}.widest_in_force: unknown when a rule set it names was not read" in (
+        product.validate_line(json.dumps(line))
+    )
+
+
+@pytest.mark.unhappy
+def test_validate_line_reports_a_rule_set_reference_not_carried_when_the_rule_sets_are_complete(
+    product: Product,
+) -> None:
+    """A reference to a rule set the record does not carry is allowed only where the rule sets are partial."""
+    line = spec.example(4)
+    instance = line["run"]["instances"]["value"][0]
+    instance["rule_sets"] = ["managed", *instance["rule_sets"]]
+    instance["widest_in_force"] = {"value": None, "strength": "unknown", "reason": "unreadable"}
+    assert "run.instances.value[].rule_sets: names a rule set the record does not carry" in (
+        product.validate_line(json.dumps(line))
+    )
+
+
+@pytest.mark.unhappy
+@pytest.mark.parametrize("coverage", ["complete", "partial"])
+def test_validate_line_reports_an_unknown_answer_that_carries_coverage(product: Product, coverage: str) -> None:
+    """An unknown answer is never composite: it has no value to cover, so it carries no coverage."""
+    line = spec.example(1)
+    answer = {"value": None, "strength": "unknown", "reason": "unreadable", "coverage": coverage}
+    if coverage == "partial":
+        answer["missing"] = ["unreadable"]
+    line["exposure"]["listening"] = answer
+    assert "exposure.listening: an unknown answer carries no coverage" in product.validate_line(json.dumps(line))
+
+
+@pytest.mark.happy
+@pytest.mark.parametrize(
+    "answer",
+    [
+        {"value": [], "strength": "exact", "basis": ["socket-table"], "coverage": "complete"},
+        {"value": [], "strength": "exact", "basis": ["socket-table"], "coverage": "partial", "missing": ["unreadable"]},
+    ],
+    ids=["looked-everywhere-found-none", "none-in-what-was-read"],
+)
+def test_validate_line_accepts_an_empty_list_under_either_coverage(product: Product, answer: dict) -> None:
+    """An empty list is valid with complete coverage and with partial coverage and its reasons."""
+    line = spec.example(2)
+    line["exposure"]["listening"] = answer
+    assert product.validate_line(json.dumps(line)) == []
+
+
+@pytest.mark.happy
+def test_validate_line_accepts_a_range_map_without_coverage(product: Product) -> None:
+    """A map that is one measurement with named parts, such as the dropped range, is not composite."""
+    line = spec.example(1)
+    assert "coverage" not in line["run"]["instances"]["value"][0]["dropped_in_starting_mode"]
+    assert product.validate_line(json.dumps(line)) == []
+
+
+@pytest.mark.happy
+def test_validate_line_accepts_widest_configured_of_narrow_rules_only(product: Product) -> None:
+    """widest_configured is narrow-rules-only when only narrow or ungrouped allow rules are counted."""
+    line = spec.example(4)
+    rule_sets = line["permissions"]["agent"]["rule_sets"]["value"]
+    rule_sets[0].update({"allow": 2, "groups": {"narrow": 1, "ungrouped": 1}})
+    line["permissions"]["agent"]["widest_configured"]["value"] = "narrow-rules-only"
+    for instance in line["run"]["instances"]["value"]:
+        if instance.get("widest_in_force", {}).get("value") == "no-allow-rules":
+            instance["widest_in_force"]["value"] = "narrow-rules-only"
+    assert product.validate_line(json.dumps(line)) == []
+
+
+@pytest.mark.happy
+def test_validate_line_counts_bare_tool_names_in_neither_bound(product: Product) -> None:
+    """Agent and Monitor rules are dropped in auto mode but share bare-tool-name with rules that stay: 0 and 0."""
+    line = _with_user_set(
+        _one_instance(_mode("auto"), _force("bare-tool-name"), {"low": 0, "high": 0}, ["user"]),
+        2,
+        {"bare-tool-name": 2},
+    )
+    assert product.validate_line(json.dumps(line)) == []
