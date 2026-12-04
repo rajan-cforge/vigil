@@ -1,0 +1,378 @@
+"""Tests for vigil.readers.claude_code_plugins (zero-buffer plugins, MCP & hook helpers)."""
+
+from __future__ import annotations
+
+import io
+import json
+import os
+from pathlib import Path
+
+import pytest
+
+from vigil.readers._json_stream import BadJson, JsonStream
+from vigil.readers.claude_code_plugins import (
+    PluginIndex,
+    PluginSummary,
+    load_claude_code_plugin_index,
+    parse_mcp_stream,
+    read_claude_code_plugins,
+    scan_hooks_map,
+    scan_mcp_map,
+)
+
+
+def _write_json(path: Path, payload: object) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(payload), encoding="utf-8")
+
+
+@pytest.mark.happy
+def test_scan_mcp_map_and_parse_mcp_stream_classify_transports_without_buffering() -> None:
+    marker = "INVENTED_MCP_MARKER_123"
+    payload = json.dumps(
+        {
+            "mcpServers": {
+                "a": {"command": f"echo {marker}", "args": [marker], "env": {"K": marker}},
+                "b": {"type": "http", "url": f"https://example.invalid/{marker}", "headers": {"Auth": marker}},
+                "c": {"type": "streamable-http", "disabled": True},
+                "d": {"type": "sse"},
+                "e": {"type": "http-sse"},
+                "f": {"type": "ws", "command": "ignored-cmd"},
+                "g": {"extra": 1},
+            },
+            "ignored": {"x": marker},
+        }
+    ).encode()
+    parsed = parse_mcp_stream(JsonStream(io.BytesIO(payload)), allow_flat=False, declared=("a", "b"))
+    assert parsed == [
+        ("a", "stdio", True),
+        ("b", "streamable-http", True),
+        (None, "streamable-http", False),
+        (None, "http-sse", True),
+        (None, "http-sse", True),
+        (None, "other", True),
+        (None, "other", True),
+    ]
+
+    flat_payload = json.dumps({"pw": {"command": "npx"}, "other": {"type": "http"}, "meta": "ignored"}).encode()
+    assert parse_mcp_stream(JsonStream(io.BytesIO(flat_payload)), allow_flat=True, declared=("pw",)) == [
+        ("pw", "stdio", True),
+        (None, "streamable-http", True),
+    ]
+
+    direct_map = json.dumps({"srv": {"type": "stdio", "disabled": False}}).encode()
+    assert scan_mcp_map(JsonStream(io.BytesIO(direct_map)), 1, ("srv",)) == [("srv", "stdio", True)]
+
+
+@pytest.mark.unhappy
+def test_scan_mcp_map_and_parse_mcp_stream_reject_bad_types() -> None:
+    for raw in (
+        b"[]",
+        b'{"mcpServers": []}',
+        b'{"mcpServers": {"s": 1}}',
+        b'{"mcpServers": {"s": {"type": 1}}}',
+        b'{"mcpServers": {"s": {"disabled": "yes"}}}',
+    ):
+        with pytest.raises(BadJson):
+            parse_mcp_stream(JsonStream(io.BytesIO(raw)), allow_flat=False, declared=())
+    with pytest.raises(BadJson):
+        scan_mcp_map(JsonStream(io.BytesIO(b"123")), 1, ())
+
+
+@pytest.mark.happy
+def test_scan_hooks_map_maps_all_events_and_counts_handlers() -> None:
+    payload = json.dumps(
+        {
+            "SessionStart": [{"hooks": [{"type": "command", "command": "true"}]}],
+            "UserPromptSubmit": [{"hooks": [{"type": "command"}, {"type": "prompt"}]}],
+            "PreToolUse": [
+                {"matcher": "Bash", "hooks": [{"type": "command"}]},
+                {"matcher": "Edit", "hooks": [{"type": "command"}]},
+            ],
+            "PostToolUse": [{"hooks": [{"type": "command"}]}],
+            "Stop": [],
+            "PreCompact": [{"hooks": [{"type": "command"}]}],
+            "Notification": [{"type": "command"}],
+            "FutureEventA": [{"hooks": [{"type": "http"}]}],
+            "FutureEventB": [{"hooks": [{"type": "http"}]}],
+        }
+    ).encode()
+    counts = scan_hooks_map(JsonStream(io.BytesIO(payload)), 1)
+    assert dict(counts) == {
+        "session-start": 1,
+        "prompt-submit": 2,
+        "before-tool-use": 2,
+        "after-tool-use": 1,
+        "before-compaction": 1,
+        "notify": 1,
+        "other": 2,
+    }
+
+
+@pytest.mark.unhappy
+def test_scan_hooks_map_rejects_malformed_hook_structures() -> None:
+    for raw in (b"[]", b'{"Stop": 1}', b'{"Stop": [1]}', b'{"Stop": [{"hooks": 1}]}', b'{"Stop": [{"hooks": [1]}]}'):
+        with pytest.raises(BadJson):
+            scan_hooks_map(JsonStream(io.BytesIO(raw)), 1)
+
+
+@pytest.mark.happy
+def test_load_claude_code_plugin_index_and_read_claude_code_plugins_PluginIndex_PluginSummary(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    plugins_dir = tmp_path / "plugins"
+    p_ok = plugins_dir / "cache" / "claude-plugins-official" / "playwright" / "1.0.0"
+    (p_ok / "skills" / "s1").mkdir(parents=True)
+    (p_ok / "skills" / "s1" / "SKILL.md").write_text("# skill", encoding="utf-8")
+    (p_ok / "skills" / "no-skill-file").mkdir(parents=True)
+    (p_ok / "agents").mkdir(parents=True)
+    (p_ok / "agents" / "a1.md").write_text("# agent", encoding="utf-8")
+    (p_ok / "agents" / "ignore.txt").write_text("txt", encoding="utf-8")
+    (p_ok / "commands").mkdir(parents=True)
+    (p_ok / "commands" / "c1.md").write_text("# cmd", encoding="utf-8")
+    _write_json(
+        p_ok / ".mcp.json",
+        {"playwright": {"command": "npx"}, "extra-srv": {"command": "node", "disabled": True}},
+    )
+    _write_json(
+        p_ok / ".claude-plugin" / "plugin.json",
+        {
+            "author": {"name": "Anthropic"},
+            "mcpServers": {"playwright": {"command": "npx"}, "inline-srv": {"type": "sse"}},
+        },
+    )
+    _write_json(
+        p_ok / "hooks" / "hooks.json",
+        {"hooks": {"PreToolUse": [{"hooks": [{"type": "command"}]}]}, "meta": {"a": 1}},
+    )
+
+    p_other = plugins_dir / "cache" / "other-mkt" / "third" / "0.1.0"
+    _write_json(p_other / ".mcp.json", {"mcpServers": {"private-name": {"command": "node"}}})
+    _write_json(
+        p_other / "hooks" / "hooks.json",
+        {"Stop": [{"hooks": [{"type": "command"}]}], "Empty": [], "meta": "x"},
+    )
+
+    p_off = plugins_dir / "cache" / "claude-plugins-official" / "disabled" / "1.0.0"
+    _write_json(p_off / ".mcp.json", {"disabled": {"command": "node"}})
+    p_weird = plugins_dir / "cache" / "other-mkt" / "weird" / "1.0.0"
+    p_weird.mkdir(parents=True)
+
+    _write_json(
+        plugins_dir / "known_marketplaces.json",
+        {
+            "claude-plugins-official": {
+                "source": {"source": "github", "repo": "anthropics/claude-plugins-official", "extra": 1},
+                "lastUpdated": "2026-12-01",
+            },
+            "other-mkt": {"source": {"source": "github", "repo": "other/repo"}},
+        },
+    )
+    _write_json(
+        plugins_dir / "installed_plugins.json",
+        {
+            "version": 2,
+            "plugins": {
+                "disabled@claude-plugins-official": [{"scope": "user", "installPath": str(p_off)}],
+                "playwright@claude-plugins-official": [
+                    {"installPath": str(p_ok), "version": "1.0"},
+                    {"scope": "project", "installPath": str(p_ok)},
+                ],
+                "third@other-mkt": {"scope": "project", "installPath": str(p_other)},
+                "weird@other-mkt": {"scope": "unknown-scope", "installPath": str(p_weird)},
+            },
+        },
+    )
+
+    index = load_claude_code_plugin_index(plugins_dir)
+    assert isinstance(index, PluginIndex)
+    assert index.installed_unreadable is False
+    assert index.known_marketplaces == frozenset({"claude-plugins-official"})
+    assert not index.plugin_missing
+
+    summary = read_claude_code_plugins(
+        index,
+        {
+            "playwright@claude-plugins-official": True,
+            "third@other-mkt": True,
+            "weird@other-mkt": True,
+            "disabled@claude-plugins-official": False,
+        },
+    )
+    assert isinstance(summary, PluginSummary)
+    assert summary.count == 3
+    assert summary.known_marketplace == 1
+    assert summary.provides == {"skills": 1, "subagents": 1, "commands": 1, "tool_servers": 4, "hooks": 2}
+    assert summary.servers == (
+        {"name": "playwright", "scope": "user", "source": "plugin", "transport": "stdio", "enabled": "yes"},
+        {"name": "plugin-defined-1", "scope": "user", "source": "plugin", "transport": "stdio", "enabled": "no"},
+        {"name": "plugin-defined-2", "scope": "user", "source": "plugin", "transport": "http-sse", "enabled": "yes"},
+        {"name": "plugin-defined-3", "scope": "project", "source": "plugin", "transport": "stdio", "enabled": "yes"},
+    )
+    assert dict(summary.hooks) == {"before-tool-use": 1, "stop": 1}
+    assert not summary.plugin_missing
+    assert not summary.server_missing
+    assert not summary.hook_missing
+
+    captured = capsys.readouterr()
+    assert "private-name" not in (json.dumps(list(summary.servers)) + captured.out + captured.err)
+
+
+@pytest.mark.unhappy
+def test_load_claude_code_plugin_index_and_read_claude_code_plugins_PluginIndex_PluginSummary_gaps(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with pytest.raises(TypeError, match=r"^plugins_dir must be a Path$"):
+        load_claude_code_plugin_index("x")  # type: ignore[arg-type]
+    with pytest.raises(TypeError, match=r"^index must be a PluginIndex$"):
+        read_claude_code_plugins("x", {})  # type: ignore[arg-type]
+
+    # Missing plugins_dir -> clean empty index
+    empty_idx = load_claude_code_plugin_index(tmp_path / "absent")
+    assert empty_idx.installed == () and not empty_idx.installed_unreadable and not empty_idx.plugin_missing
+
+    # Unreadable installed_plugins.json and known_marketplaces.json
+    bad_dir = tmp_path / "bad"
+    bad_dir.mkdir()
+    (bad_dir / "installed_plugins.json").write_text("{broken", encoding="utf-8")
+    (bad_dir / "known_marketplaces.json").write_text("{broken", encoding="utf-8")
+    bad_idx = load_claude_code_plugin_index(bad_dir)
+    assert bad_idx.installed_unreadable is True
+    assert bad_idx.plugin_missing == frozenset({"unreadable"})
+    assert bad_idx.server_missing == frozenset({"unreadable"})
+    assert bad_idx.hook_missing == frozenset({"unreadable"})
+
+    # Uncached plugin and mismatched installPath record not-looked-at
+    unc = tmp_path / "uncached"
+    p_c = unc / "cache" / "m" / "p" / "1.0"
+    p_c.mkdir(parents=True)
+    _write_json(
+        unc / "installed_plugins.json",
+        {
+            "plugins": {
+                "outside@m": [{"installPath": "/outside/path"}],
+                "p@m": [{"installPath": "/wrong/path"}],
+            }
+        },
+    )
+    unc_idx = load_claude_code_plugin_index(unc)
+    assert unc_idx.plugin_missing == frozenset({"not-looked-at"})
+    assert unc_idx.server_missing == frozenset({"not-looked-at"})
+    assert unc_idx.hook_missing == frozenset({"not-looked-at"})
+
+    # Symlinked cache dir, non-dir cache, unreadable cache entry
+    sym_dir = tmp_path / "sym-cache"
+    sym_dir.mkdir()
+    ext = tmp_path / "ext-cache"
+    ext.mkdir()
+    (sym_dir / "cache").symlink_to(ext)
+    assert load_claude_code_plugin_index(sym_dir).plugin_missing == frozenset({"not-looked-at"})
+
+    file_cache = tmp_path / "file-cache"
+    file_cache.mkdir()
+    (file_cache / "cache").write_text("not dir", encoding="utf-8")
+    assert load_claude_code_plugin_index(file_cache).plugin_missing == frozenset({"unreadable"})
+
+    sym_entry = tmp_path / "sym-entry"
+    (sym_entry / "cache").mkdir(parents=True)
+    (sym_entry / "cache" / "link-mkt").symlink_to(ext)
+    (sym_entry / "cache" / "plain-file").write_text("x", encoding="utf-8")
+    assert load_claude_code_plugin_index(sym_entry).plugin_missing == frozenset({"not-looked-at"})
+
+    # Separate plugin component gaps: bad .mcp.json, bad hooks.json, symlinked skills, file agents, unreadable commands, max_bytes
+    g_dir = tmp_path / "gaps"
+    p_mcp = g_dir / "cache" / "m" / "pmcp" / "1"
+    p_mcp.mkdir(parents=True)
+    (p_mcp / ".mcp.json").write_text("{broken", encoding="utf-8")
+    _write_json(g_dir / "installed_plugins.json", {"plugins": {"pmcp@m": [{"installPath": str(p_mcp)}]}})
+    res_mcp = read_claude_code_plugins(load_claude_code_plugin_index(g_dir), {"pmcp@m": True})
+    assert res_mcp.plugin_missing == frozenset({"unreadable"})
+    assert res_mcp.server_missing == frozenset({"unreadable"})
+    assert not res_mcp.hook_missing
+
+    h_dir = tmp_path / "h-gaps"
+    p_hk = h_dir / "cache" / "m" / "phk" / "1"
+    (p_hk / "hooks").mkdir(parents=True)
+    (p_hk / "hooks" / "hooks.json").write_text("{broken", encoding="utf-8")
+    _write_json(h_dir / "installed_plugins.json", {"plugins": {"phk@m": [{"installPath": str(p_hk)}]}})
+    res_hk = read_claude_code_plugins(load_claude_code_plugin_index(h_dir), {"phk@m": True})
+    assert res_hk.plugin_missing == frozenset({"unreadable"})
+    assert res_hk.hook_missing == frozenset({"unreadable"})
+    assert not res_hk.server_missing
+
+    d_dir = tmp_path / "d-gaps"
+    p_d = d_dir / "cache" / "m" / "pd" / "1"
+    p_d.mkdir(parents=True)
+    (p_d / "skills").symlink_to(ext)
+    (p_d / "agents").write_text("not dir", encoding="utf-8")
+    (p_d / "commands").mkdir()
+    _write_json(d_dir / "installed_plugins.json", {"plugins": {"pd@m": [{"installPath": str(p_d)}]}})
+    real_iterdir = Path.iterdir
+    real_lstat = Path.lstat
+
+    def flaky_iterdir(self: Path):
+        if self == p_d / "commands":
+            raise PermissionError("denied")
+        return real_iterdir(self)
+
+    monkeypatch.setattr(Path, "iterdir", flaky_iterdir)
+    res_d = read_claude_code_plugins(load_claude_code_plugin_index(d_dir), {"pd@m": True})
+    assert res_d.plugin_missing == frozenset({"not-looked-at", "unreadable"})
+    monkeypatch.setattr(Path, "iterdir", real_iterdir)
+
+    # lstat PermissionError on cache dir, component dir, and child entry
+    p_perm = tmp_path / "perm"
+    p_leaf = p_perm / "cache" / "m" / "pp" / "1"
+    (p_leaf / "skills").mkdir(parents=True)
+    (p_leaf / "agents").mkdir(parents=True)
+    child = p_leaf / "agents" / "a.md"
+    child.write_text("# a", encoding="utf-8")
+    _write_json(p_perm / "installed_plugins.json", {"plugins": {"pp@m": [{"installPath": str(p_leaf)}]}})
+    idx_perm = load_claude_code_plugin_index(p_perm)
+
+    def flaky_lstat(self: Path) -> os.stat_result:
+        if self in (p_leaf / "skills", child):
+            raise PermissionError("denied")
+        return real_lstat(self)
+
+    monkeypatch.setattr(Path, "lstat", flaky_lstat)
+    assert read_claude_code_plugins(idx_perm, {"pp@m": True}).plugin_missing == frozenset({"unreadable"})
+    monkeypatch.setattr(Path, "lstat", real_lstat)
+
+    # Cache lstat / iterdir PermissionError
+    def deny_cache_lstat(self: Path) -> os.stat_result:
+        if self == p_perm / "cache":
+            raise PermissionError("denied")
+        return real_lstat(self)
+
+    monkeypatch.setattr(Path, "lstat", deny_cache_lstat)
+    assert "unreadable" in load_claude_code_plugin_index(p_perm).plugin_missing
+    monkeypatch.setattr(Path, "lstat", real_lstat)
+
+    def deny_cache_iterdir(self: Path):
+        if self == p_perm / "cache":
+            raise PermissionError("denied")
+        return real_iterdir(self)
+
+    monkeypatch.setattr(Path, "iterdir", deny_cache_iterdir)
+    assert "unreadable" in load_claude_code_plugin_index(p_perm).plugin_missing
+    monkeypatch.setattr(Path, "iterdir", real_iterdir)
+
+    def deny_mkt_lstat(self: Path) -> os.stat_result:
+        if self == p_perm / "cache" / "m":
+            raise PermissionError("denied")
+        return real_lstat(self)
+
+    monkeypatch.setattr(Path, "lstat", deny_mkt_lstat)
+    assert "unreadable" in load_claude_code_plugin_index(p_perm).plugin_missing
+    monkeypatch.setattr(Path, "lstat", real_lstat)
+
+    # max_bytes cap applied to plugin .mcp.json and hooks.json
+    cap_dir = tmp_path / "cap"
+    p_cap = cap_dir / "cache" / "m" / "pc" / "1"
+    _write_json(p_cap / ".mcp.json", {"srv": {"command": "x" * 200}})
+    _write_json(p_cap / "hooks" / "hooks.json", {"Stop": [{"hooks": [{"type": "command", "command": "x" * 200}]}]})
+    _write_json(cap_dir / "installed_plugins.json", {"plugins": {"pc@m": [{"installPath": str(p_cap)}]}})
+    cap_res = read_claude_code_plugins(load_claude_code_plugin_index(cap_dir), {"pc@m": True}, max_bytes=160)
+    assert cap_res.server_missing == frozenset({"unreadable"})
+    assert cap_res.hook_missing == frozenset({"unreadable"})
