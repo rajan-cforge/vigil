@@ -36,6 +36,8 @@ _STAND_INS = frozenset({"unknown", "not-confirmed", "n/a", ""})
 
 _REGISTRY_ID = re.compile(r"[a-z0-9][a-z0-9-]{1,63}")
 _VERSION = re.compile(r"[A-Za-z0-9][A-Za-z0-9._+-]{0,63}")
+_IDENTITY = ("machine.hardware_uuid", "machine.serial_number", "machine.host_name", "scan.account_name")
+"""Machine identity, in the scan record only (owner, 2026-12-04)."""
 _PROJECT = re.compile(r"p[1-9][0-9]*")
 _SHAPES: Mapping[str, re.Pattern[str]] = {
     "run.instances.value[].rule_sets[]": re.compile(r"managed|user|user-local|p[1-9][0-9]*/(project|local)"),
@@ -54,6 +56,8 @@ _SHAPES: Mapping[str, re.Pattern[str]] = {
     "scan.tool_version": _VERSION,
     "scan.registry_version": _VERSION,
     "install.team_id.value": re.compile(r"[A-Z0-9]{10}"),
+    "machine.hardware_uuid": re.compile(r"[0-9A-F]{8}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{12}"),
+    "machine.serial_number": re.compile(r"[A-Za-z0-9]{1,32}"),
 }
 _PROJECT_PATHS = frozenset(path for path, shape in _SHAPES.items() if shape is _PROJECT)
 
@@ -158,7 +162,7 @@ _FIELD_KEYS = frozenset(
         "subagents team_id tier_reason tool_servers tool_uses tool_version total transport trusted_projects "
         "type type_id uid unattributed_runtime_processes undocumented_settings unreadable_processes "
         "unrecognised used user_uid value version versions_on_disk widest_configured widest_in_force "
-        "window_days withheld"
+        "window_days withheld hardware_uuid serial_number host_name account_name"
     ).split()
 )
 """Every field name the record format defines, as the worked examples show them."""
@@ -334,6 +338,17 @@ def _text(path: str, text: str) -> list[str]:
     return problems
 
 
+def _identity(line: dict) -> list[str]:
+    """Machine identity is on the scan record only, which always carries the hardware UUID."""
+    if line.get("record_type") == "scan":
+        return (
+            []
+            if _dig(line, "machine.hardware_uuid") is not None
+            else ["machine.hardware_uuid: missing from the scan record"]
+        )
+    return [f"{path}: only on the scan record" for path in _IDENTITY if _dig(line, path) is not None]
+
+
 def _item_refused(line: dict) -> list[str]:
     if line.get("record_type") != "scan":
         return ["item_refused: only on the scan record"] if "item_refused" in line else []
@@ -420,6 +435,7 @@ def validate_line(line: str, *, known_server_names: Collection[str] = ()) -> lis
         _common(data)
         + _agent_type(data)
         + _item_refused(data)
+        + _identity(data)
         + rollup_problems(data, known_server_names=known_server_names)
     )
     problems += evidence_problems(data, _shown)

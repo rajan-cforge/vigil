@@ -43,7 +43,7 @@ _VOCABULARY_WORDS = {
     "context.run_as": ("user"),
     "disclosure.source": ("default command-line managed-preferences"),
     "disclosure.included": (
-        "host-name user-name project-paths server-names variable-names profile-names account-names "
+        "project-paths server-names variable-names profile-names account-names "
         "unrecognised-names rule-shapes server-programs"
     ),
     "disclosure.omitted": ("evidence"),
