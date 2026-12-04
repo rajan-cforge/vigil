@@ -346,7 +346,7 @@ what an app has been granted here is in `permissions.os.privacy_grants`.
 | Modes | Starting mode per instance and how it was determined, launch flags by kind, the rules a starting mode sets aside (a range), the agent's own sandbox mode, managed settings, whether bypass is available or was accepted before, which other agents share its settings, counts of trusted projects, of undocumented settings keys and of projects known and read |
 | Rules | Per settings scope: counts of allow, ask and deny rules, counts per rule group, the default mode set there, and the two roll-ups (`widest_configured`, `widest_in_force`). Never rule text |
 | Credential kinds | Kind, count and protection, and whether an SSH key is loaded in the agent. Credentials used: kind, count and how. A credential found inside a settings file: kind, count, the settings scope it sits in and the project's number |
-| Tool servers | A server's real name only when the registry knows the package, or a plugin from a marketplace the registry knows supplies it. Every other name is replaced: `plugin-defined-1` for one from a plugin of unknown origin, and `user-defined-1` for any other, wherever it is configured. Scope, transport, running count, where it is configured (its source), whether it is enabled, and the kinds of program it has launched |
+| Tool servers | A server's real name only when the registry knows the package, the server ships inside the app of a vendor the registry knows (`app-bundled`), or a plugin from a marketplace the registry knows supplies it. Every other name is replaced: `plugin-defined-1` for one from a plugin of unknown origin, and `user-defined-1` for any other, wherever it is configured. Scope, transport, running count, where it is configured (its source), whether it is enabled, and the kinds of program it has launched |
 | Hooks, plugins | Counts by event and by source. Plugin names are not carried in format 1.0 |
 | Browser and channel facts | An extension's site access, its browser permission names, the count of sites the user has withheld, profile counts, and the registry ids and signature state of the programs it can message; a remote-control channel's kind, whether it is on, its policy, sender counts and whether a channel credential exists (never the credential); declared macOS capabilities; privacy grants when they were read |
 | Answer metadata | On every answer: its strength, its basis (source kinds, never a path), the reason when unknown, and coverage with what is missing. Which rule sets apply to a session, by reference |
@@ -391,7 +391,7 @@ text that needs masking to be safe.
 
 One server has one name in the whole record. Wherever a tool server is named (in
 `connections.tool_servers` or in a rule shape), it is the same name. A server the
-registry knows, or one a plugin from a known marketplace supplies, carries its real name
+registry knows, one bundled in a known vendor's app, or one a plugin from a known marketplace supplies, carries its real name
 at default disclosure; every other server carries a replacement name, and its real name
 appears only with `server-names` on. Replacement names are numbered once per
 scan, so a server that two agents share has the same name in both records.
@@ -1352,12 +1352,14 @@ that were looked for and not found: absence that was checked.
      inputs are unknown);
    - what makes two tool servers configured for two agents "the same server" for
      replacement-name numbering.
-   - whether a tool server bundled with an app counts as "known to the registry" and so
-     keeps its real name at default disclosure;
    - which fields inside list entries and instance entries the field-set rule governs,
      since several are written or left out by conditions of their own;
    - whether the `interpreter-or-shell` program list, which is Vigil's, should count as
      "dropped for certain" when the vendor names only one example of it.
+
+   Closed (owner, 2026-12-03): a tool server bundled with an app counts as known to the
+   registry. A server name that ships inside the app of a vendor the registry knows keeps
+   its real name at default disclosure ("By default", tool servers; Example 6).
 3. **`observed_at` to the second.** For a scan started by hand it shows when a person
    was at the machine. Options: keep it; or round it to the hour. Kept for now.
 4. Outside format 1.0 by ruling: how a record leaves the machine, and a scan run as

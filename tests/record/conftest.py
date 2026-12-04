@@ -47,8 +47,8 @@ import pytest
 PRODUCT_MODULE = "vigil.record"
 DOCUMENTED_SERVER_NAMES = frozenset({"browser-driver", "example-repl", "example-computer-use"})
 """Real tool-server names the worked examples show under default disclosure: Example 1's browser-driver, a server a
-plugin from a known marketplace supplies, and Example 6's two app-bundled servers, which the example treats as known
-to the registry (an open writer decision in 'Still open'). The registry hands such names to the writer."""
+plugin from a known marketplace supplies, and Example 6's two app-bundled servers: a name that ships inside a known
+vendor's app counts as known (owner, 2026-12-03). The registry hands such names to the writer."""
 
 
 class Product:
