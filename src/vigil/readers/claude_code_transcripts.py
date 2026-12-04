@@ -3,12 +3,13 @@
 Documented layout (docs/claims.md K25 & point 11, docs/record-format.md):
 - Transcripts live as JSONL under `~/.claude/projects/<project>/<session-id>.jsonl` and
   `~/.claude/projects/<project>/<session-id>/subagents/*.jsonl`.
-- Counts activity dates and `tool_use` kinds in the 7-day UTC window ending on the UTC date of
-  `observed_at` (inclusive), deduplicating `tool_use` blocks once per `id` via a streaming
-  SHA-256 digest without retaining any transcript text, prompts, command lines, paths, or
-  MCP server/tool names (INV-A).
-- Because command text is never inspected, `credentials.used` is `[]` (`complete`) only when
-  zero tool uses occurred with complete coverage, and `unknown` (`not-looked-at`) otherwise.
+- Counts activity dates, `tool_use` kinds, and `credentials.used` in the 7-day UTC window
+  ending on the UTC date of `observed_at` (inclusive), deduplicating `tool_use` blocks once
+  per `id` via a streaming SHA-256 digest without retaining transcript text (INV-A).
+- `credentials.used` matches only the first shell program name (`aws`, `gh`, `ssh`,
+  `security`, `gcloud`, `az`, `op`, `kubectl`) with no other command text read or kept, and
+  file-tool target paths against the credential locations in `rules.py`. Activity answers
+  carry no evidence.
 """
 
 from __future__ import annotations
@@ -44,6 +45,32 @@ _TOOL_KINDS = {
 }
 _EXACT_TOOLS = tuple(k for k in _TOOL_KINDS if k != "mcp__")
 _TOOL_PREFIXES = ("mcp__",)
+_FILE_TOOL_KINDS = frozenset({"file-read", "file-write", "file-edit"})
+_SHELL_CRED_KINDS = {
+    "aws": "aws-long-lived-key",
+    "gh": "github-cli-login",
+    "ssh": "ssh-private-key",
+    "security": "other",
+    "gcloud": "gcloud-config",
+    "az": "other",
+    "op": "other",
+    "kubectl": "kube-context",
+}
+_PATH_CRED_KINDS = {
+    ".ssh": "ssh-private-key",
+    ".aws": "aws-long-lived-key",
+    ".gnupg": "other",
+    ".kube": "kube-context",
+    ".docker": "docker-login",
+    ".netrc": "netrc-entry",
+    ".npmrc": "package-registry-token",
+    ".pypirc": "package-registry-token",
+    ".config/gh": "github-cli-login",
+    ".config/gcloud": "gcloud-config",
+    ".env": "project-env-file",
+    "keychains": "other",
+}
+_ToolHit = tuple[bytes | None, str, tuple[str, str, str] | None]
 
 
 def default_claude_code_transcripts_dir(home: Path) -> Path:
@@ -53,16 +80,40 @@ def default_claude_code_transcripts_dir(home: Path) -> Path:
     return home / TRANSCRIPTS_DIR_RELPATH
 
 
-def _scan_block(stream: JsonStream) -> tuple[bytes | None, str] | None:
+def _scan_input(stream: JsonStream) -> tuple[str | None, str | None]:
+    if stream.ws() != 123:
+        stream.skip_value(4)
+        return (None, None)
+    cmd_prog: str | None = None
+    path_marker: str | None = None
+
+    def on_in(k: str | object, _ln: int) -> None:
+        nonlocal cmd_prog, path_marker
+        if k == "command" and stream.ws() == 34:
+            cmd_prog = stream.match_command_program(_SHELL_CRED_KINDS)
+        elif k in ("file_path", "path", "notebook_path") and stream.ws() == 34:
+            hit = stream.match_path_markers(_PATH_CRED_KINDS)
+            if hit is not None:
+                path_marker = hit
+        else:
+            stream.skip_value(5)
+
+    stream.scan_object(("command", "file_path", "path", "notebook_path"), on_in)
+    return (cmd_prog, path_marker)
+
+
+def _scan_block(stream: JsonStream) -> _ToolHit | None:
     if stream.ws() != 123:
         stream.skip_value(3)
         return None
     is_tool = False
     tool_id: bytes | None = None
     kind = "other"
+    cmd_prog: str | None = None
+    path_marker: str | None = None
 
     def on_field(k: str | object, _ln: int) -> None:
-        nonlocal is_tool, tool_id, kind
+        nonlocal is_tool, tool_id, kind, cmd_prog, path_marker
         if k == "type":
             stream.ws()
             is_tool = stream.match_string(("tool_use",)) == "tool_use"
@@ -73,15 +124,24 @@ def _scan_block(stream: JsonStream) -> tuple[bytes | None, str] | None:
             stream.ws()
             matched = stream.match_string(_EXACT_TOOLS, prefixes=_TOOL_PREFIXES)
             kind = _TOOL_KINDS[matched] if isinstance(matched, str) else "other"
+        elif k == "input":
+            cmd_prog, path_marker = _scan_input(stream)
         else:
             stream.skip_value(4)
 
-    stream.scan_object(("type", "id", "name"), on_field)
-    return (tool_id, kind) if is_tool else None
+    stream.scan_object(("type", "id", "name", "input"), on_field)
+    if not is_tool:
+        return None
+    cred: tuple[str, str, str] | None = None
+    if kind == "shell" and cmd_prog is not None:
+        cred = (_SHELL_CRED_KINDS[cmd_prog], "default-use", "likely")
+    elif kind in _FILE_TOOL_KINDS and path_marker is not None:
+        cred = (_PATH_CRED_KINDS[path_marker], "named-in-command", "exact")
+    return (tool_id, kind, cred)
 
 
-def _scan_message(stream: JsonStream) -> list[tuple[bytes | None, str]]:
-    uses: list[tuple[bytes | None, str]] = []
+def _scan_message(stream: JsonStream) -> list[_ToolHit]:
+    uses: list[_ToolHit] = []
 
     def on_msg(k: str | object, _ln: int) -> None:
         if k == "content":
@@ -105,10 +165,10 @@ def _scan_message(stream: JsonStream) -> list[tuple[bytes | None, str]]:
     return uses
 
 
-def _scan_record(stream: JsonStream) -> tuple[str | None, str | None, list[tuple[bytes | None, str]]]:
+def _scan_record(stream: JsonStream) -> tuple[str | None, str | None, list[_ToolHit]]:
     rec_type: str | None = None
     rec_date: str | None = None
-    uses: list[tuple[bytes | None, str]] = []
+    uses: list[_ToolHit] = []
 
     def on_root(k: str | object, _ln: int) -> None:
         nonlocal rec_type, rec_date
@@ -198,6 +258,28 @@ def _unknown(reason: str) -> dict[str, object]:
     return {"value": None, "strength": "unknown", "reason": reason}
 
 
+def _build_credentials_used(cred_counts: Counter[tuple[str, str, str]], missing: set[str]) -> dict[str, object]:
+    strengths = {strength for _kind, _how, strength in cred_counts}
+    mixed = len(strengths) > 1
+    entries: list[dict[str, object]] = []
+    for (kind, how, strength), count in sorted(cred_counts.items()):
+        entry: dict[str, object] = {"kind": kind, "count": count, "how": how}
+        if mixed:
+            entry["strength"] = strength
+            entry["basis"] = ["transcript"]
+        entries.append(entry)
+    ans: dict[str, object] = {
+        "value": entries,
+        "strength": "likely" if "likely" in strengths else "exact",
+        "basis": ["transcript"],
+        "coverage": "partial" if missing else "complete",
+        "window_days": WINDOW_DAYS,
+    }
+    if missing:
+        ans["missing"] = sorted(missing)
+    return ans
+
+
 def read_claude_code_transcripts(
     *,
     transcripts_dir: Path,
@@ -221,6 +303,7 @@ def read_claude_code_transcripts(
     files, missing, absent = _collect_transcript_files(transcripts_dir)
     active_dates: set[str] = set()
     tool_uses: Counter[str] = Counter()
+    cred_counts: Counter[tuple[str, str, str]] = Counter()
     seen_tool_ids: set[bytes] = set()
     ever_used = False
     last_active: str | None = None
@@ -240,12 +323,14 @@ def read_claude_code_transcripts(
         if start_iso <= rec_date <= end_iso:
             active_dates.add(rec_date)
             if rec_type == "assistant":
-                for tid, kind in uses:
+                for tid, kind, cred in uses:
                     if tid is not None:
                         if tid in seen_tool_ids:
                             continue
                         seen_tool_ids.add(tid)
                     tool_uses[kind] += 1
+                    if cred is not None:
+                        cred_counts[cred] += 1
 
     for path in files:
         status, skipped = read_jsonl_file_recovering(path, on_record, max_bytes=max_file_bytes)
@@ -302,14 +387,5 @@ def read_claude_code_transcripts(
     else:
         out["run.ever_used"] = {"value": "no", "strength": "exact", "basis": ["transcript"]}
 
-    if not tool_uses and not missing:
-        out["credentials.used"] = {
-            "value": [],
-            "strength": "exact",
-            "basis": ["transcript"],
-            "coverage": "complete",
-            "window_days": WINDOW_DAYS,
-        }
-    else:
-        out["credentials.used"] = _unknown("not-looked-at")
+    out["credentials.used"] = _build_credentials_used(cred_counts, missing)
     return out
