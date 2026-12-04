@@ -15,12 +15,23 @@ Constants
         For each rule group whose row in "Rule groups" lists them, the programs, rules or
         tool names in the group.
 
+Errors
+    class RecordError(Exception)
+        Raised by write_record when the whole file is refused. The message names what was
+        refused, never a value read from the machine.
+
 Functions
     in_vocabulary(row: str, value: object) -> bool
         Whether a value is one of the values of a closed vocabulary row.
     validate_line(line: str) -> list[str]
         Check one line as the writer must produce it. Return the problems found; an empty
         list means the line is valid.
+    write_record(machine, scan_fields, agents, out_dir, *, include=(), managed_include=None,
+                 machine_id=None) -> Path
+        Build the scan record and one item record per agent from field-path answers, check
+        each with validate_line, write the file atomically, and return its path.
+    instance_uid(hardware_uuid, pid, start) -> str
+        The derived instance id under "Identifiers".
 
 The reader and the writer join this list in the pull requests that bring them. Until a
 name exists, every test that needs it fails with a message naming it.
@@ -55,6 +66,14 @@ class Product:
         found = self._need(name, "vocabulary")
         if not isinstance(found, Mapping):
             pytest.fail(f"{PRODUCT_MODULE}.{name} must be a mapping", False)
+        return found
+
+    @property
+    def error(self) -> type[Exception]:
+        """The product's ``RecordError``."""
+        found = self._need("RecordError", "error type")
+        if not (isinstance(found, type) and issubclass(found, Exception)):
+            pytest.fail(f"{PRODUCT_MODULE}.RecordError must be an Exception subclass", False)
         return found
 
     def function(self, name: str) -> object:
