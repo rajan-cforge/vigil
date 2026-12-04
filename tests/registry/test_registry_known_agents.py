@@ -255,9 +255,10 @@ def test_known_agents_known_server_names_are_every_bundled_server_name():
 
 @pytest.mark.happy
 def test_known_agents_claude_code_declares_the_features_its_landed_readers_fill():
-    """The rules and modes readers fill agent-settings, bypass-mode and projects for Claude Code."""
-    assert by_slug()["claude-code"].features == ("agent-settings", "bypass-mode", "projects")
-    assert all(not e.features for e in KNOWN_AGENTS if e.slug != "claude-code")
+    """The rules, modes and transcripts readers fill agent-settings, bypass-mode, projects and transcripts."""
+    assert by_slug()["claude-code"].features == ("agent-settings", "bypass-mode", "projects", "transcripts")
+    with_readers = {"claude-code", "codex-cli", "chatgpt-desktop", "antigravity-cli", "cursor"}
+    assert all(not e.features for e in KNOWN_AGENTS if e.slug not in with_readers)
 
 
 # --- Features matching each product's readers (owner, 2026-12-04).
