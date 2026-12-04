@@ -91,13 +91,16 @@ def test_read_claude_code_connections_missing_files_give_honest_absence(tmp_path
 
 @pytest.mark.happy
 def test_read_claude_code_connections_omitted_optional_paths_record_not_looked_at(tmp_path: Path) -> None:
+    managed = tmp_path / "managed-settings.json"
+    _write_json(managed, {"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "true"}]}]}})
     result = read_claude_code_connections(
         managed_mcp_path=tmp_path / "managed-mcp.json",
-        managed_settings_path=tmp_path / "managed-settings.json",
+        managed_settings_path=managed,
         user_settings_path=tmp_path / ".claude" / "settings.json",
     )
     assert result["connections.tool_servers"]["missing"] == ["held-in-vendor-account", "not-looked-at"]
     assert result["connections.hooks"]["missing"] == ["not-looked-at"]
+    assert result["connections.hooks"]["value"] == [{"event": "stop", "source": "managed", "count": 1}]
     assert result["connections.plugins"] == {"value": None, "strength": "unknown", "reason": "not-looked-at"}
 
 
@@ -131,7 +134,10 @@ def test_read_claude_code_connections_servers_hooks_and_plugins_validate_as_reco
                 "sse-srv": {"type": "sse", "url": "https://example.invalid/sse", "disabled": True},
             },
             "projects": {
-                str(proj): {"mcpServers": {"local-ws": {"type": "ws", "url": "wss://example.invalid/ws"}}},
+                str(proj): {
+                    "hasTrustDialogAccepted": True,
+                    "mcpServers": {"local-ws": {"type": "ws", "url": "wss://example.invalid/ws"}},
+                },
                 str(tmp_path / "unlisted-proj"): {"mcpServers": {"ignored": {"command": "node"}}},
             },
         },
@@ -156,6 +162,7 @@ def test_read_claude_code_connections_servers_hooks_and_plugins_validate_as_reco
                 "playwright@claude-plugins-official": True,
                 "third-party@other-mkt": True,
                 "off-plugin@claude-plugins-official": True,
+                "not-installed@other-mkt": True,
             },
         },
     )
@@ -311,6 +318,7 @@ def test_read_claude_code_connections_spoofed_marketplace_and_uncached_plugin_re
         project_dirs=[],
     )
     assert result["connections.plugins"]["value"]["known_marketplace"] == 0  # type: ignore[index]
+    assert result["connections.plugins"]["coverage"] == "partial"
     assert result["connections.plugins"]["missing"] == ["not-looked-at"]
     assert result["connections.tool_servers"]["value"] == [
         {"name": "plugin-defined-1", "scope": "user", "source": "plugin", "transport": "stdio", "enabled": "yes"}
@@ -506,6 +514,85 @@ def test_read_claude_code_connections_oversized_fifo_and_unreadable_plugins(
         project_dirs=[],
     )
     assert "unreadable" in over["connections.tool_servers"]["missing"]  # type: ignore[operator]
+    monkeypatch.setattr(claude_code_connections, "_MAX_BYTES", 16 * 1024 * 1024)
+
+    # Unreadable project .mcp.json + project absent from .claude.json projects + managed-settings.d gaps
+    proj_bad = tmp_path / "proj-bad"
+    proj_bad.mkdir()
+    (proj_bad / ".mcp.json").write_text("{broken", encoding="utf-8")
+    _write_json(tmp_path / "clean-state.json", {"projects": {}})
+    bad_drop = tmp_path / "drop-case"
+    bad_drop.mkdir()
+    (bad_drop / "managed-settings.d").write_text("not-a-dir", encoding="utf-8")
+    drop_res = read_claude_code_connections(
+        managed_mcp_path=tmp_path / "no-managed-mcp.json",
+        managed_settings_path=bad_drop / "managed-settings.json",
+        user_state_path=tmp_path / "clean-state.json",
+        user_settings_path=tmp_path / "no-user.json",
+        remote_settings_path=tmp_path / "no-remote.json",
+        plugins_dir=tmp_path / "no-plugins",
+        project_dirs=[proj_bad],
+    )
+    assert "unreadable" in drop_res["connections.tool_servers"]["missing"]  # type: ignore[operator]
+    assert "unreadable" in drop_res["connections.hooks"]["missing"]  # type: ignore[operator]
+    assert "unreadable" in drop_res["connections.plugins"]["missing"]  # type: ignore[operator]
+
+    sym_drop = tmp_path / "sym-drop"
+    sym_drop.mkdir()
+    ext_dir = tmp_path / "ext-drop"
+    ext_dir.mkdir()
+    (sym_drop / "managed-settings.d").symlink_to(ext_dir)
+    sym_res = read_claude_code_connections(
+        managed_mcp_path=tmp_path / "no-managed-mcp.json",
+        managed_settings_path=sym_drop / "managed-settings.json",
+        user_state_path=tmp_path / "clean-state.json",
+        user_settings_path=tmp_path / "no-user.json",
+        remote_settings_path=tmp_path / "no-remote.json",
+        plugins_dir=tmp_path / "no-plugins",
+        project_dirs=[],
+    )
+    assert "not-looked-at" in sym_res["connections.plugins"]["missing"]  # type: ignore[operator]
+
+    perm_drop = tmp_path / "perm-drop"
+    (perm_drop / "managed-settings.d").mkdir(parents=True)
+    real_lstat = Path.lstat
+    real_iterdir = Path.iterdir
+
+    def deny_lstat(self: Path) -> os.stat_result:
+        if self == perm_drop / "managed-settings.d":
+            raise PermissionError("denied")
+        return real_lstat(self)
+
+    monkeypatch.setattr(Path, "lstat", deny_lstat)
+    lstat_res = read_claude_code_connections(
+        managed_mcp_path=tmp_path / "no-managed-mcp.json",
+        managed_settings_path=perm_drop / "managed-settings.json",
+        user_state_path=tmp_path / "clean-state.json",
+        user_settings_path=tmp_path / "no-user.json",
+        remote_settings_path=tmp_path / "no-remote.json",
+        plugins_dir=tmp_path / "no-plugins",
+        project_dirs=[],
+    )
+    assert "unreadable" in lstat_res["connections.hooks"]["missing"]  # type: ignore[operator]
+    monkeypatch.setattr(Path, "lstat", real_lstat)
+
+    def deny_iterdir(self: Path):
+        if self == perm_drop / "managed-settings.d":
+            raise PermissionError("denied")
+        return real_iterdir(self)
+
+    monkeypatch.setattr(Path, "iterdir", deny_iterdir)
+    iter_res = read_claude_code_connections(
+        managed_mcp_path=tmp_path / "no-managed-mcp.json",
+        managed_settings_path=perm_drop / "managed-settings.json",
+        user_state_path=tmp_path / "clean-state.json",
+        user_settings_path=tmp_path / "no-user.json",
+        remote_settings_path=tmp_path / "no-remote.json",
+        plugins_dir=tmp_path / "no-plugins",
+        project_dirs=[],
+    )
+    assert "unreadable" in iter_res["connections.hooks"]["missing"]  # type: ignore[operator]
+    monkeypatch.setattr(Path, "iterdir", real_iterdir)
 
 
 @pytest.mark.unhappy
