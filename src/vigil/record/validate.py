@@ -64,9 +64,7 @@ _SHAPES: Mapping[str, re.Pattern[str]] = {
     "machine.hardware_uuid": re.compile(r"[0-9A-F]{8}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{12}"),
     "machine.serial_number": re.compile(r"[A-Za-z0-9]{1,32}"),
 }
-_PATHS = frozenset(
-    {*(path for path, shape in _SHAPES.items() if shape is _PROJECT), "run.instances.value[].rule_sets[]"}
-)
+_PATHS = frozenset({*(p for p, shape in _SHAPES.items() if shape is _PROJECT), "run.instances.value[].rule_sets[]"})
 
 _I = "run.instances.value[]."
 _A = "permissions.agent."
@@ -160,8 +158,7 @@ _FIELD_KEYS = frozenset(
         "determined_by disclosure dm_policy dropped_in_starting_mode duration_seconds editor_extensions "
         "enabled event ever_used exposure flags format full_disk_access groups high hooks how identifier "
         "in_reach in_settings included install instance_uid instances item_count kind known known_marketplace "
-        "last_active_on last_active_at first_used_at last_used_at last_opened_on launch_flags launched launched_from "
-        "listening loaded_in_agent low "
+        "last_active_on last_opened_on launch_flags launched launched_from listening loaded_in_agent low "
         "machine managed_preferences_present managed_settings management missing name native_hosts "
         "not_installed observed_at open_connections os os_version owner packages peer pending_requests "
         "permissions plugins port powers privacy_grants process_count profiles project projects protection "

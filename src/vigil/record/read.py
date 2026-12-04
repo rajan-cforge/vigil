@@ -31,7 +31,6 @@ _COMMON = ("format", "record_type", "observed_at", "scan.uid", "machine.uid", "d
 _OPEN_AT_NEWER = frozenset({"disclosure.omitted[]", "disclosure.source", "context.run_as"})
 _VOCABULARY = "not a value of the "
 _ANSWER_PARTS = frozenset({"strength", "reason", "coverage", "basis", "missing"})
-_WRITERS_RULES = ("a replacement name or a name the registry knows",)
 _TOKENS = re.compile(r"\[\]|[^.\[\]]+")
 _TOO_BIG = "the file is larger than the 16 MiB limit"
 _UNREADABLE = "the file cannot be read"
@@ -146,8 +145,6 @@ def _line(raw: bytes) -> tuple[dict, int, int]:
             raise _Reject
         if _common(path) and not (newer and path in _OPEN_AT_NEWER and message.startswith(_VOCABULARY)):
             raise _Reject
-        if any(rule in message for rule in _WRITERS_RULES):
-            continue
         tokens = _TOKENS.findall(path) or [path]
         if tokens[-1] in _ANSWER_PARTS:
             tokens = tokens[:-1] or tokens
