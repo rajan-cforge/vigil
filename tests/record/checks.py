@@ -39,6 +39,7 @@ FIELD_VOCABULARY: Mapping[str, str] = {
     "disclosure.omitted[]": "disclosure.omitted",
     "context.run_as": "context.run_as",
     "install.kind.value": "install.kind",
+    "possible_tools.value[].signal": "possible_tools.signal",
     "install.state.value": "install.state",
     "install.source.value": "install.source",
     "install.signature.value": "install.signature",

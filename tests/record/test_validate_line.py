@@ -1494,3 +1494,27 @@ def test_validate_line_accepts_scope_references_when_project_paths_are_omitted(p
         instance["rule_sets"] = ["managed", "user", "user-local", "local:[omitted]"]
     problems = product.validate_line(json.dumps(line))
     assert not [problem for problem in problems if problem.startswith("run.instances.value[].rule_sets[]: [omitted]")]
+
+
+# --- possible_tools: the unlisted-tool sweep (owner, 2026-12-04).
+@pytest.mark.unhappy
+def test_validate_line_reports_a_possible_tool_signal_outside_its_vocabulary(product: Product) -> None:
+    """A possible tool's signal is one of the three the sweep has."""
+    line = spec.example(7)
+    line["possible_tools"]["value"][0]["signal"] = "rumour"
+    assert "possible_tools.value[].signal: not a value of the possible_tools.signal vocabulary" in (
+        product.validate_line(json.dumps(line))
+    )
+
+
+@pytest.mark.unhappy
+def test_validate_line_reports_a_possible_tool_name_written_although_unrecognised_names_are_omitted(
+    product: Product,
+) -> None:
+    """With unrecognised-names omitted, a possible tool's name is [omitted]."""
+    line = spec.example(7)
+    line["disclosure"]["omitted"] = ["unrecognised-names"]
+    message = "possible_tools.value[].name: [omitted] when unrecognised-names is omitted"
+    assert message in product.validate_line(json.dumps(line))
+    line["possible_tools"]["value"][0]["name"] = "[omitted]"
+    assert message not in product.validate_line(json.dumps(line))
