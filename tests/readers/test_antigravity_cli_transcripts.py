@@ -113,7 +113,12 @@ def test_read_antigravity_cli_transcripts_counts_window_tools_creds_and_validate
             {
                 "type": "PLANNER_RESPONSE",
                 "timestamp": "2026-12-03T08:00:00Z",
-                "tool_calls": [{"args": {"command": "gh pr list"}, "name": "run_command"}],
+                "tool_calls": [
+                    {
+                        "args": {"command": "cd /synthetic/repo && FOO=1 sudo -u root aws s3 ls | gh pr list"},
+                        "name": "run_command",
+                    }
+                ],
             }
         ],
     )
@@ -145,6 +150,13 @@ def test_read_antigravity_cli_transcripts_counts_window_tools_creds_and_validate
         "run.last_active_on": {"value": "2026-12-04", "strength": "exact", "basis": ["transcript"]},
         "credentials.used": {
             "value": [
+                {
+                    "kind": "aws-long-lived-key",
+                    "count": 1,
+                    "how": "default-use",
+                    "strength": "likely",
+                    "basis": ["transcript"],
+                },
                 {
                     "kind": "github-cli-login",
                     "count": 1,
@@ -193,6 +205,34 @@ def test_read_antigravity_cli_transcripts_counts_window_tools_creds_and_validate
     record["credentials"]["used"] = result["credentials.used"]
     assert validate_line(json.dumps(record)) == []
     assert checks.schema_problems(record) == []
+
+
+@pytest.mark.happy
+def test_read_antigravity_cli_transcripts_live_session_unfinished_last_line_stays_complete(tmp_path: Path) -> None:
+    brain = tmp_path / "live-brain"
+    tpath = brain / "conv-live" / ".system_generated" / "logs" / "transcript.jsonl"
+    tpath.parent.mkdir(parents=True)
+    tpath.write_bytes(
+        b'{"type": "PLANNER_RESPONSE", "timestamp": "2026-12-03T10:00:00Z", '
+        b'"tool_calls": [{"id": "c1", "name": "run_command", "args": {"CommandLine": "gh pr view"}}]}\n'
+        b'{"type": "PLANNER_RESPONSE", "timestamp": "2026-12-03T10:01'
+    )
+    res = read_antigravity_cli_transcripts(transcripts_dir=brain, observed_at=NOW)
+    assert res["activity.active_days"] == {"value": 1, "strength": "exact", "basis": ["transcript"]}
+    assert res["activity.tool_uses"] == {
+        "value": {"shell": 1},
+        "strength": "exact",
+        "basis": ["transcript"],
+        "coverage": "complete",
+    }
+    assert res["run.last_active_on"] == {"value": "2026-12-03", "strength": "exact", "basis": ["transcript"]}
+    assert res["credentials.used"] == {
+        "value": [{"kind": "github-cli-login", "count": 1, "how": "default-use"}],
+        "strength": "likely",
+        "basis": ["transcript"],
+        "coverage": "complete",
+        "window_days": 7,
+    }
 
 
 @pytest.mark.happy
