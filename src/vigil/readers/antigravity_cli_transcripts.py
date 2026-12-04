@@ -3,8 +3,9 @@
 Documented layout (docs/claims.md AG9, docs/record-format.md):
 - Transcripts live at `~/.gemini/antigravity-cli/brain/<conversation-id>/.system_generated/logs/transcript.jsonl`.
 - Counts activity dates, tool uses, and `credentials.used` in the 7-day UTC window ending on the
-  UTC date of `observed_at` (inclusive), using only INV-A allowed matching: shell first-program
-  name (`aws`, `gh`, `ssh`, `security`, `gcloud`, `az`, `op`, `kubectl`) and file-tool target
+  UTC date of `observed_at` (inclusive), using only INV-A allowed matching: declared shell
+  program basenames (`aws`, `gh`, `ssh`, `security`, `gcloud`, `az`, `op`, `kubectl`) at the
+  start of every command segment past leading assignments and wrappers, and file-tool target
   paths matched against the credential locations in `rules.py`. Activity answers carry no evidence.
 """
 
@@ -71,7 +72,7 @@ _PATH_CRED_KINDS = {
     ".env": "project-env-file",
     "keychains": "other",
 }
-_ToolHit = tuple[bytes | None, str, tuple[str, str, str] | None]
+_ToolHit = tuple[bytes | None, str, tuple[tuple[str, str, str], ...]]
 
 
 def default_antigravity_cli_transcripts_dir(home: Path) -> Path:
@@ -81,17 +82,17 @@ def default_antigravity_cli_transcripts_dir(home: Path) -> Path:
     return home / TRANSCRIPTS_DIR_RELPATH
 
 
-def _scan_args(stream: JsonStream) -> tuple[str | None, str | None]:
+def _scan_args(stream: JsonStream) -> tuple[tuple[str, ...], str | None]:
     if stream.ws() != 123:
         stream.skip_value(3)
-        return (None, None)
-    cmd_prog: str | None = None
+        return ((), None)
+    cmd_progs: tuple[str, ...] = ()
     path_marker: str | None = None
 
     def on_arg(k: str | object, _ln: int) -> None:
-        nonlocal cmd_prog, path_marker
+        nonlocal cmd_progs, path_marker
         if k in _CMD_KEYS and stream.ws() == 34:
-            cmd_prog = stream.match_command_program(_SHELL_CRED_KINDS)
+            cmd_progs = stream.match_command_programs(_SHELL_CRED_KINDS)
         elif k in _PATH_KEYS and stream.ws() == 34:
             hit = stream.match_path_markers(_PATH_CRED_KINDS)
             if hit is not None:
@@ -100,7 +101,7 @@ def _scan_args(stream: JsonStream) -> tuple[str | None, str | None]:
             stream.skip_value(4)
 
     stream.scan_object(_ARG_KEYS, on_arg)
-    return (cmd_prog, path_marker)
+    return (cmd_progs, path_marker)
 
 
 def _scan_tool_call(stream: JsonStream) -> _ToolHit | None:
@@ -109,11 +110,11 @@ def _scan_tool_call(stream: JsonStream) -> _ToolHit | None:
         return None
     tool_id: bytes | None = None
     kind = "other"
-    cmd_prog: str | None = None
+    cmd_progs: tuple[str, ...] = ()
     path_marker: str | None = None
 
     def on_tc(k: str | object, _ln: int) -> None:
-        nonlocal tool_id, kind, cmd_prog, path_marker
+        nonlocal tool_id, kind, cmd_progs, path_marker
         if k == "id":
             stream.ws()
             tool_id = stream.hash_string()
@@ -122,17 +123,17 @@ def _scan_tool_call(stream: JsonStream) -> _ToolHit | None:
             matched = stream.match_string(_EXACT_TOOLS, prefixes=_TOOL_PREFIXES)
             kind = _TOOL_KINDS[matched] if isinstance(matched, str) else "other"
         elif k == "args":
-            cmd_prog, path_marker = _scan_args(stream)
+            cmd_progs, path_marker = _scan_args(stream)
         else:
             stream.skip_value(3)
 
     stream.scan_object(("id", "name", "args"), on_tc)
-    cred: tuple[str, str, str] | None = None
-    if kind == "shell" and cmd_prog is not None:
-        cred = (_SHELL_CRED_KINDS[cmd_prog], "default-use", "likely")
+    creds: tuple[tuple[str, str, str], ...] = ()
+    if kind == "shell" and cmd_progs:
+        creds = tuple((_SHELL_CRED_KINDS[p], "default-use", "likely") for p in cmd_progs)
     elif kind in _FILE_TOOL_KINDS and path_marker is not None:
-        cred = (_PATH_CRED_KINDS[path_marker], "named-in-command", "exact")
-    return (tool_id, kind, cred)
+        creds = ((_PATH_CRED_KINDS[path_marker], "named-in-command", "exact"),)
+    return (tool_id, kind, creds)
 
 
 def _scan_record(stream: JsonStream) -> tuple[str | None, str | None, list[_ToolHit]]:
@@ -285,17 +286,18 @@ def read_antigravity_cli_transcripts(
         if start_iso <= rec_date <= end_iso:
             active_dates.add(rec_date)
             if rec_type == "PLANNER_RESPONSE":
-                for tid, kind, cred in uses:
+                for tid, kind, creds in uses:
                     if tid is not None:
                         if tid in seen_ids:
                             continue
                         seen_ids.add(tid)
                     tool_uses[kind] += 1
-                    if cred is not None:
-                        cred_counts[cred] += 1
+                    cred_counts.update(creds)
 
     for path in files:
-        status, skipped = read_jsonl_file_recovering(path, on_record, max_bytes=max_file_bytes)
+        status, skipped = read_jsonl_file_recovering(
+            path, on_record, max_bytes=max_file_bytes, ignore_trailing_eof=True
+        )
         if status == "ok":
             read_ok = True
             if skipped > 0:
