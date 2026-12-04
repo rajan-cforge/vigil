@@ -5,12 +5,16 @@ Imports nothing else from ``vigil`` and never reads the machine (AGENTS.md).
 
 from __future__ import annotations
 
+from vigil.record.read import INVALID, RecordFile, read_record
 from vigil.record.rollup import rollup_problems
 from vigil.record.validate import validate_line
 from vigil.record.vocab import RULE_GROUP_PROGRAMS, VOCABULARIES, in_vocabulary
 from vigil.record.write import RecordError, instance_uid, write_record
 
 __all__ = [
+    "INVALID",
+    "RecordFile",
+    "read_record",
     "RULE_GROUP_PROGRAMS",
     "VOCABULARIES",
     "RecordError",
