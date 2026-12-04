@@ -1231,3 +1231,84 @@ def test_validate_line_checks_every_instance_after_one_with_malformed_references
     instances[1:1] = [second]
     problems = product.validate_line(json.dumps(line))
     assert problems.count("run.instances.value[].rule_sets: names a rule set the record does not carry") == 2
+
+
+# --- Codex's re-review of 0d4f854.
+def _managed_unread(line: dict) -> dict:
+    """Name an unread managed rule set from the first instance, with the rule sets partial for it."""
+    line["run"]["instances"]["value"][0]["rule_sets"] = ["managed", *line["run"]["instances"]["value"][0]["rule_sets"]]
+    for field in ("rule_sets", "widest_configured"):
+        line["permissions"]["agent"][field]["missing"] = ["not-looked-at-needs-consent", "unreadable"]
+    return line
+
+
+@pytest.mark.happy
+def test_validate_line_accepts_bypass_mode_over_a_rule_set_that_was_not_read(product: Product) -> None:
+    """A session started in bypass mode is bypass-mode whatever its rule sets: an unread one changes nothing."""
+    line = _managed_unread(spec.example(1))
+    instance = line["run"]["instances"]["value"][0]
+    instance["starting_mode"] = {
+        "value": "bypass",
+        "strength": "exact",
+        "basis": ["process-arguments"],
+        "determined_by": "launch-flag",
+    }
+    instance["widest_in_force"] = {"value": "bypass-mode", "strength": "exact", "basis": ["process-arguments"]}
+    instance.pop("dropped_in_starting_mode")
+    assert product.validate_line(json.dumps(line)) == []
+
+
+@pytest.mark.happy
+def test_validate_line_accepts_a_reference_when_the_rule_sets_could_not_be_read_at_all(product: Product) -> None:
+    """With rule_sets unknown, every reference is to a scope not read, and widest_in_force is unknown."""
+    line = spec.example(4)
+    agent = line["permissions"]["agent"]
+    agent["rule_sets"] = {"value": None, "strength": "unknown", "reason": "unreadable"}
+    agent["widest_configured"] = {"value": None, "strength": "unknown", "reason": "unreadable"}
+    for instance in line["run"]["instances"]["value"]:
+        instance["rule_sets"] = ["managed", *instance["rule_sets"]]
+        instance["widest_in_force"] = {"value": None, "strength": "unknown", "reason": "unreadable"}
+        if "dropped_in_starting_mode" in instance:
+            instance["dropped_in_starting_mode"] = {"value": None, "strength": "unknown", "reason": "unreadable"}
+    assert product.validate_line(json.dumps(line)) == []
+
+
+@pytest.mark.unhappy
+def test_validate_line_reports_a_known_widest_in_force_when_the_rule_sets_could_not_be_read(product: Product) -> None:
+    """Rule sets unknown and a known, non-bypass widest_in_force: it cannot be known."""
+    line = spec.example(4)
+    agent = line["permissions"]["agent"]
+    agent["rule_sets"] = {"value": None, "strength": "unknown", "reason": "unreadable"}
+    agent["widest_configured"] = {"value": None, "strength": "unknown", "reason": "unreadable"}
+    instance = line["run"]["instances"]["value"][0]
+    assert instance["widest_in_force"]["strength"] != "unknown"
+    assert "run.instances.value[].widest_in_force: unknown when a rule set it names was not read" in (
+        product.validate_line(json.dumps(line))
+    )
+
+
+@pytest.mark.unhappy
+@pytest.mark.parametrize("name", ["/Users/someone/servers/notes", "My Notes Server", "notes server", "Notes", ""])
+def test_validate_line_reports_a_server_name_no_registry_could_give_under_default_disclosure(
+    product: Product, name: str
+) -> None:
+    """Without server-names, a name is user-defined-N, plugin-defined-N, or a registry name: plain lower-case."""
+    line = spec.example(1)
+    line["connections"]["tool_servers"]["value"][0]["name"] = name
+    assert (
+        "connections.tool_servers.value[].name: a replacement name or a registry name, unless server-names is included"
+        in (product.validate_line(json.dumps(line)))
+    )
+
+
+@pytest.mark.happy
+@pytest.mark.parametrize(
+    ("name", "included"),
+    [("browser-driver", []), ("user-defined-3", []), ("My Notes Server", ["server-names"])],
+)
+def test_validate_line_accepts_server_names_the_disclosure_allows(product: Product, name: str, included: list) -> None:
+    """A registry name or a replacement name by default; any short name with server-names."""
+    line = spec.example(1)
+    line["disclosure"]["included"] = included
+    line["connections"]["tool_servers"]["value"][0]["name"] = name
+    assert product.validate_line(json.dumps(line)) == []
