@@ -16,8 +16,9 @@ from pathlib import Path
 from vigil.discovery import Roots, discover
 from vigil.readers.claude_code import USER_SETTINGS_RELPATH, read_claude_code_rules
 from vigil.record import RecordError, write_record
-from vigil.registry import KNOWN_AGENTS, REGISTRY_VERSION, TIER_AGENT, Agent, RegistryEntry, Tri
+from vigil.registry import FEATURE_FIELDS, KNOWN_AGENTS, REGISTRY_VERSION, TIER_AGENT, Agent, RegistryEntry, Tri
 from vigil.runstate import ProcessInfo, compute_run_states, run_state_answers
+from vigil.scan._readers import credentials_in_reach, product_answers
 
 _VERSION = re.compile(r"[A-Za-z0-9][A-Za-z0-9._+-]{0,63}")
 _ARCHES = ("arm64", "x86_64")
@@ -136,6 +137,7 @@ def _item_fields(entry: RegistryEntry, agent: Agent, found: dict[str, object]) -
     if entry.tier == TIER_AGENT:
         fields["activity.window_days"] = ACTIVITY_WINDOW_DAYS
     always = ALWAYS_WRITTEN_ITEM + (ALWAYS_WRITTEN_AGENT if entry.tier == TIER_AGENT else ())
+    always += tuple(field for feature in entry.features for field in FEATURE_FIELDS[feature])
     for path in always:
         fields.setdefault(path, _unknown("no-reader"))
     return fields
@@ -190,9 +192,14 @@ def write_scan(
         found[uid].update(answers)
     if "claude-code" in found:
         found["claude-code"].update(_settings(machine, roots, readers))
-    else:
-        readers["agent-settings"] = dict(_NOT_LOOKED_AT)
     entries = {entry.slug: entry for entry in KNOWN_AGENTS}
+    tools = [agent for agent in installed if entries[agent.id].tier == TIER_AGENT]
+    in_reach = credentials_in_reach(roots, readers) if tools else {}
+    for agent in installed:
+        found[agent.id].update(product_answers(agent, machine, roots, readers))
+        found[agent.id].update(in_reach if agent in tools else {})
+    for name in ("agent-settings", "transcripts", "credentials-in-reach"):
+        readers.setdefault(name, dict(_NOT_LOOKED_AT))
     agent_fields = {agent.id: _item_fields(entries[agent.id], agent, found[agent.id]) for agent in installed}
     seconds = max(0, int(time.monotonic() - started))
     record_machine = {key: machine.get(key) for key in ("hardware_uuid", "user_id", "now")}
