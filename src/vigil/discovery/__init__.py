@@ -635,6 +635,9 @@ def _service_signals(
     listed = {label for entry in entries for label in entry.launchd_labels}
     for folder in (roots.home / "Library" / "LaunchAgents", *roots.system_launch_agents):
         try:
+            if folder.is_symlink():
+                search.unsearched = True
+                continue
             with _directory_fd(folder) as fd:
                 for name in sorted(os.listdir(fd)):
                     if not name.endswith(".plist"):
@@ -654,7 +657,7 @@ def _service_signals(
                         search.unsearched = True
                     except (OSError, ValueError):
                         search.unreadable = True
-        except (FileNotFoundError, NotADirectoryError):
+        except FileNotFoundError:
             continue
         except OSError:
             search.unreadable = True
