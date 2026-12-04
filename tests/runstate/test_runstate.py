@@ -657,5 +657,34 @@ def test_run_state_answers_for_running_agent_with_uncertain_service(registry, jo
 
     answers = runstate.run_state_answers(state)
     assert answers["run.running"] == {"value": "yes", "strength": "exact", "basis": ["process-table"]}
-    assert answers["run.process_count"] == {"value": 1, "strength": "exact", "basis": ["process-table"]}
+    assert answers["run.process_count"] == {"value": None, "strength": "unknown", "reason": reason}
     assert answers["run.as_background_service"] == {"value": None, "strength": "unknown", "reason": reason}
+
+
+@pytest.mark.unhappy
+@pytest.mark.parametrize(
+    ("extra_path", "reason"),
+    [(None, "unreadable"), (NODE, "not-looked-at")],
+)
+def test_run_state_answers_for_incomplete_process_count(registry, extra_path, reason):
+    agent = registry[2]
+    procs = [IDLE, _process(10, agent.anchors[0]), _process(11, extra_path)]
+    state = _compute([agent], procs, {})[agent.id]
+
+    assert runstate.run_state_answers(state) == {
+        "run.running": {"value": "yes", "strength": "exact", "basis": ["process-table"]},
+        "run.process_count": {"value": None, "strength": "unknown", "reason": reason},
+        "run.as_background_service": {"value": "no", "strength": "exact", "basis": ["service-registration"]},
+    }
+
+
+@pytest.mark.unhappy
+def test_run_state_answers_leaves_unqueried_service_unknown_without_a_program(registry):
+    agent = registry[0]
+    state = _compute([agent], [IDLE, _process(10, APP)])[agent.id]
+
+    assert runstate.run_state_answers(state)["run.as_background_service"] == {
+        "value": None,
+        "strength": "unknown",
+        "reason": "unreadable",
+    }
