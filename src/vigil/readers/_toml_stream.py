@@ -23,6 +23,8 @@ _Key = str | bytes
 _Value = str | bool
 _Pattern = tuple[str, ...]
 _Status = Literal["read", "missing", "unreadable"]
+_Form = Literal["header", "string", "array", "table", "bare"]
+_FORMS: dict[int, _Form] = {34: "string", 39: "string", 91: "array", 123: "table"}
 
 
 @dataclass(frozen=True)
@@ -31,6 +33,7 @@ class _Fact:
     groups: tuple[bytes, ...]
     line: int
     value: _Value | None
+    form: _Form
 
 
 def _matching(characters: Iterable[str], choices: Iterable[str]) -> str | None:
@@ -195,7 +198,12 @@ class _Toml:
         if self.byte in (91, 123):
             self.container(depth)
             return None
+        signed = self.byte in (43, 45)
+        if signed:
+            self.take()
         if self.byte in (116, 102, 105, 110):
+            if signed and self.byte in (116, 102):
+                raise ValueError("a TOML sign needs a number")
             literals: dict[int, tuple[bytes, bool | None]] = {
                 116: (b"true", True),
                 102: (b"false", False),
@@ -206,7 +214,7 @@ class _Toml:
             for char in spelling:
                 self.expect(char)
             return value if value in choices else None
-        if self.byte < 0 or self.byte not in b"+-0123456789":
+        if not 48 <= self.byte <= 57:
             raise ValueError("expected a TOML value")
         while self.byte >= 0 and self.byte in _NUMERIC:
             self.take()
@@ -245,13 +253,13 @@ class _Toml:
             None,
         )
 
-    def remember(self, pattern: _Pattern, path: tuple[_Key, ...], line: int, value: _Value | None) -> None:
+    def remember(self, pattern: _Pattern, path: tuple[_Key, ...], line: int, value: _Value | None, form: _Form) -> None:
         groups = tuple(
             hashlib.sha256(part.encode("utf-8")).digest() if isinstance(part, str) else part
             for key, part in zip(pattern, path, strict=True)
             if key == "*"
         )
-        self.facts.append(_Fact(pattern, groups, line, value))
+        self.facts.append(_Fact(pattern, groups, line, value, form))
 
     def document(self) -> tuple[_Fact, ...]:
         table: tuple[_Key, ...] = ()
@@ -275,17 +283,19 @@ class _Toml:
                 tables.add(table)
                 pattern = self.pattern(table)
                 if pattern is not None:
-                    self.remember(pattern, table, line, None)
+                    self.remember(pattern, table, line, None, "header")
             else:
                 path = (*table, *self.path())
                 if path in assignments:
                     raise ValueError("repeated TOML assignment")
                 assignments.add(path)
                 self.expect(61)
+                self.space()
+                form = _FORMS.get(self.byte, "bare")
                 pattern = self.pattern(path)
                 value = self.value(self.fields[pattern] if pattern is not None else frozenset())
                 if pattern is not None:
-                    self.remember(pattern, path, line, value)
+                    self.remember(pattern, path, line, value, form)
             self.end()
             self.space(lines=True)
         return tuple(self.facts)
