@@ -6,7 +6,7 @@ import re
 import subprocess
 from collections import defaultdict
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Literal, Protocol
 
@@ -18,6 +18,12 @@ _UID_MASK = 2**32 - 1
 _NODE_FAMILY = re.compile(r"(?:node|bun|deno)[0-9.]*", re.IGNORECASE)
 _LAUNCHD_PID = re.compile(rb"[1-9][0-9]*|-")
 _LAUNCHD_STATUS = re.compile(rb"-?[0-9]+")
+_HARDWARE_OUTPUT_LIMIT = 128 * 1024
+_HARDWARE_PROPERTY = re.compile(rb'^[ \t]*"(IOPlatformUUID|IOPlatformSerialNumber)"[ \t]*=[ \t]*(.*)$', re.MULTILINE)
+_HARDWARE_VALUE = {
+    b"IOPlatformUUID": re.compile(rb'"([0-9A-Fa-f]{8}(?:-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12})"'),
+    b"IOPlatformSerialNumber": re.compile(rb'"([A-Za-z0-9]{1,32})"'),
+}
 _MONTHS = "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split()
 _Uncertainty = tuple[str, str]
 
@@ -135,14 +141,39 @@ def run_state_answers(state: RunState) -> dict[str, dict[str, object]]:
     return answers
 
 
+@dataclass(frozen=True)
+class HardwareIdentity:
+    """Hardware identifiers and a reason if either could not be read."""
+
+    hardware_uuid: str | None = field(repr=False)
+    serial_number: str | None = field(repr=False)
+    reason: Literal["unreadable"] | None
+
+
 def _read_output(argv: list[str], *, env: dict[str, str] | None = None) -> bytes | None:
     try:
-        result = subprocess.run(  # noqa: S603 - both callers use fixed absolute system commands.
+        result = subprocess.run(  # noqa: S603 - callers use fixed absolute system commands.
             argv, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=5, check=False, env=env
         )
     except (OSError, subprocess.SubprocessError):
         return None
     return result.stdout if result.returncode == 0 else None
+
+
+def read_hardware_identity() -> HardwareIdentity:
+    """Read only the macOS hardware UUID and serial number from the platform device."""
+    output = _read_output(["/usr/sbin/ioreg", "-rd1", "-c", "IOPlatformExpertDevice"], env={"LC_ALL": "C"})
+    if output is None or len(output) > _HARDWARE_OUTPUT_LIMIT:
+        return HardwareIdentity(None, None, "unreadable")
+
+    identifiers: dict[bytes, str | None] = {}
+    for property_match in _HARDWARE_PROPERTY.finditer(output):
+        key, raw = property_match.groups()
+        value = _HARDWARE_VALUE[key].fullmatch(raw.rstrip())
+        identifiers[key] = value[1].decode("ascii") if key not in identifiers and value else None
+    hardware_uuid = identifiers.get(b"IOPlatformUUID")
+    serial_number = identifiers.get(b"IOPlatformSerialNumber")
+    return HardwareIdentity(hardware_uuid, serial_number, None if hardware_uuid and serial_number else "unreadable")
 
 
 def _load_executable_reader() -> Callable[[int], str | None]:
