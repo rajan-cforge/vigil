@@ -46,6 +46,7 @@ _VOCABULARY_WORDS = {
         "project-paths server-names variable-names profile-names account-names "
         "unrecognised-names rule-shapes server-programs evidence"
     ),
+    "possible_tools.signal": ("tool-server-config known-vendor-signature background-service"),
     "install.kind": ("app native-program package browser-extension editor-extension built-in-feature"),
     "install.state": ("ok cannot-start incomplete"),
     "install.source": ("vendor-download app-store package-manager browser-store loaded-unpacked built-in"),
