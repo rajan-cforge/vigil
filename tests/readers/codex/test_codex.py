@@ -453,3 +453,34 @@ def test_read_codex_rejects_project_arrays_as_trust_evidence(tmp_path, body):
         "strength": "unknown",
         "reason": "unreadable",
     }
+
+
+@pytest.mark.happy
+def test_read_codex_counts_credential_key_parts_without_disclosing_names(tmp_path):
+    config = _file(
+        tmp_path,
+        "fixture.toml",
+        """
+        [mcp_servers.fixture]
+        command = "invented-command"
+        [mcp_servers.fixture.env]
+        OPENAI_API_KEY = "invented-one"
+        GITHUB_TOKEN = "invented-two"
+        AWS_SECRET_ACCESS_KEY = "invented-three"
+        DATABASE_PASSWORD = "invented-four"
+        local_PaSs = "invented-five"
+        DISPLAY = "invented-six"
+        KEYSTONE = "invented-seven"
+        [mcp_servers.fixture.http_headers]
+        AUTHORIZATION = "invented-eight"
+        "X-Credential" = "invented-nine"
+        Accept = "invented-ten"
+    """,
+    )
+    answers = read_codex(_agent(), **_settings(tmp_path, user=config))
+    credentials = answers["credentials.in_settings"]
+    assert credentials["value"] == [{"kind": "token-shaped-in-settings", "count": 7, "scope": "user"}]
+    assert "cannot-be-known-from-disk" in credentials["missing"]
+    report = repr(answers).lower()
+    assert "invented" not in report
+    assert all(name not in report for name in ("openai_api_key", "github_token", "authorization", "x-credential"))
