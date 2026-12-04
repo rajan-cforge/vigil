@@ -76,6 +76,7 @@ _FIELDS: Mapping[str, str] = {
     "machine.arch": "machine.arch",
     "disclosure.source": "disclosure.source",
     "disclosure.omitted[]": "disclosure.omitted",
+    "possible_tools.value[].signal": "possible_tools.signal",
     "context.run_as": "context.run_as",
     "install.kind.value": "install.kind",
     "install.state.value": "install.state",
@@ -319,6 +320,8 @@ def _scalar(path: str, node: object, line: dict) -> list[str]:
     hidden = node == "[omitted]" or scope
     if path in _PATHS and isinstance(omitted, list) and "project-paths" in omitted and not hidden:
         problems.append(f"{path}: [omitted] when project-paths is omitted")
+    if path == "possible_tools.value[].name" and isinstance(omitted, list) and "unrecognised-names" in omitted:
+        problems.extend([] if node == "[omitted]" else [f"{path}: [omitted] when unrecognised-names is omitted"])
     if shape and not _unknown_answer_value(line, path, node):
         if not (isinstance(node, str) and shape.fullmatch(node)):
             problems.append(f"{path}: not of the documented shape")

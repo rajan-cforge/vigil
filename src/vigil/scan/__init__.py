@@ -13,7 +13,7 @@ import time
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 
-from vigil.discovery import Roots, discover
+from vigil.discovery import Roots, discover, sweep_unlisted
 from vigil.readers.claude_code import USER_SETTINGS_RELPATH, read_claude_code_rules
 from vigil.record import RecordError, write_record
 from vigil.registry import FEATURE_FIELDS, KNOWN_AGENTS, REGISTRY_VERSION, TIER_AGENT, Agent, RegistryEntry, Tri
@@ -155,6 +155,21 @@ def _not_installed(agents: tuple[Agent, ...] | None) -> dict[str, object]:
     return answer
 
 
+def _possible_tools(roots: Roots, readers: dict[str, dict]) -> dict[str, object]:
+    """The unlisted-tool sweep: possible AI tools, not assessed. Known products' own folders are not reported."""
+    known = [roots.home / name for name in (".claude", ".codex", ".gemini")]
+    try:
+        swept = sweep_unlisted(KNOWN_AGENTS, roots, known_config_dirs=known)
+    except Exception:  # noqa: BLE001 - a package that raises is a failed reader; the scan goes on.
+        readers["unlisted-sweep"] = dict(_FAILED)
+        return _unknown("unreadable")
+    readers["unlisted-sweep"] = dict(_RAN)
+    tools = [{"name": tool.name, "signal": tool.signal} for tool in swept.hits]
+    answer: dict[str, object] = {"value": tools, "strength": "exact", "basis": ["file-metadata"]}
+    answer["coverage"] = "partial" if swept.missing else "complete"
+    return {**answer, "missing": sorted(swept.missing)} if swept.missing else answer
+
+
 def _scan_fields(machine: Mapping, agents: tuple[Agent, ...] | None, readers: dict, seconds: int) -> dict:
     fields: dict[str, object] = {"scan.duration_seconds": seconds, "machine.os": "macOS"}
     tool_version, os_version, arch = machine.get("tool_version"), machine.get("os_version"), machine.get("arch")
@@ -166,6 +181,7 @@ def _scan_fields(machine: Mapping, agents: tuple[Agent, ...] | None, readers: di
         fields["machine.arch"] = arch
     fields["scan_coverage.readers"] = readers
     fields["not_installed"] = _not_installed(agents)
+    fields["possible_tools"] = _possible_tools(machine["roots"], readers)
     for path in SCAN_ANSWERS_NOT_YET_READ:
         fields[path] = _unknown("no-reader")
     return fields

@@ -124,6 +124,8 @@ def _omit(node: object, omitted: list[str], path: str = "") -> object:
             return _OMITTED
         if "project-paths" in omitted and isinstance(node, str) and path == _REFERENCES and ":" in node:
             return f"{node.split(':')[0]}:{_OMITTED}"
+        if "unrecognised-names" in omitted and path == "possible_tools.value[].name":
+            return _OMITTED
         return _OMITTED if "server-names" in omitted and path == _SERVERS + ".name" else node
     copy: dict = {}
     for key, value in node.items():
@@ -249,7 +251,7 @@ def write_record(
     scan_line["scan"]["registry_version"] = registry_version
     for path, value in _identity(machine, hardware_uuid).items():
         _place(scan_line, path, value)
-    for path, value in scan_fields.items():
+    for path, value in _omit(dict(scan_fields), omitted).items():
         if not _place(scan_line, path, value):
             raise RecordError("the scan fields cannot be placed in the scan record")
     scan_line["item_count"] = len(written)
