@@ -197,3 +197,31 @@ def test_scan_lines_flags_armor_line_and_base64_body_inside_one_string() -> None
     findings = scan_lines("src/inline.py", [(5, f'k = "{header}\\n{body}"')])
     assert findings == ["src/inline.py:5: token-shaped-string"]
     assert body not in findings[0]
+
+
+@pytest.mark.unhappy
+def test_scan_lines_flags_legacy_encrypted_pem_with_headers_before_body() -> None:
+    header = "-----BEGIN " + "RSA PRIVATE KEY-----"
+    body = "M9n8B7v6C5" * 4
+    lines = [
+        (1, header),
+        (2, "Proc-Type: 4,ENCRYPTED"),
+        (3, "DEK-Info: AES-128-CBC,0123456789ABCDEF0123456789ABCDEF"),
+        (4, ""),
+        (5, body),
+    ]
+    findings = scan_lines("src/legacy.pem", lines)
+    assert findings == ["src/legacy.pem:1: token-shaped-string"]
+    assert body not in findings[0]
+
+    # Body 6 added lines after armor (outside the 5-line lookahead window) is not flagged as armor+body.
+    far_lines = [
+        (1, header),
+        (2, "a"),
+        (3, "b"),
+        (4, "c"),
+        (5, "d"),
+        (6, "e"),
+        (7, body),
+    ]
+    assert scan_lines("src/far.txt", far_lines) == []
