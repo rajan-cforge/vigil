@@ -27,6 +27,7 @@ _TOKEN_PATTERNS = (
 _ARMOR_RE = re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----")
 _BASE64_BODY_RE = re.compile(r"[A-Za-z0-9+/=]{40,}")
 _ESCAPED_NEWLINE_RE = re.compile(r"\\[rn]")
+_ARMOR_LOOKAHEAD = 5
 _ASSIGN_RE = re.compile(r"\b([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(?:\"([^\"\n]+)\"|'([^'\n]+)'|([^\s#\"'`]+))")
 _CRED_NAME_RE = re.compile(
     r"(?:^|_)(?:API_KEY|API_TOKEN|ACCESS_KEY|AUTH_TOKEN|CLIENT_SECRET|PRIVATE_KEY"
@@ -102,10 +103,10 @@ def _has_armor_with_body(lines: list[tuple[int, str]], index: int) -> bool:
     tail = _ESCAPED_NEWLINE_RE.sub(" ", lines[index][1][match.end() :])
     if _BASE64_BODY_RE.search(tail):
         return True
-    if index + 1 < len(lines):
-        next_text = _ESCAPED_NEWLINE_RE.sub(" ", lines[index + 1][1])
-        return _BASE64_BODY_RE.search(next_text) is not None
-    return False
+    return any(
+        _BASE64_BODY_RE.search(_ESCAPED_NEWLINE_RE.sub(" ", next_text))
+        for _, next_text in lines[index + 1 : index + 1 + _ARMOR_LOOKAHEAD]
+    )
 
 
 def scan_lines(file_label: str, lines: list[tuple[int, str]], denylist: list[str] | None = None) -> list[str]:
