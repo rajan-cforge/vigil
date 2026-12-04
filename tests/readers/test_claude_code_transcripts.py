@@ -248,7 +248,7 @@ def test_read_claude_code_transcripts_counts_window_dedups_ids_and_validates(tmp
     record["run"]["ever_used"] = result["run.ever_used"]
     record["run"]["last_active_on"] = result["run.last_active_on"]
     record["credentials"]["used"] = result["credentials.used"]
-    assert validate_line(json.dumps(record)) == []
+    assert validate_line(json.dumps(record), known_server_names={"browser-driver"}) == []
     assert checks.schema_problems(record) == []
 
 
