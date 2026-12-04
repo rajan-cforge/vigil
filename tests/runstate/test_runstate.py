@@ -615,10 +615,18 @@ def test_compute_run_states_unknown_start_time_leaves_running_evidence_intact(re
 
 
 @pytest.mark.happy
-@pytest.mark.parametrize(("jobs", "value"), [({}, "no"), ({"example.agent": 10}, "yes")])
+@pytest.mark.parametrize(
+    ("jobs", "value"),
+    [
+        ({}, "no"),
+        ({"example.agent": 10}, "yes"),
+        ({"example.agent": 10, "example.other": 11}, "yes"),
+    ],
+)
 def test_run_state_answers_for_anchored_service(registry, jobs, value):
     agent = registry[3]
     agent.anchors = (NODE,)
+    agent.launchd_programs["example.other"] = NODE
     state = _compute([agent], [IDLE, _process(10, NODE)], jobs)[agent.id]
 
     assert runstate.run_state_answers(state)["run.as_background_service"] == {
