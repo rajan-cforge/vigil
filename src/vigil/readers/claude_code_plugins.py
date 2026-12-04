@@ -4,7 +4,8 @@ Locations & keys (docs/claims.md K19-K23, 2026-12-03 rulings): `~/.claude/plugin
 matched against `cache/<marketplace>/<plugin>/<version>`; `known_marketplaces.json` matched by BOTH name
 and recorded source (`claude-plugins-official`, `github`, `anthropics/claude-plugins-official`); enabled
 plugin `skills/<name>/SKILL.md`, `agents/*.md`, `commands/*.md`, `hooks/hooks.json`, `.mcp.json`, and
-`.claude-plugin/plugin.json` `mcpServers`.
+`.claude-plugin/plugin.json` `mcpServers` (only a server named after its plugin keeps its real name from
+a known marketplace; all others use a placeholder).
 """
 
 from __future__ import annotations
@@ -76,10 +77,8 @@ def _scan_server(stream: JsonStream, depth: int) -> tuple[str, bool]:
             tr = _TRANSPORTS[raw] if isinstance(raw, str) else "other"
         elif k == "disabled":
             disabled = stream.read_bool()
-        elif k == "command":
-            has_cmd = True
-            stream.skip_value(depth + 1)
         else:
+            has_cmd = has_cmd or k == "command"
             stream.skip_value(depth + 1)
 
     stream.scan_object(("type", "disabled", "command"), on_f)
@@ -118,19 +117,17 @@ def _scan_hook_list(stream: JsonStream, depth: int) -> int:
 
     def on_group() -> None:
         nonlocal total
-        saw = False
-        inner = 0
+        saw, inner = False, 0
+
+        def on_h() -> None:
+            nonlocal inner
+            stream.scan_object((), lambda _hk, _hln: stream.skip_value(depth + 3))
+            inner += 1
 
         def on_f(k: str | object, _ln: int) -> None:
-            nonlocal saw, inner
+            nonlocal saw
             if k == "hooks":
                 saw = True
-
-                def on_h() -> None:
-                    nonlocal inner
-                    stream.scan_object((), lambda _hk, _hln: stream.skip_value(depth + 3))
-                    inner += 1
-
                 stream.scan_array(on_h)
             else:
                 stream.skip_value(depth + 2)
@@ -306,12 +303,23 @@ def _parse_plugin_hooks(stream: JsonStream) -> Counter[str]:
 
 
 def _count_dir(folder: Path, gaps: set[str], *, skills: bool) -> int:
-    def _matches(entry: Path, mode: int) -> bool:
-        if skills:
-            return stat.S_ISDIR(mode) and (entry / "SKILL.md").is_file()
-        return stat.S_ISREG(mode) and entry.name.endswith(".md")
-
-    return sum(1 for entry, mode in _iter_safe_dir(folder, gaps) if _matches(entry, mode))
+    total = 0
+    for entry, mode in _iter_safe_dir(folder, gaps):
+        if not skills:
+            total += int(stat.S_ISREG(mode) and entry.name.endswith(".md"))
+        elif stat.S_ISDIR(mode):
+            try:
+                sst = (entry / "SKILL.md").lstat()
+            except FileNotFoundError:
+                continue
+            except OSError:
+                gaps.add("unreadable")
+                continue
+            if stat.S_ISLNK(sst.st_mode):
+                gaps.add("not-looked-at")
+            elif stat.S_ISREG(sst.st_mode):
+                total += 1
+    return total
 
 
 def load_claude_code_plugin_index(plugins_dir: Path, *, max_bytes: int = MAX_FILE_BYTES) -> PluginIndex:
@@ -332,10 +340,10 @@ def load_claude_code_plugin_index(plugins_dir: Path, *, max_bytes: int = MAX_FIL
             m.add("unreadable")
         return PluginIndex((), frozenset(km or ()), frozenset(p_m), frozenset(s_m), frozenset(h_m), True)
     installed = tuple(ip_res[0]) if ip_res is not None else ()
-    if ip_res is not None and ip_res[1]:
-        for m in (p_m, s_m, h_m):
-            m.add("not-looked-at")
-    return PluginIndex(installed, frozenset(km or ()), frozenset(p_m), frozenset(s_m), frozenset(h_m), False)
+    extra = {"not-looked-at"} if ip_res is not None and ip_res[1] else set()
+    return PluginIndex(
+        installed, frozenset(km or ()), frozenset(p_m | extra), frozenset(s_m | extra), frozenset(h_m | extra), False
+    )
 
 
 def read_claude_code_plugins(
@@ -361,9 +369,7 @@ def read_claude_code_plugins(
         declared, seen_known = ((plug_name,) if is_known else ()), set()
         for mpath, flat in ((inst / ".mcp.json", True), (inst / ".claude-plugin" / "plugin.json", False)):
             ms, mlist = read_json_file(
-                mpath,
-                lambda s, fl=flat, dec=declared: parse_mcp_stream(s, allow_flat=fl, declared=dec),
-                max_bytes=max_bytes,
+                mpath, lambda s, f=flat, d=declared: parse_mcp_stream(s, allow_flat=f, declared=d), max_bytes=max_bytes
             )
             if ms == "unreadable":
                 s_m.add("unreadable")
@@ -375,15 +381,8 @@ def read_claude_code_plugins(
                     if sname is not None:
                         seen_known.add(sname)
                     name = sname or f"plugin-defined-{(repl_n := repl_n + 1)}"
-                    servers.append(
-                        {
-                            "name": name,
-                            "scope": scope,
-                            "source": "plugin",
-                            "transport": tr,
-                            "enabled": "yes" if en else "no",
-                        }
-                    )
+                    ev = "yes" if en else "no"
+                    servers.append({"name": name, "scope": scope, "source": "plugin", "transport": tr, "enabled": ev})
                     provides["tool_servers"] += 1
         hs, hcnt = read_json_file(inst / "hooks" / "hooks.json", _parse_plugin_hooks, max_bytes=max_bytes)
         if hs == "unreadable":
