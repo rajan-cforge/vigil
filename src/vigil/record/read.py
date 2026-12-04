@@ -28,7 +28,7 @@ UNRECOGNISED = "unrecognised value"
 
 _FORMAT = re.compile(r"vigil\.record/([0-9]{1,6})\.([0-9]{1,6})")
 _COMMON = ("format", "record_type", "observed_at", "scan.uid", "machine.uid", "disclosure", "context")
-_OPEN_AT_NEWER = frozenset({"disclosure.included[]", "disclosure.source", "context.run_as"})
+_OPEN_AT_NEWER = frozenset({"disclosure.omitted[]", "disclosure.source", "context.run_as"})
 _VOCABULARY = "not a value of the "
 _ANSWER_PARTS = frozenset({"strength", "reason", "coverage", "basis", "missing"})
 _WRITERS_RULES = ("a replacement name or a name the registry knows",)

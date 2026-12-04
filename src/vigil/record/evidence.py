@@ -86,7 +86,7 @@ def _omitted_problems(line: dict) -> list[str]:
     if not isinstance(disclosure, dict) or "omitted" not in disclosure:
         return []
     names = disclosure["omitted"]
-    valid = isinstance(names, list) and all(in_vocabulary("disclosure.omitted", name) for name in names)
+    valid = isinstance(names, list) and all(isinstance(name, str) for name in names)
     if not valid or names != sorted(set(names)):
         return ["disclosure.omitted: a sorted list of names from the vocabulary"]
     return []
