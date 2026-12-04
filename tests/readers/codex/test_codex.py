@@ -420,3 +420,36 @@ def test_read_codex_session_selection_keeps_only_allowlisted_policy_metadata(pol
     row = {"type": "turn_context", "payload": {"approval_policy": policy, "unknown": "invented-value"}}
     stream = _sessions.JsonStream(BytesIO(json.dumps(row).encode()), chunk_size=1)
     assert _sessions._record(stream) == {"type": "turn_context", "approval_policy": policy}
+
+
+@pytest.mark.unhappy
+@pytest.mark.parametrize(
+    "body",
+    [
+        '[[mcp_servers]]\nfixture.command = "invented"\nfixture.oauth.client_secret = "invented"',
+        '[[mcp_servers.fixture]]\ncommand = "invented"\noauth.client_secret = "invented"',
+    ],
+)
+def test_read_codex_rejects_wrong_array_type_without_counting_its_members(tmp_path, body):
+    cfg = _file(tmp_path, "config", body)
+    answers = read_codex(_agent(), **_settings(tmp_path, user=cfg))
+    for key in ("connections.tool_servers", "credentials.in_settings"):
+        assert answers[key] == {"value": None, "strength": "unknown", "reason": "unreadable"}
+
+
+@pytest.mark.unhappy
+@pytest.mark.parametrize(
+    "body",
+    [
+        '[[projects]]\nfixture.trust_level = "trusted"',
+        '[[projects.fixture]]\ntrust_level = "trusted"',
+    ],
+)
+def test_read_codex_rejects_project_arrays_as_trust_evidence(tmp_path, body):
+    cfg = _file(tmp_path, "config", body)
+    answers = read_codex(_agent(), **_settings(tmp_path, user=cfg))
+    assert answers["permissions.agent.trusted_projects"] == {
+        "value": None,
+        "strength": "unknown",
+        "reason": "unreadable",
+    }
