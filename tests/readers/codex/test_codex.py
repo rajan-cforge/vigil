@@ -391,20 +391,19 @@ def test_read_codex_transcript_keeps_only_static_matches_at_exact_byte_cap(tmp_p
     path = _session(tmp_path, "codex-tui", "read-only")
     size = path.stat().st_size
     fdopen = os.fdopen
-    json_stream = _sessions.JsonStream
+    json_stream = _sessions._SessionStream
 
     def guarded_fdopen(fd, mode, *, buffering):
         assert buffering == 0
         return fdopen(fd, mode, buffering=buffering)
 
-    def guarded_stream(source, *, max_bytes, chunk_size):
+    def guarded_stream(source, *, max_bytes):
         assert max_bytes == size
-        assert chunk_size == 1
-        return json_stream(source, max_bytes=max_bytes, chunk_size=chunk_size)
+        return json_stream(source, max_bytes=max_bytes)
 
     with monkeypatch.context() as patch:
         patch.setattr(_sessions, "_LIMIT", size)
-        patch.setattr(_sessions, "JsonStream", guarded_stream)
+        patch.setattr(_sessions, "_SessionStream", guarded_stream)
         patch.setattr(os, "fdopen", guarded_fdopen)
         result = read_codex(_agent(), sessions=(path,))
     assert result["permissions.agent.sandbox"] == {"value": "read-only", "strength": "exact", "basis": ["transcript"]}
@@ -484,3 +483,146 @@ def test_read_codex_counts_credential_key_parts_without_disclosing_names(tmp_pat
     report = repr(answers).lower()
     assert "invented" not in report
     assert all(name not in report for name in ("openai_api_key", "github_token", "authorization", "x-credential"))
+
+
+@pytest.mark.happy
+@pytest.mark.parametrize(
+    ("policy", "sandbox", "mode"),
+    [
+        ("on-request", "read-only", "manual"),
+        ("on-request", "workspace-write", "auto"),
+        ("never", "workspace-write", "dont-ask"),
+        ("never", "danger-full-access", "bypass"),
+    ],
+)
+def test_read_codex_maps_config_approval_and_sandbox_to_starting_mode(tmp_path, policy, sandbox, mode):
+    cfg = _file(tmp_path, "fixture", f'approval_policy = "{policy}"\nsandbox_mode = "{sandbox}"')
+    answers = read_codex(_agent(), **_settings(tmp_path, user=cfg))
+    starting = answers["permissions.agent.starting_mode"]
+    assert starting["value"] == mode
+    assert starting["strength"] == "likely"
+    assert starting["basis"] == ["settings-file"]
+    assert starting["determined_by"] == "settings-file"
+    assert "not-looked-at" in starting["missing"]
+
+
+@pytest.mark.unhappy
+@pytest.mark.parametrize(
+    ("policy", "reason"),
+    [
+        ("true", "unreadable"),
+        ("[]", "unreadable"),
+        ('"on-failure"', "cannot-be-known-from-disk"),
+        ('"untrusted"', "cannot-be-known-from-disk"),
+        ("{ granular = { sandbox_approval = true } }", "not-looked-at"),
+    ],
+)
+def test_read_codex_marks_unclassified_starting_policy(tmp_path, policy, reason):
+    cfg = _file(tmp_path, "fixture", f'approval_policy = {policy}\nsandbox_mode = "read-only"')
+    starting = read_codex(_agent(), **_settings(tmp_path, user=cfg))["permissions.agent.starting_mode"]
+    assert starting == {"value": None, "strength": "unknown", "reason": reason}
+
+
+@pytest.mark.happy
+@pytest.mark.parametrize(
+    ("originator", "source", "agent_id", "strength"),
+    [
+        ("codex-tui", "vscode", "codex-cli", "exact"),
+        ("codex_exec", "exec", "codex-cli", "exact"),
+        ("codex_cli_rs", "cli", "codex-cli", "exact"),
+        ("Codex Desktop", "vscode", "chatgpt-desktop", "likely"),
+        ("codex_work_desktop", "vscode", "chatgpt-desktop", "likely"),
+    ],
+)
+def test_read_codex_attributes_starting_mode_by_session_originator(tmp_path, originator, source, agent_id, strength):
+    path = _file(
+        tmp_path,
+        "session",
+        "\n".join(
+            json.dumps(record)
+            for record in (
+                {"type": "session_meta", "payload": {"originator": originator, "source": source}},
+                {
+                    "type": "turn_context",
+                    "payload": {"approval_policy": "never", "sandbox_policy": {"type": "read-only"}},
+                },
+            )
+        ),
+    )
+    answer = read_codex(_agent(agent_id), sessions=(path,))["permissions.agent.starting_mode"]
+    assert answer == {"value": "dont-ask", "strength": strength, "basis": ["transcript"]}
+    assert originator not in repr(answer)
+
+
+@pytest.mark.unhappy
+@pytest.mark.parametrize("originator", ["codex_vscode", "codex_cli_rs", "invented-originator"])
+def test_read_codex_does_not_infer_cli_starting_mode_from_shared_ide_evidence(tmp_path, originator):
+    path = _session(tmp_path, originator, "workspace-write")
+    result = read_codex(_agent(), sessions=(path,))
+    assert result["permissions.agent.starting_mode"]["reason"] == "shared-with-another-agent"
+
+
+@pytest.mark.unhappy
+def test_read_codex_recovers_lines_keeps_gap_and_ignores_incomplete_live_tail(tmp_path):
+    first = {"type": "session_meta", "payload": {"originator": "codex-tui"}}
+    turn = {
+        "type": "turn_context",
+        "payload": {"approval_policy": "on-request", "sandbox_policy": {"type": "workspace-write"}},
+    }
+    truncated = '{"type":"turn_context","payload":'
+    path = _file(tmp_path, "session", "\n".join([json.dumps(first), truncated, json.dumps(turn), truncated]))
+    answer = read_codex(_agent(), sessions=(path,))["permissions.agent.starting_mode"]
+    assert answer == {
+        "value": "auto",
+        "strength": "exact",
+        "basis": ["transcript"],
+        "coverage": "partial",
+        "missing": ["unreadable"],
+    }
+    clean = _file(tmp_path, "live", "\n".join([json.dumps(first), json.dumps(turn), truncated]))
+    answer = read_codex(_agent(), sessions=(clean,))["permissions.agent.starting_mode"]
+    assert answer == {"value": "auto", "strength": "exact", "basis": ["transcript"]}
+
+
+@pytest.mark.unhappy
+def test_read_codex_mixed_turns_cannot_prove_one_starting_mode(tmp_path):
+    path = _session(tmp_path, "codex-tui", "read-only")
+    with path.open("a", encoding="utf-8") as stream:
+        stream.write(
+            json.dumps(
+                {
+                    "type": "turn_context",
+                    "payload": {"approval_policy": "on-request", "sandbox_policy": {"type": "workspace-write"}},
+                }
+            )
+            + "\n"
+        )
+    result = read_codex(_agent(), sessions=(path,))
+    assert result["permissions.agent.starting_mode"] == {
+        "value": None,
+        "strength": "unknown",
+        "reason": "cannot-be-known-from-disk",
+    }
+
+
+@pytest.mark.happy
+def test_read_codex_classifies_camel_case_credential_names(tmp_path):
+    cfg = _file(
+        tmp_path,
+        "config",
+        """
+        [mcp_servers.fixture]
+        command = "invented"
+        [mcp_servers.fixture.env]
+        apiKey = "invented"
+        APIKey = "invented"
+        databasePassword = "invented"
+        tokenBudget = "invented"
+        monkey = "invented"
+    """,
+    )
+    result = read_codex(_agent(), **_settings(tmp_path, user=cfg))
+    assert result["credentials.in_settings"]["value"] == [
+        {"kind": "token-shaped-in-settings", "count": 4, "scope": "user"},
+    ]
+    assert "apiKey" not in repr(result)
