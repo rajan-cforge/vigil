@@ -90,7 +90,7 @@ def group_allow_rule(rule: str, *, home: Path | None = None) -> str:
         return "bare-tool-name"
     if text.startswith("mcp__"):
         parts = text.split("__")
-        if (len(parts) == 2 and parts[1] not in ("", "*")) or (len(parts) >= 3 and parts[1] != "" and parts[-1] == "*"):
+        if (len(parts) == 2 and parts[1] != "") or (len(parts) >= 3 and parts[1] != "" and parts[-1] == "*"):
             return "whole-tool-server"
         return "ungrouped"
     if text.endswith(")") and text.startswith(_FILE_TOOL_PREFIXES):

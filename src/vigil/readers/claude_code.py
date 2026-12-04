@@ -11,8 +11,8 @@ Documented file locations (Anthropic Claude Code documentation, docs/claims.md K
   merged with non-hidden `*.json` drop-ins in `managed-settings.d/` in alphabetical order.
 
 Project folders are supplied by the caller rather than discovered from the home folder,
-and are labelled `p1`, `p2`, ... in a stable order; paths, rule text, and file values are
-never returned or logged (INV-A).
+and are labelled `p1`, `p2`, ... in the order supplied by the caller; paths, rule text,
+and file values are never returned or logged (INV-A).
 """
 
 from __future__ import annotations
@@ -165,7 +165,7 @@ def _read_project_rule_sets(
     *,
     home: Path | None,
 ) -> tuple[bool, int, int, list[dict[str, object]]]:
-    ordered = sorted(set(project_dirs))
+    ordered = list(dict.fromkeys(project_dirs))
     rule_sets: list[dict[str, object]] = []
     read_count = 0
     any_failed = False
