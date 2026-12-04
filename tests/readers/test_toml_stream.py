@@ -263,3 +263,38 @@ def test_scan_toml_enforces_read_budget_independently_of_initial_file_size(tmp_p
 
     monkeypatch.setattr(os, "fstat", short_stat)
     assert scan_toml(file, _FIELDS) == ("unreadable", ())
+
+
+@pytest.mark.happy
+def test_scan_toml_classifies_only_declared_key_parts_without_repeating_names(tmp_path):
+    path = tmp_path / "fixture"
+    path.write_bytes(
+        b"[mcp_servers.token_fixture.env]\n"
+        b'INVENTED_API_KeY = "opaque"\n'
+        b'"invented-password" = "opaque"\n'
+        b'KEYSTONE = "TOKEN"\n'
+        b'PLAIN = "PASSWORD"\n'
+        b"[mcp_servers.token_fixture.http_headers]\n"
+        b'"AUTHORIZATION" = "opaque"\n'
+        b'"Content-Type" = "opaque"\n'
+        b'["INVENTED_TOKEN".ignored]\n'
+        b'a = "opaque"\n'
+    )
+    env = ("mcp_servers", "*", "env", "*")
+    headers = ("mcp_servers", "*", "http_headers", "*")
+    status, facts = scan_toml(
+        path,
+        {env: frozenset(), headers: frozenset()},
+        key_parts=frozenset({"key", "password", "token", "authorization"}),
+    )
+    assert status == "read"
+    assert [part.key_has_marker for part in facts] == [True, True, False, False, True, False]
+    assert [part.value for part in facts] == [None] * 6
+    assert "invented" not in repr(facts).lower()
+
+
+@pytest.mark.unhappy
+def test_scan_toml_never_returns_marked_keys_from_a_malformed_file(tmp_path):
+    path = tmp_path / "fixture"
+    path.write_bytes(b'INVENTED_TOKEN = "opaque"\nunfinished = [')
+    assert scan_toml(path, {("*",): frozenset()}, key_parts=frozenset({"token"})) == ("unreadable", ())
