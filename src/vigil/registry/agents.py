@@ -32,6 +32,16 @@ _CODEXBAR_TEAM_SOURCE = (
     "6f59667e12c2c297bacd5b76295a2e6a2a2340e5/Scripts/sign-and-notarize.sh"
 )
 
+_CODEX_FEATURES = (
+    "agent-settings",
+    "bypass-mode",
+    "projects",
+    "shared-settings",
+    "trusted-projects",
+    "credentials-in-settings",
+    "tool-servers",
+)
+"""Codex CLI and ChatGPT Desktop share one reader (vigil.readers.codex) and its fields."""
 KNOWN_AGENTS: tuple[RegistryEntry, ...] = (
     RegistryEntry(
         slug="claude-code",
@@ -45,7 +55,7 @@ KNOWN_AGENTS: tuple[RegistryEntry, ...] = (
         team_id="Q6L2SF6YDW",
         publisher=PUBLISHER_NOT_CONFIRMED,
         # Filled by the rules reader (agent-settings, projects) and the modes reader (sandbox, bypass-mode).
-        features=("agent-settings", "bypass-mode", "projects"),
+        features=("agent-settings", "bypass-mode", "projects", "transcripts"),
         ocsf_type_id=OCSF_NATIVE,
     ),
     RegistryEntry(
@@ -76,6 +86,7 @@ KNOWN_AGENTS: tuple[RegistryEntry, ...] = (
         publisher=PUBLISHER_VERIFIED,
         publisher_source=_OPENAI_TEAM_SOURCE,
         ocsf_type_id=OCSF_NATIVE,
+        features=_CODEX_FEATURES,
     ),
     RegistryEntry(
         slug="codex-cli",
@@ -92,6 +103,7 @@ KNOWN_AGENTS: tuple[RegistryEntry, ...] = (
         publisher=PUBLISHER_VERIFIED,
         publisher_source=_OPENAI_TEAM_SOURCE,
         ocsf_type_id=OCSF_NATIVE,
+        features=_CODEX_FEATURES,
     ),
     RegistryEntry(
         # The vendor renamed Cursor: its site reads "Cursor is now Grok Build." (read 2026-12-02).
@@ -107,6 +119,15 @@ KNOWN_AGENTS: tuple[RegistryEntry, ...] = (
         team_id="VDXQ22DGB9",
         publisher=PUBLISHER_NOT_CONFIRMED,
         ocsf_type_id=OCSF_NATIVE,
+        features=(
+            "agent-settings",
+            "bypass-mode",
+            "projects",
+            "single-mode",
+            "hooks",
+            "tool-servers",
+            "credentials-in-settings",
+        ),
     ),
     RegistryEntry(
         slug="openclaw",
@@ -222,6 +243,7 @@ KNOWN_AGENTS: tuple[RegistryEntry, ...] = (
         tier_basis=BASIS_VENDOR,
         tier_claims=("AG3", "AG4"),
         ocsf_type_id=OCSF_NATIVE,
+        features=("transcripts",),
     ),
 )
 """Discovery walks this table, in this order."""
