@@ -7,6 +7,7 @@ temporary folder, so nothing here reads the real machine.
 
 from __future__ import annotations
 
+import base64
 import json
 from pathlib import Path
 
@@ -56,7 +57,9 @@ def _every_product(tmp_path: Path) -> dict:
     (home / ".gemini" / "antigravity-cli" / "brain").mkdir(parents=True)
     (home / ".ssh").mkdir()
     key = home / ".ssh" / "id_example"
-    key.write_text("-----BEGIN OPENSSH PRIVATE KEY-----\n", encoding="utf-8")
+    # An unencrypted OpenSSH header, made at runtime; it carries no key material.
+    header = b"openssh-key-v1\0" + (4).to_bytes(4, "big") + b"none" + (4).to_bytes(4, "big") + b"none"
+    key.write_bytes(b"-----BEGIN OPENSSH PRIVATE KEY-----\n" + base64.b64encode(header + bytes(range(64))) + b"\n")
     system = tmp_path / "etc-codex"
     system.mkdir()
     machine["codex_system_config"] = system / "config.toml"
@@ -131,3 +134,93 @@ def test_write_scan_without_codex_system_paths_marks_the_managed_layer_not_looke
         del machine[key]
     managed = _scan(tmp_path, machine)[1]["permissions"]["agent"]["managed_settings"]
     assert managed["strength"] == "unknown" and managed["reason"] == "not-looked-at"
+
+
+# --- The two public functions of vigil.scan._readers, called directly.
+def _roots(tmp_path: Path) -> object:
+    return _every_product(tmp_path)["roots"]
+
+
+@pytest.mark.happy
+def test_credentials_in_reach_lists_login_files_and_ssh_keys_with_the_gaps_of_both(tmp_path: Path) -> None:
+    """Entries from both readers, the weaker strength, both bases, and the login reader's no-reader gap."""
+    from vigil.scan._readers import credentials_in_reach
+
+    readers: dict = {}
+    answer = credentials_in_reach(_roots(tmp_path), readers)["credentials.in_reach"]
+    assert {entry["kind"] for entry in answer["value"]} == {"agent-login-file", "ssh-private-key"}
+    assert answer["coverage"] == "partial" and "no-reader" in answer["missing"]
+    assert readers == {"credentials-in-reach": {"state": "ran"}}
+
+
+@pytest.mark.unhappy
+def test_credentials_in_reach_keeps_a_gap_when_the_ssh_folder_is_a_link_or_unlistable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A linked ~/.ssh is not followed (nothing listed); a folder that cannot be listed is not looked at."""
+    from vigil.scan import _readers
+
+    roots = _roots(tmp_path)
+    real = roots.home / ".ssh"
+    real.rename(tmp_path / "elsewhere")
+    real.symlink_to(tmp_path / "elsewhere")
+    answer = _readers.credentials_in_reach(roots, {})["credentials.in_reach"]
+    assert {entry["kind"] for entry in answer["value"]} == {"agent-login-file"}
+    real.unlink()
+    (tmp_path / "elsewhere").rename(real)
+
+    def unlistable(*_args: object, **kwargs: object) -> object:
+        kwargs["onerror"](PermissionError("denied"))
+        return iter(())
+
+    monkeypatch.setattr(_readers.os, "walk", unlistable)
+    answer = _readers.credentials_in_reach(roots, {})["credentials.in_reach"]
+    assert "not-looked-at" in answer["missing"]
+
+
+@pytest.mark.unhappy
+def test_credentials_in_reach_of_two_unknown_readers_is_the_first_unknown(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """When neither reader could look, the answer stays unknown, with the first reason."""
+    from vigil.scan import _readers
+
+    monkeypatch.setattr(_readers, "read_credentials_in_reach", lambda _home: {"credentials.in_reach": None})
+    unknown = {"value": None, "strength": "unknown", "reason": "not-looked-at"}
+    monkeypatch.setattr(_readers, "read_ssh_credentials_in_reach", lambda _paths: {"credentials.in_reach": unknown})
+    assert _readers.credentials_in_reach(_roots(tmp_path), {})["credentials.in_reach"] == {
+        "value": None,
+        "strength": "unknown",
+        "reason": "unreadable",
+    }
+
+
+@pytest.mark.happy
+def test_product_answers_runs_the_readers_each_product_has(tmp_path: Path) -> None:
+    """Codex's reader for Codex CLI and ChatGPT Desktop; transcripts for Antigravity CLI; nothing for the rest."""
+    from vigil.registry import Agent, Tri, TriValue
+    from vigil.scan._readers import product_answers
+
+    machine = _every_product(tmp_path)
+
+    def answers(slug: str) -> dict:
+        agent = Agent(id=slug, name=slug, known=True, installed=TriValue(Tri.YES))
+        return product_answers(agent, machine, machine["roots"], {})
+
+    assert "connections.tool_servers" in answers("codex-cli") and "connections.tool_servers" in answers(
+        "chatgpt-desktop"
+    )
+    assert set(answers("antigravity-cli")) >= {"activity.tool_uses", "run.ever_used", "run.last_active_on"}
+    assert answers("ollama") == {}
+
+
+@pytest.mark.unhappy
+def test_product_answers_takes_a_clock_that_is_not_a_number(tmp_path: Path) -> None:
+    """A clock of the wrong type reads transcripts as of the epoch rather than raising."""
+    from vigil.registry import Agent, Tri, TriValue
+    from vigil.scan._readers import product_answers
+
+    machine = _every_product(tmp_path)
+    machine["now"] = "noon"
+    agent = Agent(id="antigravity-cli", name="Antigravity CLI", known=True, installed=TriValue(Tri.YES))
+    assert "activity.tool_uses" in product_answers(agent, machine, machine["roots"], {})
