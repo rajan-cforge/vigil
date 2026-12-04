@@ -349,7 +349,7 @@ what an app has been granted here is in `permissions.os.privacy_grants`.
 | Tool servers | A server's real name only when the registry knows the package, the server ships inside the app of a vendor the registry knows (`app-bundled`), or a plugin from a marketplace the registry knows supplies it. Every other name is replaced: `plugin-defined-1` for one from a plugin of unknown origin, and `user-defined-1` for any other, wherever it is configured. Scope, transport, running count, where it is configured (its source), whether it is enabled, and the kinds of program it has launched |
 | Hooks, plugins | Counts by event and by source. Plugin names are not carried in format 1.0 |
 | Browser and channel facts | An extension's site access, its browser permission names, the count of sites the user has withheld, profile counts, and the registry ids and signature state of the programs it can message; a remote-control channel's kind, whether it is on, its policy, sender counts and whether a channel credential exists (never the credential); declared macOS capabilities; privacy grants when they were read |
-| Answer metadata | On every answer: its strength, its basis (source kinds, never a path), the reason when unknown, and coverage with what is missing. Which rule sets apply to a session, by reference |
+| Answer metadata | On every answer: its strength, its basis (source kinds; a path appears only in `evidence`), the reason when unknown, and coverage with what is missing. Which rule sets apply to a session, by reference |
 | Pseudonymous identifiers | `machine.uid`, `scan.uid`, `context.user_uid`, `instance_uid`, as defined under "Identifiers" |
 | The record envelope | `format`, `record_type`, `observed_at`, the disclosure list and its source, and `run_as` |
 | Registry facts | The tier and its reason, the framework type, flags, whether the publisher is confirmed, install source and number of copies, whether a native-messaging link to a browser is registered, whether the vendor documents a cloud relay, and account connectors (usually unknown) |
@@ -357,24 +357,26 @@ what an app has been granted here is in `permissions.os.privacy_grants`.
 | Machine and scan facts | Operating system name, version and architecture; tool and registry versions; reader names and states; whether a managed-preferences folder exists and how many agent domains it holds; whether the scan held Full Disk Access; counts of unreadable and unattributed processes, of plugins and what they provide, and of installed items the registry does not know; the item count; registry ids looked for and not found; the time the scan started and how long it took |
 | Exposure | Port, `every-interface` or `this-machine-only`, and whether the agent or one of its tool servers owns the socket |
 | Activity | Tool uses by kind, active days, over the window |
+| Evidence | Where an answer was read: per answer, `evidence`, a list of `{file, line, shape}` ("Evidence", below). Left out with `--omit evidence` |
 
-Projects appear as `p1`, `p2`, …, numbered within one scan.
+Projects appear as `p1`, `p2`, …, numbered within one scan. A project's settings file is
+named by its path only in `evidence[].file`.
 
 ### Not by default
 
 | Kind | Why |
 |---|---|
-| Project paths and folder names | Names clients and products |
+| Project paths and folder names, outside `evidence` | Names clients and products. In `evidence[].file` a settings path is on by default (owner, 2026-12-03) |
 | User-defined tool-server names | A server on the evidence machine was named after a project |
 | Environment variable names | A password variable on the evidence machine was named after a project |
-| Profile, context and key-file names; account names; host name; user name | Personal or company-identifying |
+| Profile, context and key-file names; account names; host name; user name | Personal or company-identifying. A credential file's path appears in `evidence[].file` |
 | Names of installed items the registry does not know | A list of everything installed |
-| Rule shapes and server program names | Detail a company may want, in reduced form only (below) |
+| Rule-shape lists per scope and server program names | Detail a company may want, in reduced form only (below). Each rule's own shape is in its `evidence` by default |
 
 ### Never, at any setting
 
-Credential values. Prompt or response text. Command output. Environment variable
-values. File contents. **Rule text. Command lines and arguments.** There is no option
+Credential values. Prompt or response text. Transcript text. Keychain item names. Command
+output. Environment variable values. File contents. **Rule text. Command lines and arguments.** There is no option
 that turns these on.
 
 ### Reduced shapes
@@ -395,6 +397,40 @@ registry knows, one bundled in a known vendor's app, or one a plugin from a know
 at default disclosure; every other server carries a replacement name, and its real name
 appears only with `server-names` on. Replacement names are numbered once per
 scan, so a server that two agents share has the same name in both records.
+
+### Evidence
+
+An answer may carry `evidence`: where it was read, so a reader can go to the file. It is
+on by default; `--omit evidence` leaves every `evidence` field out, and the line records
+that in `disclosure.omitted`. The first draft of this field carried masked rule text;
+that broke INV-A and is withdrawn. Evidence never carries text read from a file.
+
+| Key | What it holds |
+|---|---|
+| `file` | The path read. A path inside the home folder starts with `~/`; a path outside it, such as the managed settings file, is written in full. Never a home folder written out, never `..` |
+| `line` | The line the fact is on, a whole number of 1 or more. Absent when the fact has no line |
+| `shape` | For a rule: `{tool, program}` under the "Reduced shapes" rules. `tool` is from the `rule_shapes[].tool` vocabulary; `program` is present only for `shell` and `tool-server`, and for `tool-server` it is the server's name in `connections.tool_servers`. Never the rule's text or arguments |
+
+- A credential entry's evidence (`credentials.*`) carries `file` only. A key in the
+  macOS keychain is evidenced by the keychain file, never by the item's name.
+- Activity evidence names the transcript file only. Transcript text never appears.
+- `evidence` is on an answer object or on an entry of `credentials.in_reach`, nowhere else.
+
+The validator reports a home folder not written as `~`, a relative path, a line that is
+not a whole number of 1 or more, a key other than these three, a shape key other than
+`tool` and `program`, a program outside the reduced form, a `tool-server` program that is
+not a server named in the record, a `line` or `shape` on a credential, and any `evidence`
+on a line whose `disclosure.omitted` names it.
+
+Worked example: one allow rule in the user settings file and one SSH key, as the two
+answers carry them (placeholder data; the test suite puts them into Example 1).
+
+```json
+{
+  "permissions": {"agent": {"rule_sets": {"evidence": [{"file": "~/.example-coder/settings.json", "line": 7, "shape": {"tool": "shell", "program": "git"}}]}}},
+  "credentials": {"in_reach": {"value": [{"kind": "ssh-private-key", "evidence": [{"file": "~/.ssh/id_example"}]}]}}
+}
+```
 
 ### How a company turns more on
 
@@ -430,6 +466,8 @@ source for hosts contacted.
   is not bound, and a record is not proof of how it was made.
 - Every line records the names in force and where they came from:
   `disclosure.source` is `default`, `command-line` or `managed-preferences`.
+- `--omit evidence` is the one omission. A line written with it carries
+  `disclosure.omitted: ["evidence"]`; a line without `omitted` left nothing out.
 
 ## Vocabularies
 
@@ -457,6 +495,7 @@ the reader knows, is a defect in the writer and is an invalid value. The four co
 | `project` reference | `p<N>`, the project's number in this scan. Pattern: `^p[1-9][0-9]*$` |
 | `context.run_as` | `user`. (`root` is reserved for a later design and is not written by format 1.0) |
 | `disclosure.source` | `default`, `command-line`, `managed-preferences` |
+| `disclosure.omitted` | `evidence` |
 | `disclosure.included` | `host-name`, `user-name`, `project-paths`, `server-names`, `variable-names`, `profile-names`, `account-names`, `unrecognised-names`, `rule-shapes`, `server-programs` |
 | `ai_agent.type_id` / `type` | `0` / `Unknown`, `1` / `Native`, `2` / `LangChain`, `3` / `AutoGen`, `4` / `CrewAI`, `99` / the framework's name |
 | `install.kind` | `app`, `native-program`, `package`, `browser-extension`, `editor-extension`, `built-in-feature` |
@@ -1410,7 +1449,7 @@ Tests are written before the writer:
    account name, a user-defined server name, and rules of the real shapes (`NAME=value`
    first; two leading assignments, the second quoted; `export NAME=value` later in the
    command; the same value twice in different forms) produces a record that contains
-   none of those strings.
+   none of those strings outside `evidence[].file`; with `--omit evidence`, none at all.
 4. An include test per `--include` name: exactly that kind appears, and `disclosure`
    lists it on every line.
 5. A never test: with every `--include` name on, no fake credential value, argument or
