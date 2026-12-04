@@ -15,6 +15,8 @@ _KEYS = frozenset({"file", "line", "shape"})
 _PROGRAM = re.compile(r"[A-Za-z0-9._+-]{1,40}|\[other\]")
 _PROGRAM_TOOLS = frozenset({"shell", "tool-server"})
 _HOME_IN_FULL = re.compile(r"/(Users/(?!Shared(/|$))[^/]+|home/[^/]+|(private/)?var/root)(/|$)")
+_HOME_ENCODED = re.compile(r"(^|/)-(Users|home)-")
+"""A folder named after an absolute path, as some agents name per-project folders: it holds the user name."""
 _IN_REACH_ENTRY = "credentials.in_reach.value[]"
 
 
@@ -34,7 +36,7 @@ def _holders(node: object, shown: Callable[[str], str]) -> Iterator[tuple[str, d
 def _file_ok(file: object) -> bool:
     if not isinstance(file, str):
         return False
-    if not (file.startswith("~/") or file.startswith("/")) or _HOME_IN_FULL.match(file):
+    if not (file.startswith("~/") or file.startswith("/")) or _HOME_IN_FULL.match(file) or _HOME_ENCODED.search(file):
         return False
     return ".." not in file.split("/")
 
@@ -99,6 +101,8 @@ def evidence_problems(line: dict, shown: Callable[[str], str]) -> list[str]:
         if "strength" not in holder and path != _IN_REACH_ENTRY:
             problems.append(f"{path}.evidence: only on an answer or a credential entry")
             continue
+        if path.startswith("activity."):
+            problems.append(f"{path}.evidence: activity answers carry no evidence")
         if omitted:
             problems.append(f"{path}.evidence: left out when disclosure.omitted names evidence")
         evidence = holder["evidence"]
