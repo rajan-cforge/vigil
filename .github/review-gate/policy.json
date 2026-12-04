@@ -4,7 +4,7 @@
   "approvers": ["rajan-cforge"],
   "approval_note": "An approval counts only as an APPROVED review made on the pull request's current head commit, by an account in approvers that is not the pull request's author, whose text contains the marker. The markers are also label names, but a label only re-runs the gate; it approves nothing.",
   "changed_lines": {
-    "limit": 400,
+    "limit": 800,
     "exclude_prefixes": [
       "tests/"
     ],

@@ -81,9 +81,9 @@ tests/<package>/   mirrors src/vigil/<package>/
 
 | Owner | Owns (code and its tests) |
 | --- | --- |
-| Claude | `src/vigil/registry/`, `src/vigil/record/` (writer and validator, with the reader), `src/vigil/scan/`, `tests/scan/`, `src/vigil/report/`, `tests/report/`, `tests/__init__.py` (empty; no other agent adds it) |
-| Codex | `src/vigil/runstate/`, `src/vigil/discovery/`, `src/vigil/readers/credentials/`, `src/vigil/readers/codex/`, `src/vigil/readers/_toml_stream.py` |
-| Antigravity | `tools/`, `.github/workflows/ci.yml`, `src/vigil/readers/` except `src/vigil/readers/credentials/`, `src/vigil/readers/codex/` and `src/vigil/readers/_toml_stream.py` |
+| Claude | `src/vigil/registry/`, `src/vigil/record/` (writer and validator, with the reader), `src/vigil/scan/` except `_readers.py`, `tests/scan/`, `src/vigil/report/`, `tests/report/`, `tests/__init__.py` (empty; no other agent adds it) |
+| Codex | `src/vigil/runstate/`, `src/vigil/discovery/` (including project discovery), `src/vigil/readers/credentials/`, `src/vigil/readers/codex/`, `src/vigil/readers/_toml_stream.py` |
+| Antigravity | `tools/`, `.github/workflows/ci.yml`, `src/vigil/scan/_readers.py` (wiring readers into the scan), `src/vigil/readers/` except `src/vigil/readers/credentials/`, `src/vigil/readers/codex/` and `src/vigil/readers/_toml_stream.py` |
 | The owner | Everything else: `AGENTS.md`, `CLAUDE.md`, `docs/`, `pyproject.toml`, `requirements-dev.*`, `CODEOWNERS`, `.github/review-gate/` |
 
 An agent edits only what it owns. A needed change elsewhere goes in its report as a request.
@@ -104,8 +104,10 @@ An agent edits only what it owns. A needed change elsewhere goes in its report a
   - 100% branch coverage for every module under `vigil.readers`, unless it is exempted by
     name with a reason.
 - Mutation testing with mutmut. Mutation score at least 80%, applied separately to
-  `vigil.record`, to `vigil.runstate`, and to each module under `vigil.readers`; every
-  surviving mutant is listed in the pull request with a reason.
+  `vigil.record`, to `vigil.runstate`, and to each module under `vigil.readers`. Agents do
+  not run it per branch (owner, 2026-12-04). The reviewer runs it after each merge batch; a
+  module below 80% gets a follow-up branch from its owner, and every module meets 80%
+  before a release.
 - Tests never touch the real home directory, real settings, real processes' command lines
   or the network. Machine state comes in as fixtures.
 - Report pass and fail counts as your own run, and say whether anyone reran them.
@@ -138,8 +140,9 @@ when it is cheap. Group counts in `permissions.agent.rule_sets[].groups` are bes
 
 ## Pull requests and branches
 
-- At most 400 changed lines outside `tests/` and the lock file; documents count. Size
-  exceptions are not supported yet: a change over 400 lines outside tests is split.
+- At most 800 changed lines outside `tests/` and the lock file; documents count. Size
+  exceptions are not supported yet: a change over 800 lines outside tests is split. Do not
+  stack branches when one branch fits.
 - One worktree per agent, under `~/Projects/vigil-wt/<agent>`, on its own branch. Work only
   there.
 - No agent pushes, merges, opens a pull request, or edits another agent's files. No agent
