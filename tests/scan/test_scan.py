@@ -8,6 +8,7 @@ functions are made to fail if anything calls them.
 from __future__ import annotations
 
 import json
+import plistlib
 import uuid
 from pathlib import Path
 
@@ -93,7 +94,6 @@ def test_write_scan_writes_one_valid_line_for_each_agent_found(tmp_path: Path) -
     assert lines[0]["record_type"] == "scan" and lines[0]["item_refused"] == []
     item = _item(lines, "claude-code")
     assert item["run"]["running"]["value"] == "yes"
-    assert item["ai_agent"]["version"] == "2.1.3"
     for line in lines:
         assert validate_line(json.dumps(line)) == []
 
@@ -143,7 +143,11 @@ def test_write_scan_lists_what_it_looked_for_and_did_not_find(tmp_path: Path) ->
     first = _scan(tmp_path, machine)[0]
     absent = first["not_installed"]
     assert "claude-code" not in absent["value"] and "cursor" in absent["value"]
-    assert absent["value"] == sorted(absent["value"]) and absent["coverage"] == "complete"
+    assert absent["value"] == sorted(absent["value"])
+    # Discovery does not yet look for browser extensions or every package kind: those entries are not looked at,
+    # so the list is partial and they are not in it.
+    assert absent["coverage"] == "partial" and absent["missing"] == ["not-looked-at"]
+    assert "claude-in-chrome" not in absent["value"]
 
 
 @pytest.mark.happy
@@ -207,7 +211,7 @@ def test_write_scan_does_not_read_an_unknown_install_as_not_installed(
     monkeypatch.setattr(scan, "discover", one_unknown)
     absent = _scan(tmp_path, machine)[0]["not_installed"]
     assert "cursor" not in absent["value"]
-    assert absent["coverage"] == "partial" and absent["missing"] == ["unreadable"]
+    assert absent["coverage"] == "partial" and "unreadable" in absent["missing"]
 
 
 # --- Check 1: bad input never raises, and never loses the file or an agent.
@@ -254,19 +258,37 @@ def test_write_scan_leaves_out_a_machine_fact_it_cannot_write(tmp_path: Path, ke
     assert key not in holder
 
 
+def _plant_app(machine: dict, version: object) -> None:
+    """Plant Claude Desktop in the fixture application folder with this CFBundleShortVersionString."""
+    contents = machine["roots"].applications[0] / "Claude.app" / "Contents"
+    (contents / "MacOS").mkdir(parents=True)
+    (contents / "MacOS" / "Claude").write_bytes(b"\x00")
+    info = {"CFBundleIdentifier": "com.anthropic.claudefordesktop", "CFBundleExecutable": "Claude"}
+    if version is not None:
+        info["CFBundleShortVersionString"] = version
+    with open(contents / "Info.plist", "wb") as handle:
+        plistlib.dump(info, handle, fmt=plistlib.FMT_BINARY)
+
+
+@pytest.mark.happy
+def test_write_scan_writes_the_version_discovery_read(tmp_path: Path) -> None:
+    """An app's version from its Info.plist is ai_agent.version on its line."""
+    machine, _program = _plant(tmp_path)
+    _plant_app(machine, "1.0.5")
+    assert _item(_scan(tmp_path, machine), "claude-desktop")["ai_agent"]["version"] == "1.0.5"
+
+
 @pytest.mark.unhappy
-@pytest.mark.parametrize("version", ["2.1.3 (beta)", "", "v" * 70, "../2.1"])
+@pytest.mark.parametrize("version", ["1.0.5 (beta)", "v" * 70, "1.0\u0007", "-1.0"])
 def test_write_scan_leaves_out_a_version_read_from_disk_that_is_not_version_shaped(
     tmp_path: Path, version: str
 ) -> None:
-    """A version folder name that is not a version string never refuses the agent's line."""
-    machine, program = _plant(tmp_path)
-    if version and "/" not in version:
-        odd = program.parent / version
-        program.rename(odd)
-        machine["processes"] = (ProcessInfo(1, 0, 0, None),)
+    """A version from disk that is not a version string is left out; the agent's line is still written."""
+    machine, _program = _plant(tmp_path)
+    _plant_app(machine, version)
     lines = _scan(tmp_path, machine)
     assert lines[0]["item_refused"] == []
+    assert "version" not in _item(lines, "claude-desktop")["ai_agent"]
 
 
 @pytest.mark.unhappy
@@ -358,4 +380,55 @@ def test_write_scan_writes_every_registry_entry_it_finds(tmp_path: Path) -> None
     lines = _scan(tmp_path, machine)
     written = {line["ai_agent"]["uid"] for line in lines[1:]}
     assert written == {"claude-code"}
-    assert written | set(lines[0]["not_installed"]["value"]) == {entry.slug for entry in KNOWN_AGENTS}
+    looked_for = written | set(lines[0]["not_installed"]["value"])
+    assert looked_for < {entry.slug for entry in KNOWN_AGENTS}
+    assert {"openclaw", "ollama", "claude-in-chrome"}.isdisjoint(looked_for)
+
+
+def _discovery_settled(monkeypatch: pytest.MonkeyPatch, installed: set[str]) -> None:
+    """Make discovery settle every entry: installed for the ids given, absent for the rest."""
+    real = scan.discover
+
+    def settled(entries: object, roots: Roots) -> tuple:
+        agents = []
+        for agent in real(entries, roots):
+            state = type(agent.installed.state)
+            value = type(agent.installed)(state.YES if agent.id in installed else state.NO)
+            agents.append(type(agent)(id=agent.id, name=agent.name, known=True, installed=value, anchors=agent.anchors))
+        return tuple(agents)
+
+    monkeypatch.setattr(scan, "discover", settled)
+
+
+@pytest.mark.happy
+def test_write_scan_not_installed_is_complete_when_every_entry_was_settled(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With nothing left unlooked at, not_installed is complete."""
+    _discovery_settled(monkeypatch, {"claude-code"})
+    machine, _program = _plant(tmp_path)
+    absent = _scan(tmp_path, machine)[0]["not_installed"]
+    assert absent["coverage"] == "complete" and "missing" not in absent
+    assert "claude-in-chrome" in absent["value"]
+
+
+@pytest.mark.unhappy
+def test_write_scan_leaves_enabled_unknown_for_a_kind_whose_ai_can_be_switched_off(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A browser extension's enabled state is read from the browser; with no reader yet it is unknown, no-reader."""
+    _discovery_settled(monkeypatch, {"claude-code", "claude-in-chrome"})
+    machine, _program = _plant(tmp_path)
+    item = _item(_scan(tmp_path, machine), "claude-in-chrome")
+    assert item["enabled"] == {"value": None, "strength": "unknown", "reason": "no-reader"}
+
+
+@pytest.mark.unhappy
+def test_write_scan_turns_a_refused_record_file_into_a_scan_error(tmp_path: Path) -> None:
+    """A machine mapping the writer refuses, here a malformed hardware UUID, is a ScanError with no value in it."""
+    machine, _program = _plant(tmp_path)
+    machine["hardware_uuid"] = MARKER
+    with pytest.raises(scan.ScanError) as refused:
+        _scan(tmp_path, machine)
+    assert str(refused.value) == "the hardware UUID is not in the form macOS prints"
+    assert refused.value.__cause__ is None and refused.value.__suppress_context__
