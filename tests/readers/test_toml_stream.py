@@ -139,6 +139,8 @@ def test_scan_toml_refuses_links_and_nonregular_files(tmp_path):
         b"date = 2026-12-04 # comment\nearlier = 0420-12-04\n",
         b"when = 2026-12-04 08:00:11.40+09:00\nalso = 2026-12-04t00:00:00z",
         b"time = 00:11:22.3\nlocal = 2026-12-04T00:11:22\n",
+        b"bare = 12\n# fixture comment\n\nother = 1e+4\n",
+        b"opaque = 09:15:22\nother = 2026-12-04 09:00:00-03:30",
     ],
 )
 def test_scan_toml_skips_well_formed_opaque_values(tmp_path, body):
@@ -182,6 +184,11 @@ def test_scan_toml_skips_well_formed_opaque_values(tmp_path, body):
         b"x = 2026-1_2-04",
         b"x = 11:22:33.",
         b"x = 2026-12-04T11:22:33-09:0",
+        b"x = 2026-12-04T11:22:33.1_1",
+        b"x = 2026-12-04T11::2:33",
+        b"x = -false",
+        b"x = +12:00:00",
+        b"limit = " + b"[" * 33 + b"0" + b"]" * 33,
     ],
 )
 def test_scan_toml_rejects_opaque_values_with_invalid_framing(tmp_path, body):
@@ -229,6 +236,15 @@ def test_scan_toml_allows_exact_read_budget(tmp_path, monkeypatch):
     assert status == "read"
     assert len(facts) == 1
     assert facts[0].value is True
+
+
+@pytest.mark.happy
+def test_scan_toml_distinguishes_array_tables_from_single_tables(tmp_path):
+    path = tmp_path / "fixture"
+    path.write_bytes(b"[[mcp_servers.fixture]]\nenabled = true\n[mcp_servers.other]\nenabled = false")
+    status, facts = scan_toml(path, _FIELDS)
+    assert status == "read"
+    assert [fact.form for fact in facts] == ["array", "bare", "header", "bare"]
 
 
 @pytest.mark.unhappy
