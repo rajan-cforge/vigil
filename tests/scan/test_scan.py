@@ -132,7 +132,8 @@ def test_write_scan_names_the_registry_version_and_the_machine_facts(tmp_path: P
         "27.1",
         "arm64",
     )
-    assert set(first["scan_coverage"]["readers"]) == {"install-identity", "processes", "agent-settings"}
+    readers = {"install-identity", "processes", "agent-settings", "transcripts", "credentials-in-reach"}
+    assert set(first["scan_coverage"]["readers"]) == readers
     assert all(reader == {"state": "ran"} for reader in first["scan_coverage"]["readers"].values())
 
 
@@ -181,7 +182,7 @@ def test_write_scan_writes_an_always_written_field_no_reader_supplies_as_unknown
     """A field the record always carries, and no reader yet produces, is unknown with reason no-reader."""
     machine, _program = _plant(tmp_path)
     item = _item(_scan(tmp_path, machine), "claude-code")
-    for path in ("install.state", "install.identifier", "exposure.listening", "credentials.in_reach", "run.instances"):
+    for path in ("install.state", "install.identifier", "exposure.listening", "run.instances"):
         node = item
         for key in path.split("."):
             node = node[key]
