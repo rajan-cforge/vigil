@@ -205,6 +205,33 @@ def test_discover_leaves_xml_unknown_without_reading_opaque_values(
 
 
 @pytest.mark.unhappy
+def test_discover_treats_trailing_non_xml_as_unreadable(launch_roots: Roots) -> None:
+    program = launch_roots.home / "worker"
+    program.touch()
+    job = launch_roots.home / "Library" / "LaunchAgents" / f"{_USER_LABEL}.plist"
+    job.write_bytes(plistlib.dumps({"Label": _USER_LABEL, "Program": str(program)}) + b"trailing fixture")
+    (agent,) = discover((_entry(_USER_LABEL),), launch_roots)
+    assert agent.installed.reason == "unreadable"
+    assert not agent.launchd_programs
+
+
+@pytest.mark.unhappy
+def test_discover_does_not_select_between_conflicting_launchd_programs(launch_roots: Roots) -> None:
+    for folder, name in (
+        (launch_roots.home / "Library" / "LaunchAgents", "user-program"),
+        (launch_roots.system_launch_agents[0], "system-program"),
+    ):
+        program = launch_roots.home / name
+        program.touch()
+        _plist(folder, f"{_USER_LABEL}.plist", Label=_USER_LABEL, Program=str(program))
+
+    (agent,) = discover((_entry(_USER_LABEL),), launch_roots)
+
+    assert agent.installed.state == Tri.UNKNOWN
+    assert not agent.launchd_programs
+
+
+@pytest.mark.unhappy
 def test_discover_does_not_use_launchd_arguments_in_place_of_program(launch_roots: Roots) -> None:
     program = launch_roots.home / "worker"
     program.touch()
