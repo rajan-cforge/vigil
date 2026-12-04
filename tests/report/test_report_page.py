@@ -97,3 +97,16 @@ def test_write_machine_report_refuses_to_replace_a_file_or_follow_a_link(tmp_pat
     with pytest.raises(page.ReportError):
         page.write_machine_report(_record(tmp_path, _examples()), link)
     assert target.read_text(encoding="utf-8") == "mine" and not (tmp_path / "elsewhere.html").exists()
+
+
+@pytest.mark.happy
+def test_ReportError_is_an_exception_that_keeps_its_message() -> None:
+    """ReportError carries a fixed sentence and nothing else."""
+    assert str(page.ReportError("the report file cannot be written")) == "the report file cannot be written"
+
+
+@pytest.mark.unhappy
+def test_ReportError_for_a_folder_that_cannot_be_written(tmp_path: Path) -> None:
+    """A report into a folder that does not exist is refused with a fixed sentence."""
+    with pytest.raises(page.ReportError, match="^the report file cannot be written$"):
+        page.write_machine_report(_record(tmp_path, _examples()), tmp_path / "missing" / "report.html")
