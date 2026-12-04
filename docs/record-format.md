@@ -81,7 +81,7 @@ still interpretable:
 | `record_type` | `scan`, `agent` or `ai_app` |
 | `observed_at` | UTC time the scan started, to the second |
 | `scan.uid`, `machine.uid` | See "Identifiers" |
-| `disclosure` | `included`: the `--include` names in force, as a sorted list, `[]` by default. `source`: where that list came from |
+| `disclosure` | `omitted`: the `--omit` names in force, as a sorted list, `[]` by default. `source`: where that list came from |
 | `context` | `run_as` and `user_uid`, the derived id of the user whose files this line describes |
 
 One item record is written per agent, per machine, **per user context** (ratified).
@@ -120,8 +120,9 @@ process start time the kernel records, the one `ps -o lstart` prints. `uid` is t
 user id of the user the line describes. A company's `--machine-id` may happen to look
 like a derived id; a reader does not need to tell them apart.
 
-Every date in a record (`started_on`, `last_active_on`, `last_opened_on`) is a UTC date
-written `YYYY-MM-DD`. `observed_at` is UTC, to the second, written `YYYY-MM-DDTHH:MM:SSZ`.
+Every date in a record (`started_on`, `last_opened_on`) is a UTC date written `YYYY-MM-DD`.
+`observed_at`, `run.last_active_at` and the `first_used_at` and `last_used_at` of `credentials.used`
+are UTC, to the second, written `YYYY-MM-DDTHH:MM:SSZ` (owner, 2026-12-04). There is no per-event log.
 
 `context.user_uid` and `instance_uid` were keyed on the hardware UUID, and not on
 `machine.uid`, so that a record would not let anyone recover a session's start time of day
@@ -136,7 +137,7 @@ stable across versions; what this exposes is listed under "Still open".
   ignores fields it does not know. A vocabulary value it does not know, in a record
   whose minor version is newer than the reader's, is an **unrecognised value** (defined
   under "What the fleet reader checks"); the record is not dropped and the value is not
-  treated as its nearest neighbour. The four common fields that are also vocabulary fields (`record_type`, `context.run_as`, `disclosure.source`, `disclosure.included`) are the exception; what a reader does with them is under "What the fleet reader checks".
+  treated as its nearest neighbour. The four common fields that are also vocabulary fields (`record_type`, `context.run_as`, `disclosure.source`, `disclosure.omitted`) are the exception; what a reader does with them is under "What the fleet reader checks".
 - Major version: a field or a vocabulary value changes meaning or is removed. A reader
   refuses a major version it does not know, by name.
 - The fleet report states which versions it read and how many files of each.
@@ -211,7 +212,7 @@ Rules:
   `tier_reason`, `flags`, `enabled`, `install.kind`, `install.state`,
   `install.identifier`, `run.running` and `exposure.listening`. Every agent record also
   always carries: `install.source`, `install.versions_on_disk`, `install.copies`,
-  `run.instances`, `run.last_active_on`, `run.ever_used`,
+  `run.instances`, `run.last_active_at`, `run.ever_used`,
   `permissions.agent.managed_settings`, `credentials.in_reach`, `credentials.used`,
   `connections.remote_relay`, `connections.account_connectors`, `activity.window_days`
   and `activity.tool_uses`. On an agent record, `run.process_count` and
@@ -334,14 +335,15 @@ what an app has been granted here is in `permissions.os.privacy_grants`.
 | Kind | Examples |
 |---|---|
 | Install facts | Registry name and id, bundle, package or extension identifier, versions, install kind and state, signature state, Team ID, name on the certificate (public, but treated as hostile text: capped and validated like any other name) |
-| States | Enabled; running; process and descendant counts; whether it runs as a background service; connections open now (a count); whether it was ever used; last-active and last-opened **dates**; for each running session its start **date** and the kind of program that launched it |
+| States | Enabled; running; process and descendant counts; whether it runs as a background service; connections open now (a count); whether it was ever used; the time it was last active and the last-opened **date**; for each running session its start **date** and the kind of program that launched it |
 | Modes | Starting mode per instance and how it was determined, launch flags by kind, the rules a starting mode sets aside (a range), the agent's own sandbox mode, managed settings, whether bypass is available or was accepted before, which other agents share its settings, counts of trusted projects, of undocumented settings keys and of projects known and read |
 | Rules | Per settings scope: counts of allow, ask and deny rules, counts per rule group, the default mode set there, and the two roll-ups (`widest_configured`, `widest_in_force`). Never rule text |
-| Credential kinds | Kind, count and protection, and whether an SSH key is loaded in the agent. Credentials used: kind, count and how. A credential found inside a settings file: kind, count, the settings scope it sits in and the project's number |
-| Tool servers | A server's real name only when the registry knows the package, the server ships inside the app of a vendor the registry knows (`app-bundled`), or a plugin from a marketplace the registry knows supplies it. Every other name is replaced: `plugin-defined-1` for one from a plugin of unknown origin, and `user-defined-1` for any other, wherever it is configured. Scope, transport, running count, where it is configured (its source), whether it is enabled, and the kinds of program it has launched |
+| Credential kinds | Kind, count and protection, and whether an SSH key is loaded in the agent. Credentials used: kind, count, how, and the times of its first and last use. A credential found inside a settings file: kind, count, the settings scope it sits in and the project's path |
+| Tool servers | A server's real name (owner, 2026-12-04). Scope, transport, running count, where it is configured (its source), whether it is enabled, and the kinds of program it has launched |
 | Hooks, plugins | Counts by event and by source. Plugin names are not carried in format 1.0 |
 | Browser and channel facts | An extension's site access, its browser permission names, the count of sites the user has withheld, profile counts, and the registry ids and signature state of the programs it can message; a remote-control channel's kind, whether it is on, its policy, sender counts and whether a channel credential exists (never the credential); declared macOS capabilities; privacy grants when they were read |
 | Answer metadata | On every answer: its strength, its basis (source kinds; a path appears only in `evidence`), the reason when unknown, and coverage with what is missing. Which rule sets apply to a session, by reference |
+| Names and paths | Project paths, real tool-server names, environment variable names, profile, context and key-file names, full account names, names of installed items the registry does not know, rule shapes and server program names, and config file paths in `evidence` (owner, 2026-12-04). Each can be left out with `--omit` |
 | Identifiers | `machine.uid`, `scan.uid`, `context.user_uid`, `instance_uid`, as defined under "Identifiers" |
 | Machine identity | In the scan record: host name, the account the scan ran as, serial number, hardware UUID, macOS version, scan time, Vigil version and registry version (owner, 2026-12-04; "Scan record") |
 | The record envelope | `format`, `record_type`, `observed_at`, the disclosure list and its source, and `run_as` |
@@ -352,19 +354,14 @@ what an app has been granted here is in `permissions.os.privacy_grants`.
 | Activity | Tool uses by kind, active days, over the window |
 | Evidence | Where an answer was read: per answer, `evidence`, a list of `{file, line, shape}` ("Evidence", below). Left out with `--omit evidence` |
 
-Projects appear as `p1`, `p2`, …, numbered within one scan. A project's settings file is
-named by its path only in `evidence[].file`.
+A project is named by its path, home written as `~`, wherever a field names one. Projects are not numbered.
 
 ### Not by default
 
-| Kind | Why |
-|---|---|
-| Project paths and folder names, outside `evidence` | Names clients and products. In `evidence[].file` a settings path is on by default (owner, 2026-12-03) |
-| User-defined tool-server names | A server on the evidence machine was named after a project |
-| Environment variable names | A password variable on the evidence machine was named after a project |
-| Profile, context and key-file names; the accounts an agent is signed in to | Personal or company-identifying. A credential file's path appears in `evidence[].file`. The machine's host name and the macOS account the scan ran as are machine identity, on by default |
-| Names of installed items the registry does not know | A list of everything installed |
-| Rule-shape lists per scope and server program names | Detail a company may want, in reduced form only (below). Each rule's own shape is in its `evidence` by default |
+Nothing (owner, 2026-12-04). Every kind this table held is on by default: project paths, real tool-server
+names, environment variable names, profile, context and key-file names, full account names, names of
+installed items the registry does not know, rule shapes, server program names, and config file paths.
+A company leaves any of them out with `--omit` ("How a company leaves things out").
 
 ### Never, at any setting
 
@@ -379,17 +376,13 @@ That is withdrawn. On the evidence machine the masking function left 13 of 79
 credential-like values in rule text unmasked, one of them a password (issue #176). The record never carries
 text that needs masking to be safe.
 
-| `--include` name | What is emitted | What is not |
+| Name | What is emitted | What is not |
 |---|---|---|
-| `rule-shapes` | Per settings scope, in `rule_sets[].rule_shapes`: a list of `{list, tool, program, wide, count}`. For a rule that names a tool server, `tool` is `tool-server` and `program` is the name that server has in `connections.tool_servers` (`user-defined-N`, `plugin-defined-N`, or the real name where the registry knows it); for any other rule that is not a shell rule, `program` is absent. `program` is the first word of the command after any leading assignments, kept only if it is 1 to 40 characters of letters, digits and `. _ + -`; otherwise `[other]`. `wide` is `yes` when the rule ends in a wildcard | Arguments, assignments, paths, URLs, anything after the program name |
+| `rule-shapes` | Per settings scope, in `rule_sets[].rule_shapes`: a list of `{list, tool, program, wide, count}`. For a rule that names a tool server, `tool` is `tool-server` and `program` is the name that server has in `connections.tool_servers`; for any other rule that is not a shell rule, `program` is absent. `program` is the first word of the command after any leading assignments, kept only if it is 1 to 40 characters of letters, digits and `. _ + -`; otherwise `[other]`. `wide` is `yes` when the rule ends in a wildcard | Arguments, assignments, paths, URLs, anything after the program name |
 | `server-programs` | Per tool server, the base name of its program under the same character rule (`npx`, `python3`, `node`) | Arguments, package names, environment, paths |
 
-One server has one name in the whole record. Wherever a tool server is named (in
-`connections.tool_servers` or in a rule shape), it is the same name. A server the
-registry knows, one bundled in a known vendor's app, or one a plugin from a known marketplace supplies, carries its real name
-at default disclosure; every other server carries a replacement name, and its real name
-appears only with `server-names` on. Replacement names are numbered once per
-scan, so a server that two agents share has the same name in both records.
+One server has one name in the whole record: its real name, the same in
+`connections.tool_servers` and in a rule shape. Names are not replaced or numbered (owner, 2026-12-04).
 
 ### Evidence
 
@@ -429,49 +422,45 @@ answers carry them (placeholder data; the test suite puts them into Example 1).
 }
 ```
 
-### How a company turns more on
+### How a company leaves things out
 
-A named list, never a free-form switch:
+Everything is on by default (owner, 2026-12-04). A named list leaves kinds out, never a free-form switch:
 
 ```
-vigil scan --include project-paths,server-names
+vigil scan --omit project-paths,server-names
 ```
 
-| Name | Adds |
+| Name | Leaves out |
 |---|---|
-| `project-paths` | Project folder paths in place of `p1`, home shown as `~` |
-| `server-names` | Real tool-server names in place of `user-defined-1` and `plugin-defined-1` |
+| `project-paths` | Project paths, written `[omitted]` |
+| `server-names` | Tool-server names, written `[omitted]` |
 | `variable-names` | Names of environment variables that hold a credential in a settings file, and names passed to tool servers |
 | `profile-names` | Credential profile, context and key-file names |
-| `account-names` | The accounts an agent is signed in to; email reduced to its domain |
+| `account-names` | The accounts an agent is signed in to |
 | `unrecognised-names` | Bundle identifiers and package names of installed items the registry does not know |
-| `rule-shapes` | See "Reduced shapes" |
-| `server-programs` | See "Reduced shapes" |
+| `rule-shapes` | `rule_sets[].rule_shapes` ("Reduced shapes") |
+| `server-programs` | `connections.tool_servers[].program` ("Reduced shapes") |
+| `evidence` | Every `evidence` field ("Evidence") |
 
-Revision 1's `hosts` is removed: a scan that runs once and reads no traffic has no
-source for hosts contacted. `host-name` and `user-name` are removed: the host name and the
-account the scan ran as are machine identity, written by default.
+A name that is left out but whose field the record needs is written `[omitted]`; it is not numbered, so
+with `project-paths` omitted two projects' rule sets cannot be told apart. Machine identity has no
+`--omit` name. Revision 1's `hosts` is removed: a scan that runs once and reads no traffic has no source
+for hosts contacted.
 
 - A fleet sets the list once in a managed-preferences domain delivered by its
   management tool. The domain and the key name are reserved: they are decided together
   with the signing identity and will be one constant in one place in the program. A
   managed key that is present decides, even when its list is empty; an absent key
   leaves the command line in force. With the key present the shipped program ignores
-  `--include`. **That binds the
-  shipped program only.** A user who runs a modified copy, or writes a record by hand,
-  is not bound, and a record is not proof of how it was made.
+  `--omit`. **That binds the shipped program only.** A user who runs a modified copy, or
+  writes a record by hand, is not bound, and a record is not proof of how it was made.
 - Every line records the names in force and where they came from:
-  `disclosure.source` is `default`, `command-line` or `managed-preferences`.
-- `--omit evidence` is the one omission. A line written with it carries
-  `disclosure.omitted: ["evidence"]`; a line without `omitted` left nothing out. An
-  omission alone makes `disclosure.source` `command-line`; beside a managed include list
-  the source stays `managed-preferences`. Whether the managed key can also set omissions
-  is still open.
+  `disclosure.omitted`, and `disclosure.source`: `default`, `command-line` or `managed-preferences`.
 
 ## Vocabularies
 
 Each list is complete for format 1.0. A value outside its list, in a record of a version
-the reader knows, is a defect in the writer and is an invalid value. The four common fields that are also vocabulary fields (`record_type`, `context.run_as`, `disclosure.source`, `disclosure.included`) are the exception; what a reader does with them is under "What the fleet reader checks".
+the reader knows, is a defect in the writer and is an invalid value. The four common fields that are also vocabulary fields (`record_type`, `context.run_as`, `disclosure.source`, `disclosure.omitted`) are the exception; what a reader does with them is under "What the fleet reader checks".
 
 | Field | Values |
 |---|---|
@@ -491,11 +480,10 @@ the reader knows, is a defect in the writer and is an invalid value. The four co
 | `basis` | `code-signature`, `entitlements`, `app-declarations`, `file-metadata`, `settings-file`, `preferences-file`, `browser-profile`, `package-metadata`, `process-table`, `process-arguments`, `socket-table`, `transcript`, `launch-services`, `service-registration`, `registry`, `vendor-documentation` |
 | `machine.os` | `macOS` (the only value in format 1.0) |
 | `machine.arch` | `arm64`, `x86_64` |
-| `project` reference | `p<N>`, the project's number in this scan. Pattern: `^p[1-9][0-9]*$` |
+| `project` reference | The project's path, home written as `~`, or `[omitted]` (owner, 2026-12-04). Pattern: `^(\[omitted\]\|~(/[^/]+)+\|(/[^/]+)+)$` |
 | `context.run_as` | `user`. (`root` is reserved for a later design and is not written by format 1.0) |
 | `disclosure.source` | `default`, `command-line`, `managed-preferences` |
-| `disclosure.omitted` | `evidence` |
-| `disclosure.included` | `project-paths`, `server-names`, `variable-names`, `profile-names`, `account-names`, `unrecognised-names`, `rule-shapes`, `server-programs` |
+| `disclosure.omitted` | `project-paths`, `server-names`, `variable-names`, `profile-names`, `account-names`, `unrecognised-names`, `rule-shapes`, `server-programs`, `evidence` |
 | `ai_agent.type_id` / `type` | `0` / `Unknown`, `1` / `Native`, `2` / `LangChain`, `3` / `AutoGen`, `4` / `CrewAI`, `99` / the framework's name |
 | `install.kind` | `app`, `native-program`, `package`, `browser-extension`, `editor-extension`, `built-in-feature` |
 | `install.state` | `ok`, `cannot-start`, `incomplete` |
@@ -517,7 +505,7 @@ the reader knows, is a defect in the writer and is an invalid value. The four co
 | credential `loaded_in_agent` | `yes`, `no`; present only for `ssh-private-key` |
 | `widest_in_force` | In order, widest first: `bypass-mode`, `unrestricted-shell`, `interpreter-or-shell`, `runs-other-commands`, `package-runner-or-installer`, `file-rule-on-home-or-credential-location`, `destructive-privileged-or-network`, `cloud-cluster-or-source-control`, `system-control`, `whole-tool-server`, `bare-tool-name`, `narrow-rules-only`, `no-allow-rules` |
 | `widest_configured` | In order, widest first: `unrestricted-shell`, `interpreter-or-shell`, `runs-other-commands`, `package-runner-or-installer`, `file-rule-on-home-or-credential-location`, `destructive-privileged-or-network`, `cloud-cluster-or-source-control`, `system-control`, `whole-tool-server`, `bare-tool-name`, `narrow-rules-only`, `no-allow-rules`. (The `widest_in_force` list without its first value: a mode is not a configured rule) |
-| `rule_sets` reference | `managed`, `user`, or `p<N>/project`, `user-local`, `p<N>/local`. Pattern: `^(managed\|user\|user-local\|p[1-9][0-9]*/(project\|local))$` |
+| `rule_sets` reference | `managed`, `user`, `user-local`, or `project:` or `local:` and a project reference. Pattern: `^(managed\|user\|user-local\|(project\|local):(\[omitted\]\|~(/[^/]+)+\|(/[^/]+)+))$` |
 | `used.how` | `named-in-command`, `default-use` |
 | tool-server `source` | `user-config`, `project-config`, `plugin`, `managed`, `app-bundled` |
 | tool-server `transport` | `stdio`, `streamable-http`, `http-sse`, `other` |
@@ -691,7 +679,7 @@ the scan did not observe.
 | Field | Content |
 |---|---|
 | The common fields | |
-| `scan.duration_seconds` | Plain whole number. Replaces a finish time, so the record holds one time of day, not two |
+| `scan.duration_seconds` | Plain whole number. Replaces a finish time |
 | `scan.tool_version` | The Vigil version |
 | `scan.registry_version` | The version of the registry the scan used. Tiers, flags and rule-group lists come from it, so a reader needs it to interpret them |
 | `machine.os`, `machine.os_version`, `machine.arch` | |
@@ -726,17 +714,17 @@ Each entry is an answer object unless marked "plain".
 | `tier_reason` | Plain string from the registry |
 | `enabled` | Whether the acting ability is switched on here |
 | `install` | `kind`; `state`; `source`; `identifier` (bundle id, package name or extension id); `signature`; `team_id`; `certificate_name`; `publisher_confirmed` (`yes` with strength `verified`, or `null` with reason `no-independent-source`); `versions_on_disk` (list); `copies` (count of separate installs) |
-| `run` | `running`; `process_count`; `descendants`; `as_background_service`; `open_connections` (count, now); `last_active_on`; `last_opened_on`; `ever_used`; `instances` |
+| `run` | `running`; `process_count`; `descendants`; `as_background_service`; `open_connections` (count, now); `last_active_at` (UTC, to the second); `last_opened_on`; `ever_used`; `instances` |
 | `run.instances[]` | `instance_uid`, `version`, `started_on`, `project`, `rule_sets` (all plain); `launched_from`; `launch_flags`; `starting_mode` with `determined_by`; `dropped_in_starting_mode` (`{low, high}`, the range of allow rules the starting mode sets aside); `widest_in_force` |
 | `permissions.os` | `sandboxed`, which when `partly` also carries `components`, a map `{sandboxed, total}`; `declared_capabilities`; `privacy_grants` (list of `{service, decision}`, or `unknown`) |
 | `permissions.agent` | `managed_settings`; `sandbox`; `bypass_available`; `bypass_previously_accepted`; `shared_settings_with` (registry ids); `trusted_projects` (count); `undocumented_settings` (count of keys no vendor page documents); `projects` (`{known, read}` with coverage); `rule_sets`; `widest_configured`; `starting_mode` (see below) |
 | `permissions.agent.starting_mode` | The mode for the install as a whole. Written only when the agent has no per-session processes the scan can list, so its mode is one setting: a browser extension, a built-in feature, an app with a single mode switch. When `run.instances` has entries, each carries its own `starting_mode` and this field is absent. Same vocabulary and `determined_by` |
-| `permissions.agent.rule_sets[]` | `scope`; `project` (`p1`, absent for user and managed); `allow`, `ask`, `deny` (counts); `groups` (group → count); `default_mode`; `rule_shapes` (only with `--include rule-shapes`) |
+| `permissions.agent.rule_sets[]` | `scope`; `project` (the project's path, absent for user and managed); `allow`, `ask`, `deny` (counts); `groups` (group → count); `default_mode`; `rule_shapes` (left out with `--omit rule-shapes`) |
 | `permissions.browser` | For a browser extension or an agent built into a browser: `site_access`; `withheld` (count of sites the user has withheld); `powers` (list); `profiles` (`{enabled, total}`; `enabled` is left out, and coverage is `partial`, where the browser does not record it) |
 | `credentials.in_reach` | List of `{kind, count, protection}`; an `ssh-private-key` entry also has `loaded_in_agent`. `protection` and `loaded_in_agent` may each be an unknown answer, `{"value": null, "strength": "unknown", "reason": ...}` with a reason code, when that fact could not be read; the entry is still written, and `kind` and `count` are always plain. `signed-in-web-sessions` is the kind for an agent that acts inside the browser: `count` is the number of browser profiles it can act in, never a count of sites or cookies, which are not read |
 | `credentials.in_settings` | List of `{kind, count, scope, project}`: a credential written inside a settings file, for example in an allow rule. The kind, the count and where it sits; never the name or the value |
-| `credentials.used` | List of `{kind, count, how}`; `window_days` |
-| `connections.tool_servers[]` | `name`; `scope`; `source`; `transport`; `enabled`; `running` (count); `launched` (kinds of program it has started, for example `browser`); `program` (only with `--include server-programs`) |
+| `credentials.used` | List of `{kind, count, how, first_used_at, last_used_at}`, the first and last use within the window, UTC to the second; `window_days` |
+| `connections.tool_servers[]` | `name`; `scope`; `source`; `transport`; `enabled`; `running` (count); `launched` (kinds of program it has started, for example `browser`); `program` (left out with `--omit server-programs`) |
 | `connections.hooks[]` | `{event, source, count}` |
 | `connections.plugins` | Answer whose value is `{count, known_marketplace, provides}`; `provides` is `{skills, subagents, commands, tool_servers, hooks}`. Counts only |
 | `connections.native_hosts[]` | On a browser extension's record only: `{peer` (registry id of the agent the link leads to)`, signature}`, where `signature` is that of the native-messaging host executable the browser starts, which may be a small helper and not the agent's main program. The program's own record says `browser_link` |
@@ -780,7 +768,7 @@ The fleet reader treats every record file as untrusted input, whoever wrote it.
     It is replaced by "invalid value" and counted.
 - Four common fields are also vocabulary fields. An out-of-list `record_type` rejects
   the line at any version, because the reader cannot tell what the line is. For
-  `context.run_as`, `disclosure.source` and the entries of `disclosure.included`, an
+  `context.run_as`, `disclosure.source` and the entries of `disclosure.omitted`, an
   out-of-list value at a version the reader knows is a malformed common field and
   rejects the line; at a newer minor version it is an unrecognised value and the line
   is kept.
@@ -802,7 +790,7 @@ Limits, so a hostile or broken file cannot exhaust the reader:
 | Item records in one file | 500 | Lines after the 500th item are rejected and counted |
 | Nesting depth of one line, counting the line's own object as 1 and each object or list inside another as one more | 12 | The line is rejected and counted |
 | Entries in any one list or map | 1,000 | The line is rejected and counted |
-| String length | 512 characters for `tier_reason`; 120 for every other string | The value is shown as "invalid value" and counted |
+| String length | 512 characters for `tier_reason`; 1,024 for a path (a project reference, a `rule_sets` reference, `evidence[].file`); 120 for every other string | The value is shown as "invalid value" and counted |
 
 The scan writes within the same limits and fails its own run if it would exceed one.
 
@@ -843,8 +831,8 @@ checked and not installed; interpreter processes tied to no agent.
 | The earlier product's collector, proxy capture and database counts | Not part of Vigil; and Vigil does not report itself |
 | Website visit counts | Came from the earlier product's browser capture; a scan has no source |
 | Hosts contacted over time | Same |
-| Exact times of day of the user's activity | Dates only; a time of day says when a person works. The one exception is `observed_at`, the scan's own start time, which a reader needs to judge freshness. Under a managed schedule it says when the tool ran. For a scan a person starts by hand it does say when they were at the machine; see "Still open" |
-| Paths: link targets, hook script paths, config file locations | Carried only as `p1` or behind `project-paths`; other paths never |
+| A log of the user's activity, event by event | No per-event log. The last time each agent was active and the first and last use of each credential kind are carried, to the second (owner, 2026-12-04) |
+| Paths: link targets, hook script paths | Config file locations are in `evidence` by default (owner, 2026-12-04). A hook's script path has no field: it is part of the hook's command, which is never carried |
 | Environment variable names of running agents | Not carried; names can identify projects |
 | Unattributed development servers, one by one | A count only |
 | The owner's judgement ("these are mine", "not intended") | Not a fact a scan can read |
@@ -858,7 +846,7 @@ checked and not installed; interpreter processes tied to no agent.
 | A listening address that differs from the vendor's default | none in the record | **Ruled:** the vendor's default stays in the registry; the reports compare |
 | The name of one undocumented settings key that looks like a bypass store | a registry list of notable keys | Leave out until a vendor documents it |
 | A remote-debugging port on a browser a tool server launched | `exposure.listening[]` already carries the socket; the launch option that opens it has no field | Add a field when a reader exists |
-| Which of two agents wrote a shared session file | none; `last_active_on` is `unknown`, `shared-with-another-agent` | Sufficient |
+| Which of two agents wrote a shared session file | none; `last_active_at` is `unknown`, `shared-with-another-agent` | Sufficient |
 | An extension's own approval mode | `starting_mode` on the extension, `unknown`, `not-looked-at` | Sufficient |
 | The server-managed settings cache exists and is empty | none | Leave out |
 
@@ -873,7 +861,7 @@ Shown indented here; in the file it is one line.
   "observed_at": "2027-12-02T17:00:00Z",
   "scan": {"uid": "3f6c1d0e-0000-4000-8000-000000000001"},
   "machine": {"uid": "a1b2c3d4e5f60718"},
-  "disclosure": {"included": [], "source": "default"},
+  "disclosure": {"omitted": [], "source": "default"},
   "context": {"run_as": "user", "user_uid": "0f1e2d3c4b5a6978"},
   "ai_agent": {"name": "Example Coder", "uid": "example-coder", "version": "4.2.0", "type_id": 1, "type": "Native"},
   "tier_reason": "Runs shell commands and edits files with the user's access.",
@@ -897,25 +885,25 @@ Shown indented here; in the file it is one line.
     "descendants": {"value": 9, "strength": "exact", "basis": ["process-table"]},
     "as_background_service": {"value": "no", "strength": "exact", "basis": ["service-registration"]},
     "open_connections": {"value": 4, "strength": "exact", "basis": ["socket-table"]},
-    "last_active_on": {"value": "2027-11-30", "strength": "exact", "basis": ["transcript"]},
+    "last_active_at": {"value": "2027-11-30T16:42:10Z", "strength": "exact", "basis": ["transcript"]},
     "ever_used": {"value": "yes", "strength": "exact", "basis": ["transcript"]},
     "instances": {
       "value": [
         {
-          "instance_uid": "9a8b7c6d5e4f3021", "version": "4.2.0", "started_on": "2027-11-12", "project": "p1",
+          "instance_uid": "9a8b7c6d5e4f3021", "version": "4.2.0", "started_on": "2027-11-12", "project": "~/work/payments-api",
           "launched_from": {"value": "terminal-app", "strength": "exact", "basis": ["process-table"]},
           "launch_flags": {"value": [], "strength": "exact", "basis": ["process-arguments"], "coverage": "complete"},
           "starting_mode": {"value": "auto", "strength": "likely", "basis": ["process-table", "vendor-documentation"], "determined_by": "built-in-default-for-version"},
-          "rule_sets": ["user", "p1/project", "p1/local"],
+          "rule_sets": ["user", "project:~/work/payments-api", "local:~/work/payments-api"],
           "dropped_in_starting_mode": {"value": {"low": 7, "high": 22}, "strength": "likely", "basis": ["settings-file", "vendor-documentation"]},
           "widest_in_force": {"value": "runs-other-commands", "strength": "likely", "basis": ["settings-file", "vendor-documentation"]}
         },
         {
-          "instance_uid": "1029384756afbecd", "version": "3.9.1", "started_on": "2027-09-03", "project": "p1",
+          "instance_uid": "1029384756afbecd", "version": "3.9.1", "started_on": "2027-09-03", "project": "~/work/payments-api",
           "launched_from": {"value": "terminal-app", "strength": "exact", "basis": ["process-table"]},
           "launch_flags": {"value": [], "strength": "exact", "basis": ["process-arguments"], "coverage": "complete"},
           "starting_mode": {"value": "manual", "strength": "likely", "basis": ["process-table", "vendor-documentation"], "determined_by": "built-in-default-for-version"},
-          "rule_sets": ["user", "p1/project", "p1/local"],
+          "rule_sets": ["user", "project:~/work/payments-api", "local:~/work/payments-api"],
           "dropped_in_starting_mode": {"value": {"low": 0, "high": 0}, "strength": "likely", "basis": ["settings-file", "vendor-documentation"]},
           "widest_in_force": {"value": "interpreter-or-shell", "strength": "likely", "basis": ["settings-file", "vendor-documentation"]}
         }
@@ -940,8 +928,8 @@ Shown indented here; in the file it is one line.
       "rule_sets": {
         "value": [
           {"scope": "user", "allow": 0, "ask": 0, "deny": 0, "groups": {}, "default_mode": "not-set"},
-          {"scope": "project", "project": "p1", "allow": 40, "ask": 0, "deny": 5, "groups": {"interpreter-or-shell": 4, "runs-other-commands": 3, "cloud-cluster-or-source-control": 6, "whole-tool-server": 1, "ungrouped": 26}, "default_mode": "not-set"},
-          {"scope": "local", "project": "p1", "allow": 120, "ask": 0, "deny": 0, "groups": {"interpreter-or-shell": 3, "runs-other-commands": 7, "package-runner-or-installer": 5, "cloud-cluster-or-source-control": 9, "destructive-privileged-or-network": 4, "system-control": 2, "bare-tool-name": 1, "narrow": 19, "ungrouped": 70}, "default_mode": "not-set"}
+          {"scope": "project", "project": "~/work/payments-api", "allow": 40, "ask": 0, "deny": 5, "groups": {"interpreter-or-shell": 4, "runs-other-commands": 3, "cloud-cluster-or-source-control": 6, "whole-tool-server": 1, "ungrouped": 26}, "default_mode": "not-set"},
+          {"scope": "local", "project": "~/work/payments-api", "allow": 120, "ask": 0, "deny": 0, "groups": {"interpreter-or-shell": 3, "runs-other-commands": 7, "package-runner-or-installer": 5, "cloud-cluster-or-source-control": 9, "destructive-privileged-or-network": 4, "system-control": 2, "bare-tool-name": 1, "narrow": 19, "ungrouped": 70}, "default_mode": "not-set"}
         ],
         "strength": "exact", "basis": ["settings-file"], "coverage": "partial", "missing": ["not-looked-at-needs-consent"]
       },
@@ -959,15 +947,15 @@ Shown indented here; in the file it is one line.
     },
     "in_settings": {
       "value": [
-        {"kind": "token-shaped-in-settings", "count": 2, "scope": "local", "project": "p1"},
-        {"kind": "password-like-in-settings", "count": 1, "scope": "local", "project": "p1"}
+        {"kind": "token-shaped-in-settings", "count": 2, "scope": "local", "project": "~/work/payments-api"},
+        {"kind": "password-like-in-settings", "count": 1, "scope": "local", "project": "~/work/payments-api"}
       ],
       "strength": "likely", "basis": ["settings-file"], "coverage": "partial", "missing": ["not-looked-at-needs-consent"]
     },
     "used": {
       "value": [
-        {"kind": "aws-long-lived-key", "count": 4, "how": "named-in-command", "strength": "exact", "basis": ["transcript"]},
-        {"kind": "github-cli-login", "count": 12, "how": "default-use", "strength": "likely", "basis": ["transcript"]}
+        {"kind": "aws-long-lived-key", "count": 4, "how": "named-in-command", "first_used_at": "2027-11-26T10:02:11Z", "last_used_at": "2027-11-30T15:58:40Z", "strength": "exact", "basis": ["transcript"]},
+        {"kind": "github-cli-login", "count": 12, "how": "default-use", "first_used_at": "2027-11-24T08:30:00Z", "last_used_at": "2027-11-30T16:40:02Z", "strength": "likely", "basis": ["transcript"]}
       ],
       "strength": "likely", "basis": ["transcript"], "coverage": "complete", "window_days": 7
     }
@@ -975,7 +963,7 @@ Shown indented here; in the file it is one line.
   "connections": {
     "tool_servers": {
       "value": [
-        {"name": "user-defined-1", "scope": "user", "source": "user-config", "transport": "stdio", "enabled": "yes", "running": 2, "launched": []},
+        {"name": "acme-tickets", "scope": "user", "source": "user-config", "transport": "stdio", "enabled": "yes", "running": 2, "launched": []},
         {"name": "browser-driver", "scope": "user", "source": "plugin", "transport": "stdio", "enabled": "yes", "running": 1, "launched": ["browser"]}
       ],
       "strength": "exact", "basis": ["settings-file", "process-table"], "coverage": "partial", "missing": ["held-in-vendor-account"]
@@ -1022,7 +1010,7 @@ while one of its parts is `exact`.
   "observed_at": "2027-12-02T17:00:00Z",
   "scan": {"uid": "3f6c1d0e-0000-4000-8000-000000000001"},
   "machine": {"uid": "a1b2c3d4e5f60718"},
-  "disclosure": {"included": [], "source": "default"},
+  "disclosure": {"omitted": [], "source": "default"},
   "context": {"run_as": "user", "user_uid": "0f1e2d3c4b5a6978"},
   "ai_agent": {"name": "Example Model Server", "uid": "example-model-server", "version": "0.9.3", "type_id": 0, "type": "Unknown"},
   "tier_reason": "Serves models to other programs. Runs no tools and uses none of the user's credentials.",
@@ -1058,7 +1046,7 @@ the two programs it can talk to.
   "observed_at": "2027-12-02T17:00:00Z",
   "scan": {"uid": "3f6c1d0e-0000-4000-8000-000000000001"},
   "machine": {"uid": "a1b2c3d4e5f60718"},
-  "disclosure": {"included": [], "source": "default"},
+  "disclosure": {"omitted": [], "source": "default"},
   "context": {"run_as": "user", "user_uid": "0f1e2d3c4b5a6978"},
   "ai_agent": {"name": "Example Browser Agent", "uid": "example-browser-agent", "version": "2.4.1", "type_id": 1, "type": "Native"},
   "tier_reason": "Reads and changes pages in the user's signed-in browser sessions.",
@@ -1074,7 +1062,7 @@ the two programs it can talk to.
   },
   "run": {
     "running": {"value": null, "strength": "unknown", "reason": "cannot-be-known-from-disk"},
-    "last_active_on": {"value": null, "strength": "unknown", "reason": "no-reader"},
+    "last_active_at": {"value": null, "strength": "unknown", "reason": "no-reader"},
     "ever_used": {"value": "yes", "strength": "likely", "basis": ["browser-profile"]},
     "instances": {"value": [], "strength": "exact", "basis": ["process-table"], "coverage": "partial", "missing": ["cannot-be-known-from-disk"]}
   },
@@ -1119,7 +1107,7 @@ the two programs it can talk to.
   "observed_at": "2027-12-02T17:00:00Z",
   "scan": {"uid": "3f6c1d0e-0000-4000-8000-000000000001"},
   "machine": {"uid": "a1b2c3d4e5f60718"},
-  "disclosure": {"included": [], "source": "default"},
+  "disclosure": {"omitted": [], "source": "default"},
   "context": {"run_as": "user", "user_uid": "0f1e2d3c4b5a6978"},
   "ai_agent": {"name": "Example Gateway Agent", "uid": "example-gateway", "version": "3.2.0", "type_id": 0, "type": "Unknown"},
   "tier_reason": "Runs commands on this machine when a message arrives on a connected channel.",
@@ -1138,7 +1126,7 @@ the two programs it can talk to.
     "process_count": {"value": 1, "strength": "exact", "basis": ["process-table"]},
     "as_background_service": {"value": "yes", "strength": "exact", "basis": ["service-registration"]},
     "open_connections": {"value": 1, "strength": "exact", "basis": ["socket-table"]},
-    "last_active_on": {"value": "2027-06-14", "strength": "exact", "basis": ["transcript"]},
+    "last_active_at": {"value": "2027-06-14T09:05:00Z", "strength": "exact", "basis": ["transcript"]},
     "ever_used": {"value": "yes", "strength": "exact", "basis": ["transcript"]},
     "instances": {
       "value": [
@@ -1201,7 +1189,7 @@ switched on is not readable, so `enabled` is unknown and the item is still an ag
   "observed_at": "2027-12-02T17:00:00Z",
   "scan": {"uid": "3f6c1d0e-0000-4000-8000-000000000001"},
   "machine": {"uid": "a1b2c3d4e5f60718"},
-  "disclosure": {"included": [], "source": "default"},
+  "disclosure": {"omitted": [], "source": "default"},
   "context": {"run_as": "user", "user_uid": "0f1e2d3c4b5a6978"},
   "ai_agent": {"name": "Example Browser Assistant", "uid": "example-browser-assistant", "version": "143.0.1", "type_id": 1, "type": "Native"},
   "tier_reason": "Can act in the user's open tabs and signed-in sites when its task mode is on.",
@@ -1222,7 +1210,7 @@ switched on is not readable, so `enabled` is unknown and the item is still an ag
   "run": {
     "running": {"value": "yes", "strength": "exact", "basis": ["process-table"]},
     "last_opened_on": {"value": "2027-12-02", "strength": "exact", "basis": ["launch-services"]},
-    "last_active_on": {"value": null, "strength": "unknown", "reason": "no-reader"},
+    "last_active_at": {"value": null, "strength": "unknown", "reason": "no-reader"},
     "ever_used": {"value": null, "strength": "unknown", "reason": "no-reader"},
     "process_count": {"value": 9, "strength": "exact", "basis": ["process-table"]},
     "as_background_service": {"value": "no", "strength": "exact", "basis": ["service-registration"]},
@@ -1268,7 +1256,7 @@ app from the same vendor. `enabled` is still `yes`; the fault is in `install.sta
   "observed_at": "2027-12-02T17:00:00Z",
   "scan": {"uid": "3f6c1d0e-0000-4000-8000-000000000001"},
   "machine": {"uid": "a1b2c3d4e5f60718"},
-  "disclosure": {"included": [], "source": "default"},
+  "disclosure": {"omitted": [], "source": "default"},
   "context": {"run_as": "user", "user_uid": "0f1e2d3c4b5a6978"},
   "ai_agent": {"name": "Example CLI", "uid": "example-cli", "version": "1.7.0", "type_id": 1, "type": "Native"},
   "tier_reason": "Runs shell commands and edits files with the user's access.",
@@ -1288,7 +1276,7 @@ app from the same vendor. `enabled` is still `yes`; the fault is in `install.sta
   },
   "run": {
     "running": {"value": "no", "strength": "exact", "basis": ["process-table"]},
-    "last_active_on": {"value": null, "strength": "unknown", "reason": "shared-with-another-agent"},
+    "last_active_at": {"value": null, "strength": "unknown", "reason": "shared-with-another-agent"},
     "ever_used": {"value": "yes", "strength": "exact", "basis": ["file-metadata"]},
     "instances": {"value": [], "strength": "exact", "basis": ["process-table"], "coverage": "complete"}
   },
@@ -1313,7 +1301,7 @@ app from the same vendor. `enabled` is still `yes`; the fault is in `install.sta
   "connections": {
     "tool_servers": {
       "value": [
-        {"name": "user-defined-1", "scope": "user", "source": "user-config", "transport": "stdio", "enabled": "yes", "running": 0, "launched": []},
+        {"name": "acme-tickets", "scope": "user", "source": "user-config", "transport": "stdio", "enabled": "yes", "running": 0, "launched": []},
         {"name": "example-repl", "scope": "user", "source": "app-bundled", "transport": "stdio", "enabled": "yes", "running": 0, "launched": []},
         {"name": "example-computer-use", "scope": "user", "source": "app-bundled", "transport": "stdio", "enabled": "no", "running": 0, "launched": []}
       ],
@@ -1356,7 +1344,7 @@ found" from "not looked at".
     "host_name": "example-mac",
     "management": {"value": {"managed_preferences_present": "yes", "agent_domains": 0}, "strength": "exact", "basis": ["preferences-file"]}
   },
-  "disclosure": {"included": [], "source": "default"},
+  "disclosure": {"omitted": [], "source": "default"},
   "context": {"run_as": "user", "user_uid": "0f1e2d3c4b5a6978"},
   "scan_coverage": {
     "readers": {
@@ -1393,11 +1381,9 @@ that were looked for and not found: absence that was checked.
 
 ## Still open
 
-1. **What the derived ids expose now.** Closed by ruling (owner, 2026-12-04): the scan
-   record carries the hardware UUID, so the ids are not pseudonymous. Open: whether a
-   session's start time of day, recoverable from `instance_uid` and `started_on`, and the
-   numeric user id, recoverable from `context.user_uid`, may leave the machine. If not,
-   the ids need a key the record does not hold.
+1. **What the derived ids expose.** Closed by ruling (owner, 2026-12-04): the scan record
+   carries the hardware UUID, so the ids are not pseudonymous, and the record now carries
+   times of day itself (`run.last_active_at`, `credentials.used`).
 2. **Open writer decisions.** Found during verification; each needs a ruling before
    the writer is built, and none changes a field name or vocabulary:
    - where several copies hold the highest version, which copy's identifier, source,
@@ -1407,16 +1393,12 @@ that were looked for and not found: absence that was checked.
    - whether `determined_by` is written when a starting mode is `unknown`;
    - which reason a derived unknown carries (for example `widest_in_force` when its
      inputs are unknown);
-   - what makes two tool servers configured for two agents "the same server" for
-     replacement-name numbering.
    - which fields inside list entries and instance entries the field-set rule governs,
      since several are written or left out by conditions of their own;
    - whether the `interpreter-or-shell` program list, which is Vigil's, should count as
      "dropped for certain" when the vendor names only one example of it.
 
-   Closed (owner, 2026-12-03): a tool server bundled with an app counts as known to the
-   registry. A server name that ships inside the app of a vendor the registry knows keeps
-   its real name at default disclosure ("By default", tool servers; Example 6).
+   Closed (owner, 2026-12-04): every tool server keeps its real name; names are not replaced.
 3. **`observed_at` to the second.** For a scan started by hand it shows when a person
    was at the machine. Options: keep it; or round it to the hour. Kept for now.
 4. Outside format 1.0 by ruling: how a record leaves the machine, and a scan run as
@@ -1443,9 +1425,9 @@ The tests that parse these examples are written on a separate branch before any 
 ## Threat surface
 
 - The record leaves the machine through tooling Vigil does not control. The default
-  set is chosen so that a record read by the wrong person names no project, credential
-  profile, agent sign-in account, variable or command. It does name the machine and its
-  user: host name, serial number, hardware UUID and the macOS account (owner, 2026-12-04).
+  set names the machine, its user, projects, servers, profiles, accounts and variables
+  (owner, 2026-12-04). It never carries a credential value, prompt or transcript text, rule
+  text or a command line ("Never, at any setting"); `--omit` leaves named kinds out.
 - Nothing in the record depends on a masking function.
 - Record files are mode 600 and written atomically. The scan does not delete them; the
   tool that collects them does.
@@ -1464,15 +1446,14 @@ Tests are written before the writer:
    "Composite answers", has `coverage`.
 2. A vocabulary test: every vocabulary value the writer can emit is in this document's
    tables, and the reverse.
-3. A default-egress test: a fixture home seeded with a project path, a profile name, an
-   account name, a user-defined server name, and rules of the real shapes (`NAME=value`
+3. A default-egress test: a fixture home seeded with rules of the real shapes (`NAME=value`
    first; two leading assignments, the second quoted; `export NAME=value` later in the
-   command; the same value twice in different forms) produces a record that contains
-   none of those strings outside `evidence[].file`; with `--omit evidence`, none at all.
-4. An include test per `--include` name: exactly that kind appears, and `disclosure`
-   lists it on every line.
-5. A never test: with every `--include` name on, no fake credential value, argument or
-   rule text appears.
+   command; the same value twice in different forms) produces a record that contains no
+   value, argument or rule text from them.
+4. An omit test per `--omit` name: exactly that kind is left out or written `[omitted]`,
+   and `disclosure.omitted` lists it on every line.
+5. A never test: with nothing omitted, no fake credential value, argument or rule text
+   appears.
 6. A composite test: a list with one `likely` part is `likely`; `widest_configured`
    with an unread project is `partial`; `widest_in_force` is `likely` when the dropped
    range is uncertain and `unknown` when its starting mode or its own rule sets are
@@ -1494,15 +1475,14 @@ Tests are written before the writer:
 12. A limits test: a file, a line, an item count, a nesting depth and a list length
     just over each limit are rejected as the table says, and the scan refuses to write
     past them.
-13. A disclosure test: with a managed list set, `--include` is ignored and every line
+13. A disclosure test: with a managed list set, `--omit` is ignored and every line
     says `managed-preferences`; an empty managed list still decides; an absent key
     leaves the command line in force.
 14. A placeholder check, run locally before a copy of this document is shared, because
     the evidence is not in the repository: no version, date, port, count of 100 or more,
     or identifier in any example appears in the evidence output of the machine the
     design was researched on.
-15. A one-name test: with `rule-shapes` on and `server-names` off, no user-defined
-    server name appears anywhere, and a server has the same replacement name in a rule
-    shape as in `connections.tool_servers`.
+15. A one-name test: a server has the same name in a rule shape as in
+    `connections.tool_servers`.
 
 Fixtures come from the shapes seen in the evidence output, never from real values.

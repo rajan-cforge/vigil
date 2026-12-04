@@ -42,7 +42,12 @@ def _drop_top(key: str) -> Callable[[dict], None]:
 
 
 def _bad_reference(line: dict) -> None:
-    _at(line, "run.instances.value.0")["rule_sets"][0] = "p0/project"
+    _at(line, "run.instances.value.0")["rule_sets"][0] = "workspace:~/work/payments-api"
+
+
+def _shapes_omitted(line: dict) -> None:
+    line["disclosure"]["omitted"] = ["rule-shapes"]
+    _at(line, "permissions.agent.rule_sets.value.0")["rule_shapes"] = []
 
 
 def _all_parts_stronger(line: dict) -> None:
@@ -104,8 +109,8 @@ MUTATIONS: tuple[tuple[str, int, Callable[[dict], None]], ...] = (
     ("an ai_app that is not type 0", 2, _native_app),
     ("a name over the cap", 2, _set("ai_agent", "name", "n" * 121)),
     ("a control character in a name", 2, _set("install.certificate_name", "value", "Example\u0007Models")),
-    ("a time of day", 1, _set("run.last_active_on", "value", "2026-12-01T10:22:00Z")),
-    ("rule shapes without the include name", 1, _set("permissions.agent.rule_sets.value.0", "rule_shapes", [])),
+    ("a last-active time not to the second", 1, _set("run.last_active_at", "value", "2026-12-01T10:22Z")),
+    ("rule shapes although rule-shapes is omitted", 1, _shapes_omitted),
     ("a dropped range that is not the table's", 1, _set(f"{_INSTANCE}.dropped_in_starting_mode.value", "low", 0)),
     (
         "widest_configured that is not the widest group",
@@ -140,12 +145,6 @@ MUTATIONS: tuple[tuple[str, int, Callable[[dict], None]], ...] = (
     ("a credentials.used window other than the document's", 1, _set("credentials.used", "window_days", 14)),
     ("a port outside its range", 2, _set("exposure.listening.value.0", "port", 70000)),
     ("a team id of the wrong shape", 2, _set("install.team_id", "value", "example456")),
-    (
-        "a plugin-defined name on a server that is not a plugin's",
-        6,
-        _set("connections.tool_servers.value.0", "name", "plugin-defined-1"),
-    ),
-    ("a user-defined name on a plugin's server", 1, _set("connections.tool_servers.value.1", "name", "user-defined-2")),
 )
 
 MUTATION_IDS = [label for label, _number, _change in MUTATIONS]

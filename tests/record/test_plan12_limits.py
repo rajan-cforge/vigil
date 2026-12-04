@@ -20,8 +20,9 @@ LINE_SIZE = LIMITS["line"]
 
 
 def test_plan12_document_limits_table_parses_to_every_limit() -> None:
-    """The limits table gives a number for file size, line size, item count, depth, entries and the two string caps."""
-    assert sorted(LIMITS) == ["depth", "entries", "file", "items", "line", "string", "tier_reason"]
+    """The limits table gives a number for file, line, item count, depth, entries and the three string caps."""
+    assert sorted(LIMITS) == ["depth", "entries", "file", "items", "line", "path", "string", "tier_reason"]
+    assert LIMITS["string"] < LIMITS["tier_reason"] < LIMITS["path"]
     assert all(value > 0 for value in LIMITS.values())
     assert LINE_SIZE < FILE_SIZE
     assert LIMITS["string"] < LIMITS["tier_reason"]

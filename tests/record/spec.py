@@ -352,9 +352,9 @@ def modes_without_a_range() -> dict[str, str]:
 
 
 @functools.lru_cache(maxsize=1)
-def include_names() -> tuple[str, ...]:
-    """Return the ``--include`` names from the "How a company turns more on" table."""
-    return tuple(_plain(row[0]) for row in tables(section("How a company turns more on"))[0])
+def omit_names() -> tuple[str, ...]:
+    """Return the ``--omit`` names from the "How a company leaves things out" table."""
+    return tuple(_plain(row[0]) for row in tables(section("How a company leaves things out"))[0])
 
 
 @functools.lru_cache(maxsize=1)
@@ -449,8 +449,8 @@ def _number(text: str) -> int:
 
 @functools.lru_cache(maxsize=1)
 def limits() -> dict[str, int]:
-    """Return the reader limits as ``file``, ``line``, ``items``, ``depth``, ``entries``, ``tier_reason`` and
-    ``string``.
+    """Return the reader limits as ``file``, ``line``, ``items``, ``depth``, ``entries``, ``tier_reason``, ``path``
+    and ``string``.
     """
     short = {
         "File size": "file",
@@ -463,7 +463,8 @@ def limits() -> dict[str, int]:
     for row in _table_starting(section("What the fleet reader checks"), "File size"):
         if row[0] == "String length":
             for part in row[1].split(";"):
-                parsed["tier_reason" if "tier_reason" in part else "string"] = _number(part)
+                key = "tier_reason" if "tier_reason" in part else "path" if "a path" in part else "string"
+                parsed[key] = _number(part)
             continue
         key = next(name for prefix, name in short.items() if row[0].startswith(prefix))
         parsed[key] = _number(row[1])

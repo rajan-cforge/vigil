@@ -90,7 +90,6 @@ def _machine(*agents: tuple[str, dict, dict]) -> dict:
         "registry": {
             "version": "2026.12.1",
             "entries": {uid: entry for uid, entry, _fields in agents},
-            "tool_servers": ["browser-driver"],
         },
     }
 
@@ -146,7 +145,7 @@ def test_write_record_common_fields_are_the_same_on_every_line(product: Product,
     assert first["format"] == "vigil.record/1.0"
     assert first["observed_at"] == "2026-11-30T00:53:20Z"
     assert first["scan"]["uid"] == str(SCAN_UID)
-    assert first["disclosure"] == {"included": [], "source": "default"}
+    assert first["disclosure"] == {"omitted": [], "source": "default"}
     assert first["context"] == {"run_as": "user", "user_uid": VECTOR["context.user_uid"]}
 
 
@@ -176,21 +175,21 @@ def test_write_record_writes_a_scan_record_alone_when_no_agent_is_found(product:
 
 @pytest.mark.happy
 @pytest.mark.parametrize(
-    ("options", "included", "source"),
+    ("options", "omitted", "source"),
     [
-        ({"include": ["server-names", "profile-names"]}, ["profile-names", "server-names"], "command-line"),
-        ({"include": ["profile-names"], "managed_include": ["rule-shapes"]}, ["rule-shapes"], "managed-preferences"),
-        ({"include": ["profile-names"], "managed_include": []}, [], "managed-preferences"),
-        ({"include": []}, [], "default"),
+        ({"omit": ["server-names", "profile-names"]}, ["profile-names", "server-names"], "command-line"),
+        ({"omit": ["profile-names"], "managed_omit": ["rule-shapes"]}, ["rule-shapes"], "managed-preferences"),
+        ({"omit": ["profile-names"], "managed_omit": []}, [], "managed-preferences"),
+        ({"omit": []}, [], "default"),
     ],
-    ids=["command-line", "managed-overrides", "managed-empty-still-decides", "nothing-included"],
+    ids=["command-line", "managed-overrides", "managed-empty-still-decides", "nothing-omitted"],
 )
-def test_write_record_disclosure_follows_the_include_lists(
-    product: Product, tmp_path: Path, options: dict, included: list, source: str
+def test_write_record_disclosure_follows_the_omit_lists(
+    product: Product, tmp_path: Path, options: dict, omitted: list, source: str
 ) -> None:
-    """The managed list, when present, decides; otherwise --include; the names are written sorted."""
+    """The managed list, when present, decides; otherwise --omit; the names are written sorted."""
     first = _lines(_write(product, tmp_path, [_agent(2)], **options))[0]
-    assert first["disclosure"] == {"included": included, "source": source}
+    assert first["disclosure"] == {"omitted": omitted, "source": source}
 
 
 @pytest.mark.happy
@@ -336,19 +335,19 @@ def test_write_record_refuses_an_agent_the_registry_does_not_know(product: Produ
 @pytest.mark.parametrize(
     "options",
     [
-        {"include": [MARKER]},
-        {"managed_include": [MARKER]},
-        {"include": "profile-names"},
-        {"include": [7]},
+        {"omit": [MARKER]},
+        {"managed_omit": [MARKER]},
+        {"omit": "profile-names"},
+        {"omit": [7]},
         {"machine_id": f"{MARKER} with spaces"},
         {"machine_id": "short"},
         {"machine_id": 12345678},
     ],
     ids=[
-        "unknown-include",
+        "unknown-omit",
         "unknown-managed",
-        "include-as-text",
-        "include-a-number",
+        "omit-as-text",
+        "omit-a-number",
         "machine-id-shape",
         "machine-id-short",
         "machine-id-number",
@@ -357,7 +356,7 @@ def test_write_record_refuses_an_agent_the_registry_does_not_know(product: Produ
 def test_write_record_refuses_an_option_outside_its_list_or_shape(
     product: Product, tmp_path: Path, options: dict
 ) -> None:
-    """An --include name the format does not list, or a --machine-id of the wrong shape: no file, no value echoed."""
+    """An --omit name the format does not list, or a --machine-id of the wrong shape: no file, no value echoed."""
     with pytest.raises(product.error) as refused:
         _write(product, tmp_path, [_agent(2)], **options)
     assert MARKER not in str(refused.value)
@@ -528,9 +527,9 @@ REFUSALS = [
     ({"scan_fields": {"scan": {"x": 1}}}, "the scan fields set a field the writer owns"),
     ({"scan_fields": {"machine.os.deeper": "x"}}, "the scan fields cannot be placed in the scan record"),
     ({"scan_fields": {"machine.os": "linux"}}, "the scan record failed validation"),
-    ({"include": 7}, "an include list is not a list of names"),
-    ({"include": "profile-names"}, "an include list is not a list of names"),
-    ({"include": ["nothing-like-it"]}, "an include name is not one the record format lists"),
+    ({"omit": 7}, "an omit list is not a list of names the record format lists"),
+    ({"managed_omit": "profile-names"}, "an omit list is not a list of names the record format lists"),
+    ({"omit": ["nothing-like-it"]}, "an omit list is not a list of names the record format lists"),
 ]
 
 
@@ -734,39 +733,17 @@ def test_record_error_from_the_writer_carries_no_chained_os_error(
     assert refused.value.__cause__ is None and refused.value.__suppress_context__
 
 
-@pytest.mark.unhappy
-def test_write_record_refuses_a_line_whose_server_name_the_registry_does_not_know(
-    product: Product, tmp_path: Path
-) -> None:
-    """Without the registry naming browser-driver, Example 1's line is refused and named."""
-    write = product.function("write_record")
-    machine = _machine(_agent(1))
-    machine["registry"]["tool_servers"] = []
-    lines = _lines(write(machine, _scan_fields(), {_agent(1)[0]: _agent(1)[2]}, tmp_path))
-    assert lines[0]["item_refused"] == [_agent(1)[0]]
-
-
-@pytest.mark.unhappy
-@pytest.mark.parametrize("names", ["browser-driver", [7], {"browser-driver": 1}])
-def test_write_record_refuses_a_registry_whose_tool_server_names_are_not_a_list_of_names(
+@pytest.mark.happy
+@pytest.mark.parametrize("names", [None, [], "browser-driver", [7]])
+def test_write_record_writes_any_server_name_whatever_the_registry_lists(
     product: Product, tmp_path: Path, names: object
 ) -> None:
-    """The registry's known tool-server names are a list of names; anything else refuses the file."""
-    machine = _machine(_agent(2))
-    machine["registry"]["tool_servers"] = names
-    with pytest.raises(product.error, match="^the registry is not a mapping with a version and its entries$"):
-        product.function("write_record")(machine, _scan_fields(), {}, tmp_path)
-
-
-@pytest.mark.happy
-def test_write_record_takes_a_registry_without_tool_server_names_as_knowing_none(
-    product: Product, tmp_path: Path
-) -> None:
-    """A registry with no tool_servers list knows no real server names: the file is written, Example 2 included."""
-    machine = _machine(_agent(2))
-    del machine["registry"]["tool_servers"]
-    lines = _lines(product.function("write_record")(machine, _scan_fields(), {_agent(2)[0]: _agent(2)[2]}, tmp_path))
-    assert lines[0]["item_count"] == 1 and lines[0]["item_refused"] == []
+    """Every tool server keeps its real name (owner, 2026-12-04): the registry's list, if any, is not consulted."""
+    machine = _machine(_agent(1))
+    if names is not None:
+        machine["registry"]["tool_servers"] = names
+    lines = _lines(product.function("write_record")(machine, _scan_fields(), {_agent(1)[0]: _agent(1)[2]}, tmp_path))
+    assert lines[0]["item_refused"] == [] and lines[0]["item_count"] == 1
 
 
 # --- --omit evidence (owner's ruling, 2026-12-04).
@@ -785,26 +762,24 @@ def _with_rule_evidence() -> tuple[str, dict, dict]:
 def test_write_record_omits_evidence_and_records_it_on_every_line(product: Product, tmp_path: Path) -> None:
     """With omit=["evidence"], every evidence field is left out and every line says so in disclosure.omitted."""
     lines = _lines(_write(product, tmp_path, [_with_rule_evidence()], omit=["evidence"]))
-    assert all(
-        line["disclosure"] == {"included": [], "source": "command-line", "omitted": ["evidence"]} for line in lines
-    )
+    assert all(line["disclosure"] == {"omitted": ["evidence"], "source": "command-line"} for line in lines)
     assert "evidence" not in json.dumps(lines[1]["permissions"])
     assert lines[0]["item_refused"] == []
 
 
 @pytest.mark.happy
 def test_write_record_keeps_evidence_by_default(product: Product, tmp_path: Path) -> None:
-    """Evidence is on by default and the disclosure carries no omitted list."""
+    """Evidence is on by default and the omitted list is empty."""
     lines = _lines(_write(product, tmp_path, [_with_rule_evidence()]))
     assert lines[1]["permissions"]["agent"]["rule_sets"]["evidence"][0]["line"] == 7
-    assert "omitted" not in lines[0]["disclosure"]
+    assert lines[0]["disclosure"]["omitted"] == []
 
 
 @pytest.mark.happy
 def test_write_record_records_omitted_under_managed_preferences(product: Product, tmp_path: Path) -> None:
-    """The omitted list sits beside a managed include list; the source stays managed-preferences."""
-    lines = _lines(_write(product, tmp_path, [_agent(2)], managed_include=[], omit=["evidence"]))
-    assert lines[0]["disclosure"] == {"included": [], "source": "managed-preferences", "omitted": ["evidence"]}
+    """A managed list decides over the command line's; the source is managed-preferences."""
+    lines = _lines(_write(product, tmp_path, [_agent(2)], managed_omit=["evidence"], omit=[]))
+    assert lines[0]["disclosure"] == {"omitted": ["evidence"], "source": "managed-preferences"}
 
 
 @pytest.mark.unhappy
@@ -855,7 +830,7 @@ def test_write_record_writes_machine_identity_in_the_scan_record_only(product: P
     assert first["machine"]["serial_number"] == "EXAMPLE0001"
     assert first["machine"]["host_name"] == "example-mac"
     assert first["scan"]["account_name"] == "example-user"
-    assert first["disclosure"]["included"] == []
+    assert first["disclosure"]["omitted"] == []
     for line in lines[1:]:
         assert not set(IDENTITY) & set(_leaves(line))
     for line in lines:
@@ -905,3 +880,56 @@ def test_write_record_refuses_scan_fields_that_set_machine_identity(
     fields = {**_scan_fields(), path: "EXAMPLE0002"}
     with pytest.raises(product.error, match="the scan fields set a field the writer owns"):
         write(_identity_machine(), fields, {_agent(1)[0]: _agent(1)[2]}, tmp_path)
+
+
+# --- What each --omit name leaves out (owner, 2026-12-04).
+def _with_shapes() -> tuple[str, dict, dict]:
+    uid, entry, fields = _agent(1)
+    rule_sets = json.loads(json.dumps(fields["permissions.agent.rule_sets"]))
+    rule_sets["value"][1]["rule_shapes"] = [
+        {"list": "allow", "tool": "shell", "program": "git", "wide": "yes", "count": 39},
+        {"list": "allow", "tool": "tool-server", "program": "acme-tickets", "wide": "yes", "count": 1},
+        {"list": "deny", "tool": "file", "wide": "no", "count": 5},
+    ]
+    fields["permissions.agent.rule_sets"] = rule_sets
+    servers = json.loads(json.dumps(fields["connections.tool_servers"]))
+    servers["value"][0]["program"] = "node"
+    fields["connections.tool_servers"] = servers
+    return uid, entry, fields
+
+
+@pytest.mark.happy
+def test_write_record_omits_project_paths_and_server_names_as_omitted(product: Product, tmp_path: Path) -> None:
+    """A project path or server name the record needs is written [omitted]; rule-set references keep their scope."""
+    item = _lines(_write(product, tmp_path, [_with_shapes()], omit=["project-paths", "server-names"]))[1]
+    instance = item["run"]["instances"]["value"][0]
+    assert instance["project"] == "[omitted]"
+    assert instance["rule_sets"] == ["user", "project:[omitted]", "local:[omitted]"]
+    assert {entry.get("project") for entry in item["permissions"]["agent"]["rule_sets"]["value"]} == {
+        None,
+        "[omitted]",
+    }
+    assert {server["name"] for server in item["connections"]["tool_servers"]["value"]} == {"[omitted]"}
+    shapes = item["permissions"]["agent"]["rule_sets"]["value"][1]["rule_shapes"]
+    assert [shape.get("program") for shape in shapes] == ["git", "[omitted]", None]
+    assert "payments-api" not in json.dumps(item) and "acme-tickets" not in json.dumps(item)
+
+
+@pytest.mark.happy
+def test_write_record_omits_rule_shapes_and_server_programs_whole(product: Product, tmp_path: Path) -> None:
+    """rule-shapes and server-programs leave their fields out; with nothing omitted both are written."""
+    kept = _lines(_write(product, tmp_path, [_with_shapes()]))[1]
+    assert "rule_shapes" in json.dumps(kept) and kept["connections"]["tool_servers"]["value"][0]["program"] == "node"
+    out = tmp_path / "omitted"
+    out.mkdir()
+    item = _lines(_write(product, out, [_with_shapes()], omit=["rule-shapes", "server-programs"]))[1]
+    assert "rule_shapes" not in json.dumps(item)
+    assert all("program" not in server for server in item["connections"]["tool_servers"]["value"])
+
+
+@pytest.mark.unhappy
+def test_write_record_omits_nothing_from_a_field_it_does_not_name(product: Product, tmp_path: Path) -> None:
+    """A name that only resembles an omitted field, such as a project key outside a project field, is kept."""
+    uid, entry, fields = _agent(2)
+    item = _lines(_write(product, tmp_path, [(uid, entry, fields)], omit=["project-paths", "server-names"]))[1]
+    assert item["ai_agent"] == spec.example(2)["ai_agent"]
