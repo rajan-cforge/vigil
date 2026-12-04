@@ -27,10 +27,12 @@ Vigil.
 - The scan uses the Python standard library only, so that it can later be built into one
   signed program.
 - The record format (`docs/record-format.md`) comes first. One record per agent per
-  machine, versioned. It decides what leaves the machine by default: facts, counts, rule
-  groups, modes, credential kinds, tool-server names, exposure. Not by default: command
-  text, project paths, profile names, account names. It states how a company turns more
-  on, and where the record follows the OCSF AI agent object and where it cannot.
+  machine, versioned. It decides what leaves the machine: by default, machine identity (host, user, serial),
+  facts, counts, rule groups and shapes, modes, credential kinds, profile and variable
+  names, account names, tool-server names, project paths, exposure and evidence. Never, at
+  any setting: credential and environment values, command lines, rule text, prompt and
+  transcript text, file contents (owner, 2026-12-04). It states how a company turns items
+  off, and where the record follows the OCSF AI agent object and where it cannot.
 - The machine report and the fleet report are static pages built from records.
 - How Jamf, Falcon and Intune each run a script on a schedule and return a file, and how a
   management profile grants Full Disk Access to one signed program, is researched from

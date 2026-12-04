@@ -42,6 +42,7 @@ src/vigil/
   runstate/    process and launchd snapshot; which known agents are running
   discovery/   which registry entries are installed, and where
   readers/     one module per reader; each returns answers for one part of a record
+  report/      the machine report and the fleet report: static pages built from record files
 tools/         CI checks (standard library scripts)
 tests/<package>/   mirrors src/vigil/<package>/
 ```
@@ -56,6 +57,9 @@ tests/<package>/   mirrors src/vigil/<package>/
   (rulings of 2026-12-03).
 - `vigil.scan` owns `write_scan` and may import any `vigil` package. Nothing imports
   `vigil.scan`.
+- `vigil.report` imports `vigil.record` only (to read record files). It runs no program, reads
+  no environment or arguments, and the pages it writes make no network request; record
+  values are inserted as text only (INV-B).
 - `vigil.runstate` imports `vigil.registry` only. It is the one package allowed
   `subprocess`: argument lists, a timeout on every call, never `shell=True`.
 - `vigil.discovery` imports `vigil.registry` only. It reads file names, bundle and
@@ -77,7 +81,7 @@ tests/<package>/   mirrors src/vigil/<package>/
 
 | Owner | Owns (code and its tests) |
 | --- | --- |
-| Claude | `src/vigil/registry/`, `src/vigil/record/` (writer and validator, with the reader), `src/vigil/scan/`, `tests/scan/`, `tests/__init__.py` (empty; no other agent adds it) |
+| Claude | `src/vigil/registry/`, `src/vigil/record/` (writer and validator, with the reader), `src/vigil/scan/`, `tests/scan/`, `src/vigil/report/`, `tests/report/`, `tests/__init__.py` (empty; no other agent adds it) |
 | Codex | `src/vigil/runstate/`, `src/vigil/discovery/`, `src/vigil/readers/credentials/`, `src/vigil/readers/codex/`, `src/vigil/readers/_toml_stream.py` |
 | Antigravity | `tools/`, `.github/workflows/ci.yml`, `src/vigil/readers/` except `src/vigil/readers/credentials/`, `src/vigil/readers/codex/` and `src/vigil/readers/_toml_stream.py` |
 | The owner | Everything else: `AGENTS.md`, `CLAUDE.md`, `docs/`, `pyproject.toml`, `requirements-dev.*`, `CODEOWNERS`, `.github/review-gate/` |

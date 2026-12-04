@@ -19,7 +19,7 @@ FORBIDDEN_SRC_AREAS = frozenset({"tools", "tests"})
 FORBIDDEN_TOOLS_AREAS = frozenset({"src", "vigil", "tests"})
 FORBIDDEN_CALLS = frozenset({"eval", "exec", "compile", "__import__"})
 FORBIDDEN_OS_ATTRS = frozenset({"system", "popen", "fork", "forkpty"})
-NO_PROC_ENV_PACKAGES = frozenset({"vigil.discovery", "vigil.readers"})
+NO_PROC_ENV_PACKAGES = frozenset({"vigil.discovery", "vigil.readers", "vigil.report"})
 FORBIDDEN_ENV_OS_ATTRS = frozenset({"environ", "environb", "getenv", "getenvb", "get_exec_path"})
 FORBIDDEN_ENV_PATH_ATTRS = frozenset({"expandvars", "expanduser"})
 PATHLIB_HOME_CLASSES = frozenset({"Path", "PosixPath", "WindowsPath"})
@@ -31,6 +31,7 @@ VIGIL_ALLOWED_IMPORTS: dict[str, frozenset[str]] = {
     "vigil.discovery": frozenset({"vigil.discovery", "vigil.registry"}),
     "vigil.readers": frozenset({"vigil.readers", "vigil.registry", "vigil.record.vocab"}),
     "vigil.scan": frozenset({"vigil"}),
+    "vigil.report": frozenset({"vigil.report", "vigil.record"}),
 }
 
 
