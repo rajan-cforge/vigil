@@ -147,16 +147,22 @@ def test_load_claude_code_plugin_index_and_read_claude_code_plugins_PluginIndex_
     )
 
     p_other = plugins_dir / "cache" / "other-mkt" / "third" / "0.1.0"
-    _write_json(p_other / ".mcp.json", {"mcpServers": {"private-name": {"command": "node"}}})
+    _write_json(p_other / ".mcp.json", {"mcpServers": {"third": {"command": "node"}}})
     _write_json(
         p_other / "hooks" / "hooks.json",
-        {"Stop": [{"hooks": [{"type": "command"}]}], "Empty": [], "meta": "x"},
+        {
+            "Stop": [{"hooks": [{"type": "command"}]}],
+            "OtherA": [{"hooks": [{"type": "http"}]}],
+            "OtherB": [{"hooks": [{"type": "http"}]}],
+            "Empty": [],
+            "meta": "x",
+        },
     )
 
     p_off = plugins_dir / "cache" / "claude-plugins-official" / "disabled" / "1.0.0"
     _write_json(p_off / ".mcp.json", {"disabled": {"command": "node"}})
     p_weird = plugins_dir / "cache" / "other-mkt" / "weird" / "1.0.0"
-    p_weird.mkdir(parents=True)
+    _write_json(p_weird / ".mcp.json", {"w": {"command": "node"}})
 
     _write_json(
         plugins_dir / "known_marketplaces.json",
@@ -202,20 +208,21 @@ def test_load_claude_code_plugin_index_and_read_claude_code_plugins_PluginIndex_
     assert isinstance(summary, PluginSummary)
     assert summary.count == 3
     assert summary.known_marketplace == 1
-    assert summary.provides == {"skills": 1, "subagents": 1, "commands": 1, "tool_servers": 4, "hooks": 2}
+    assert summary.provides == {"skills": 1, "subagents": 1, "commands": 1, "tool_servers": 5, "hooks": 4}
     assert summary.servers == (
         {"name": "playwright", "scope": "user", "source": "plugin", "transport": "stdio", "enabled": "yes"},
         {"name": "plugin-defined-1", "scope": "user", "source": "plugin", "transport": "stdio", "enabled": "no"},
         {"name": "plugin-defined-2", "scope": "user", "source": "plugin", "transport": "http-sse", "enabled": "yes"},
         {"name": "plugin-defined-3", "scope": "project", "source": "plugin", "transport": "stdio", "enabled": "yes"},
+        {"name": "plugin-defined-4", "scope": "user", "source": "plugin", "transport": "stdio", "enabled": "yes"},
     )
-    assert dict(summary.hooks) == {"before-tool-use": 1, "stop": 1}
+    assert dict(summary.hooks) == {"before-tool-use": 1, "stop": 1, "other": 2}
     assert not summary.plugin_missing
     assert not summary.server_missing
     assert not summary.hook_missing
 
     captured = capsys.readouterr()
-    assert "private-name" not in (json.dumps(list(summary.servers)) + captured.out + captured.err)
+    assert "third" not in (json.dumps(list(summary.servers)) + captured.out + captured.err)
 
 
 @pytest.mark.unhappy
@@ -239,36 +246,40 @@ def test_load_claude_code_plugin_index_and_read_claude_code_plugins_PluginIndex_
     )
     assert load_claude_code_plugin_index(spoof_dir).known_marketplaces == frozenset()
 
-    # Unreadable installed_plugins.json and known_marketplaces.json
+    # Unreadable installed_plugins.json and known_marketplaces.json (and alone)
     bad_dir = tmp_path / "bad"
     bad_dir.mkdir()
     (bad_dir / "installed_plugins.json").write_text("{broken", encoding="utf-8")
     (bad_dir / "known_marketplaces.json").write_text("{broken", encoding="utf-8")
     bad_idx = load_claude_code_plugin_index(bad_dir)
     assert bad_idx.installed_unreadable is True
+    assert bad_idx.installed == ()
+    assert bad_idx.known_marketplaces == frozenset()
     assert bad_idx.plugin_missing == frozenset({"unreadable"})
     assert bad_idx.server_missing == frozenset({"unreadable"})
     assert bad_idx.hook_missing == frozenset({"unreadable"})
 
-    # Uncached plugin and mismatched installPath record not-looked-at
+    bad_km_only = tmp_path / "bad-km-only"
+    bad_km_only.mkdir()
+    (bad_km_only / "known_marketplaces.json").write_text("{broken", encoding="utf-8")
+    assert load_claude_code_plugin_index(bad_km_only).plugin_missing == frozenset({"unreadable"})
+
+    # Uncached plugin ID alone, and mismatched installPath alone, both record not-looked-at
     unc = tmp_path / "uncached"
     p_c = unc / "cache" / "m" / "p" / "1.0"
     p_c.mkdir(parents=True)
-    _write_json(
-        unc / "installed_plugins.json",
-        {
-            "plugins": {
-                "outside@m": [{"installPath": "/outside/path"}],
-                "p@m": [{"installPath": "/wrong/path"}],
-            }
-        },
-    )
+    _write_json(unc / "installed_plugins.json", {"plugins": {"outside@m": [{"installPath": "/outside/path"}]}})
     unc_idx = load_claude_code_plugin_index(unc)
     assert unc_idx.plugin_missing == frozenset({"not-looked-at"})
     assert unc_idx.server_missing == frozenset({"not-looked-at"})
     assert unc_idx.hook_missing == frozenset({"not-looked-at"})
 
-    # Symlinked cache dir, non-dir cache, unreadable cache entry
+    mismatch = tmp_path / "mismatch"
+    (mismatch / "cache" / "m" / "p" / "1.0").mkdir(parents=True)
+    _write_json(mismatch / "installed_plugins.json", {"plugins": {"p@m": [{"installPath": "/wrong/path"}]}})
+    assert load_claude_code_plugin_index(mismatch).plugin_missing == frozenset({"not-looked-at"})
+
+    # Symlinked cache dir, non-dir cache, symlink before valid entry
     sym_dir = tmp_path / "sym-cache"
     sym_dir.mkdir()
     ext = tmp_path / "ext-cache"
@@ -282,10 +293,14 @@ def test_load_claude_code_plugin_index_and_read_claude_code_plugins_PluginIndex_
     assert load_claude_code_plugin_index(file_cache).plugin_missing == frozenset({"unreadable"})
 
     sym_entry = tmp_path / "sym-entry"
-    (sym_entry / "cache").mkdir(parents=True)
-    (sym_entry / "cache" / "link-mkt").symlink_to(ext)
-    (sym_entry / "cache" / "plain-file").write_text("x", encoding="utf-8")
-    assert load_claude_code_plugin_index(sym_entry).plugin_missing == frozenset({"not-looked-at"})
+    p_valid = sym_entry / "cache" / "z-mkt" / "zp" / "1.0"
+    p_valid.mkdir(parents=True)
+    (sym_entry / "cache" / "a-link").symlink_to(ext)
+    (sym_entry / "cache" / "b-file").write_text("x", encoding="utf-8")
+    _write_json(sym_entry / "installed_plugins.json", {"plugins": {"zp@z-mkt": [{"installPath": str(p_valid)}]}})
+    sym_idx = load_claude_code_plugin_index(sym_entry)
+    assert sym_idx.plugin_missing == frozenset({"not-looked-at"})
+    assert len(sym_idx.installed) == 1
 
     # Separate plugin component gaps: bad .mcp.json, bad hooks.json, symlink/file dirs, max_bytes.
     g_dir = tmp_path / "gaps"
@@ -375,12 +390,15 @@ def test_load_claude_code_plugin_index_and_read_claude_code_plugins_PluginIndex_
     assert "unreadable" in load_claude_code_plugin_index(p_perm).plugin_missing
     monkeypatch.setattr(Path, "lstat", real_lstat)
 
-    # max_bytes cap applied to plugin .mcp.json and hooks.json
+    # max_bytes cap applied to index files and plugin .mcp.json / hooks.json
     cap_dir = tmp_path / "cap"
     p_cap = cap_dir / "cache" / "m" / "pc" / "1"
     _write_json(p_cap / ".mcp.json", {"srv": {"command": "x" * 200}})
     _write_json(p_cap / "hooks" / "hooks.json", {"Stop": [{"hooks": [{"type": "command", "command": "x" * 200}]}]})
     _write_json(cap_dir / "installed_plugins.json", {"plugins": {"pc@m": [{"installPath": str(p_cap)}]}})
+    _write_json(cap_dir / "known_marketplaces.json", {"m": {"pad": "x" * 200}})
+    assert load_claude_code_plugin_index(cap_dir, max_bytes=40).installed_unreadable is True
+    assert "unreadable" in load_claude_code_plugin_index(cap_dir, max_bytes=160).plugin_missing
     cap_res = read_claude_code_plugins(load_claude_code_plugin_index(cap_dir), {"pc@m": True}, max_bytes=160)
     assert cap_res.server_missing == frozenset({"unreadable"})
     assert cap_res.hook_missing == frozenset({"unreadable"})
