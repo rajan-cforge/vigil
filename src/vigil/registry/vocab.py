@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+REGISTRY_VERSION = "2026.12.1"
+"""Written as scan.registry_version. Raised whenever a tier, a flag or an entry changes."""
+
 REASONS = (
     "not-looked-at-needs-consent",
     "not-looked-at-needs-full-disk-access",
