@@ -72,10 +72,15 @@ def test_machine_view_counts_the_key_numbers(tmp_path: Path) -> None:
     items = [spec.example(n) for n in range(1, 7)]
     assert counts["agents"] == sum(1 for item in items if item["record_type"] == "agent")
     assert counts["ai_apps"] == sum(1 for item in items if item["record_type"] == "ai_app")
-    assert counts["running"] == sum(1 for item in items if item["run"]["running"].get("value") == "yes")
+    assert counts["running"]["known"] == sum(1 for item in items if item["run"]["running"].get("value") == "yes")
     in_reach = spec.example(1)["credentials"]["in_reach"]["value"]
-    assert counts["credentials_in_reach"] >= sum(entry["count"] for entry in in_reach)
-    assert counts["act_without_asking"] >= 1
+    assert counts["credentials_in_reach"]["known"] >= sum(entry["count"] for entry in in_reach)
+    assert counts["act_without_asking"]["known"] >= 1
+    for name in ("running", "act_without_asking", "credentials_in_reach"):
+        count = counts[name]
+        expected = str(count["known"]) + (f", and {count['unknown']} unknown" if count["unknown"] else "")
+        assert count["text"] == expected
+        assert bool(count["reasons"]) == bool(count["unknown"])
 
 
 @pytest.mark.unhappy
@@ -156,7 +161,7 @@ def test_machine_view_never_raises_on_hostile_shapes(tmp_path: Path) -> None:
 @pytest.mark.happy
 @pytest.mark.parametrize(
     ("table", "row"),
-    [("REASON_WORDS", "reason"), ("WIDEST_WORDS", "widest_configured"), ("CREDENTIAL_WORDS", "credential kind")],
+    [("REASON_WORDS", "reason"), ("WIDEST_WORDS", "widest_in_force"), ("CREDENTIAL_WORDS", "credential kind")],
 )
 def test_machine_view_has_plain_words_for_every_value_of_its_vocabularies(table: str, row: str) -> None:
     """Every reason, rule group and credential kind the format lists has plain words, and nothing else does."""
@@ -185,7 +190,7 @@ def test_machine_view_counts_no_unrecognised_widest_group_as_acting_without_aski
         "basis": ["settings-file"],
     }
     view = _view(tmp_path, [scan, item])
-    assert view["counts"]["act_without_asking"] == 0
+    assert view["counts"]["act_without_asking"]["known"] == 0
     assert isinstance(view["agents"][0]["without_asking"], str)
 
 
@@ -198,4 +203,81 @@ def test_machine_view_takes_any_record_file_without_raising(value: object) -> No
     item = spec.example(1)
     item["permissions"]["agent"]["widest_configured"]["value"] = value
     view = model.machine_view(RecordFile(scan=spec.example(7), items=(item,)))
-    assert view["counts"]["act_without_asking"] == 0
+    assert view["counts"]["act_without_asking"]["known"] == 0
+
+
+# --- The reviewer's P2s on d98dbdc: what is in force, and no bare number over an unknown part.
+def _agent_view(item: dict) -> dict:
+    from vigil.record import RecordFile
+
+    return model.machine_view(RecordFile(scan=spec.example(7), items=(item,)))
+
+
+def _bypass_session(item: dict) -> dict:
+    for instance in item["run"]["instances"]["value"]:
+        instance["widest_in_force"] = {"value": "bypass-mode", "strength": "exact", "basis": ["process-arguments"]}
+    item["permissions"]["agent"]["widest_configured"]["value"] = "no-allow-rules"
+    return item
+
+
+@pytest.mark.happy
+def test_machine_view_counts_a_session_in_bypass_mode_as_acting_without_asking() -> None:
+    """What is in force decides: bypass mode with no allow rules still acts without asking."""
+    view = _agent_view(_bypass_session(spec.example(1)))
+    assert view["counts"]["act_without_asking"] == {"text": "1", "known": 1, "unknown": 0, "reasons": []}
+    assert view["agents"][0]["without_asking"] == "Anything, in bypass mode"
+
+
+@pytest.mark.happy
+def test_machine_view_takes_the_widest_of_the_sessions_in_force() -> None:
+    """With several sessions, the widest in force is shown, in the format's order."""
+    item = spec.example(1)
+    sessions = item["run"]["instances"]["value"]
+    sessions[0]["widest_in_force"]["value"] = "narrow-rules-only"
+    sessions[1]["widest_in_force"]["value"] = "unrestricted-shell"
+    assert _agent_view(item)["agents"][0]["without_asking"].startswith("Any shell command")
+
+
+@pytest.mark.happy
+def test_machine_view_uses_the_configured_rules_and_starting_mode_of_an_agent_that_is_not_running() -> None:
+    """With no session, what applies at the next start is shown: bypass when that is the starting mode."""
+    item = spec.example(1)
+    item["run"]["instances"] = {"value": [], "strength": "exact", "basis": ["process-table"], "coverage": "complete"}
+    item["permissions"]["agent"]["widest_configured"]["value"] = "no-allow-rules"
+    del (
+        item["permissions"]["agent"]["widest_configured"]["coverage"],
+        item["permissions"]["agent"]["widest_configured"]["missing"],
+    )
+    assert _agent_view(item)["agents"][0]["without_asking"] == "Asks before every action"
+    item["permissions"]["agent"]["starting_mode"] = {"value": "bypass", "strength": "exact", "basis": ["settings-file"]}
+    view = _agent_view(item)
+    assert view["agents"][0]["without_asking"] == "Anything, in bypass mode"
+    assert view["counts"]["act_without_asking"]["known"] == 1
+
+
+@pytest.mark.unhappy
+def test_machine_view_never_shows_a_bare_number_over_an_unknown_part() -> None:
+    """An unknown widest group, running state or credential list makes the count 'N, and M unknown', with reasons."""
+    item = spec.example(1)
+    for instance in item["run"]["instances"]["value"]:
+        instance["widest_in_force"] = {"value": None, "strength": "unknown", "reason": "unreadable"}
+    item["run"]["running"] = {"value": None, "strength": "unknown", "reason": "no-reader"}
+    item["credentials"]["in_reach"] = {"value": None, "strength": "unknown", "reason": "not-looked-at"}
+    counts = _agent_view(item)["counts"]
+    assert counts["act_without_asking"] == {
+        "text": "0, and 1 unknown",
+        "known": 0,
+        "unknown": 1,
+        "reasons": ["could not be read"],
+    }
+    assert counts["running"]["text"] == "0, and 1 unknown" and counts["running"]["reasons"] == ["no reader yet"]
+    assert counts["credentials_in_reach"]["text"] == "0, and 1 unknown"
+    assert counts["credentials_in_reach"]["reasons"] == ["not looked at in this version"]
+
+
+@pytest.mark.unhappy
+def test_machine_view_counts_a_partial_credential_list_as_part_unknown() -> None:
+    """A credential list read in part counts what was found, and the agent it was partial for as unknown."""
+    counts = _agent_view(spec.example(1))["counts"]["credentials_in_reach"]
+    assert counts["unknown"] == 1 and counts["text"].endswith(", and 1 unknown")
+    assert counts["reasons"] == ["not looked at, it needs the user's consent"]
