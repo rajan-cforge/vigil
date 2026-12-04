@@ -39,15 +39,12 @@ def _cipher_prefix(cipher: bytes) -> bytes:
     return base64.b64encode(header + b"\x00")[:encoded_length]
 
 
-_PREFIXES = {_cipher_prefix(cipher): "no-passphrase" if cipher == b"none" else "passphrase" for cipher in _CIPHERS}
-
-
 def _protection(source: BinaryIO) -> str:
     for expected in _BEGIN:
         if source.read(1) != bytes((expected,)):
             raise ValueError("unrecognised OpenSSH armour")
 
-    candidates = _PREFIXES
+    candidates = {_cipher_prefix(cipher): "no-passphrase" if cipher == b"none" else "passphrase" for cipher in _CIPHERS}
     position = 0
     for _ in range(_MAX_ARMORED_HEADER_BYTES):
         character = source.read(1)
