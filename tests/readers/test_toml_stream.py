@@ -67,6 +67,7 @@ def test_scan_toml_emits_only_canonical_fields_and_allowlisted_literals(tmp_path
         (("sandbox_workspace_write", "network_access"), True),
     ]
     assert facts[1].groups == facts[2].groups == facts[3].groups
+    assert [fact.line for fact in facts] == [1, 2, 3, 6, 12]
     assert [fact.form for fact in facts] == ["string", "header", "bare", "string", "bare"]
     assert "invented" not in repr(facts)
 
@@ -130,6 +131,10 @@ def test_scan_toml_refuses_links_and_nonregular_files(tmp_path):
         b"a = '''some ' literal'''\n",
         b'a = """a\\ \r\n \n  b"""\n',
         b"[[array.example]]\na = 1\n[[array.example]]\na = 2\n",
+        b"n = [\n  1 # invented\n ,\n 2 ,\n]\n",
+        b"depth = " + b"[" * 32 + b"0" + b"]" * 32,
+        'opaque = "\t\u0080\u07ff\u0800\uffff\U00010000\U0010ffff"'.encode("utf-8"),
+        rb'opaque = "\u00ff\uE000"',
     ],
 )
 def test_scan_toml_skips_well_formed_opaque_values(tmp_path, body):
@@ -153,12 +158,69 @@ def test_scan_toml_skips_well_formed_opaque_values(tmp_path, body):
         b"[repeated]\n[repeated]",
         b"k." * 32 + b"end = true",
         b'ignored = "' + "ø".encode()[:-1] + b'"',
+        b'a = "\x00"',
+        b'a = "\x7f"',
+        b'a = "\x80"',
+        b'a = "\xc1\x80"',
+        b'a = "\xf5\x80\x80\x80"',
+        rb'a = "\udfff"',
+        rb'a = "\uXXFF"',
+        b'"' * 3 + b"opaque" + b'"' * 3 + b" = 1",
+        b"a = " + b'"' * 3 + b"opaque" + b'"' * 6,
+        b"[sandbox_mode]\n[sandbox_mode]",
+        b"x = 1.2.3",
+        b"x = 0x",
+        b"x = 1_",
+        b"x = 1e+",
+        b"x = -0x1",
+        b"x = 010",
     ],
 )
 def test_scan_toml_rejects_opaque_values_with_invalid_framing(tmp_path, body):
     file = tmp_path / "fixture.toml"
     file.write_bytes(body)
     assert scan_toml(file, _FIELDS) == ("unreadable", ())
+
+
+@pytest.mark.happy
+def test_scan_toml_decodes_allowlisted_multiline_values_and_opaque_groups(tmp_path):
+    from hashlib import sha256
+
+    file = tmp_path / "fixture.toml"
+    file.write_bytes(
+        b'mcp_servers."sandbox_mode".enabled = false\r\n'
+        b'mcp_servers."sandbox_mode".oauth.client_secret = true\n'
+        b'one = """a"b""c"""\n'
+        b'two = """a"""""\n'
+        b'three = """hello\\\r\n world\\u0021"""\n'
+        b"four = true\n"
+    )
+    fields = {
+        **_FIELDS,
+        ("one",): frozenset({'a"b""c'}),
+        ("two",): frozenset({'a""'}),
+        ("three",): frozenset({"helloworld!"}),
+        ("four",): frozenset({False}),
+    }
+    status, facts = scan_toml(file, fields)
+    assert status == "read"
+    assert [fact.line for fact in facts] == [1, 2, 3, 4, 5, 7]
+    assert [fact.value for fact in facts] == [False, None, 'a"b""c', 'a""', "helloworld!", None]
+    assert facts[0].groups == facts[1].groups == (sha256(b"sandbox_mode").digest(),)
+
+
+@pytest.mark.happy
+def test_scan_toml_allows_exact_read_budget(tmp_path, monkeypatch):
+    from vigil.readers import _toml_stream
+
+    file = tmp_path / "fixture.toml"
+    contents = b"mcp_servers.demo.enabled = true"
+    file.write_bytes(contents)
+    monkeypatch.setattr(_toml_stream, "_MAX_BYTES", len(contents))
+    status, facts = scan_toml(file, _FIELDS)
+    assert status == "read"
+    assert len(facts) == 1
+    assert facts[0].value is True
 
 
 @pytest.mark.unhappy
