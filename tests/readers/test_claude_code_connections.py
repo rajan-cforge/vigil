@@ -283,7 +283,7 @@ def test_read_claude_code_connections_servers_hooks_and_plugins_validate_as_reco
     record["connections"]["tool_servers"] = result["connections.tool_servers"]
     record["connections"]["hooks"] = result["connections.hooks"]
     record["connections"]["plugins"] = result["connections.plugins"]
-    assert validate_line(json.dumps(record)) == []
+    assert validate_line(json.dumps(record), known_server_names=("playwright",)) == []
 
 
 @pytest.mark.happy
