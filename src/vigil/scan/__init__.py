@@ -202,7 +202,10 @@ def write_scan(
         readers.setdefault(name, dict(_NOT_LOOKED_AT))
     agent_fields = {agent.id: _item_fields(entries[agent.id], agent, found[agent.id]) for agent in installed}
     seconds = max(0, int(time.monotonic() - started))
-    record_machine = {key: machine.get(key) for key in ("hardware_uuid", "user_id", "now")}
+    identity = ("serial_number", "host_name", "account_name")
+    record_machine = {key: machine.get(key) for key in ("hardware_uuid", "user_id", "now", *identity)}
+    named = all(isinstance(machine.get(key), str) and machine.get(key) for key in identity)
+    readers["machine-identity"] = dict(_RAN) if named else dict(_FAILED)
     record_machine["registry"] = _registry_mapping()
     try:
         return write_record(
