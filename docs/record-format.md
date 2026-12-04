@@ -444,7 +444,7 @@ vigil scan --omit project-paths,server-names
 
 A name that is left out but whose field the record needs is written `[omitted]`; it is not numbered, so
 with `project-paths` omitted two projects' rule sets cannot be told apart. Machine identity has no
-`--omit` name. Revision 1's `hosts` is removed: a scan that runs once and reads no traffic has no source
+`--omit` name. Omitting `project-paths` or `profile-names` omits `evidence` too, whose files carry them. Revision 1's `hosts` is removed: a scan that runs once and reads no traffic has no source
 for hosts contacted.
 
 - A fleet sets the list once in a managed-preferences domain delivered by its
