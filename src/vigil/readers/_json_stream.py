@@ -36,6 +36,16 @@ _SIMPLE_ESCAPES = {
     114: "\r",
     116: "\t",
 }
+_WRAPPER_VALUE_FLAGS: dict[str, tuple[str, ...]] = {
+    "sudo": ("-u", "-g", "-C", "-D", "-h", "-p", "-r", "-t", "-T", "-U"),
+    "env": ("-u", "-C", "-S", "-P"),
+    "exec": ("-a",),
+    "command": (),
+    "nice": ("-n",),
+    "timeout": ("-k", "-s", "--kill-after", "--signal"),
+    "nohup": (),
+}
+_WRAPPERS = tuple(_WRAPPER_VALUE_FLAGS)
 _T = TypeVar("_T")
 
 
@@ -264,28 +274,132 @@ class JsonStream:
             return None
         return dt.astimezone(UTC).date().isoformat()
 
-    def match_command_program(self, programs: Collection[str]) -> str | None:
-        """Match the first program basename of a JSON command string without keeping other text."""
+    def match_command_programs(self, programs: Collection[str]) -> tuple[str, ...]:
+        """Match declared program basenames across every shell segment past assignments and wrappers."""
         if self._next() != 34:
             raise BadJson
         all_progs = tuple(programs)
-        ch = self._next_string_char()
-        while ch is not None and ch in " \t\r\n":
-            ch = self._next_string_char()
-        candidates = all_progs
-        pos = 0
-        while ch is not None and ch not in " \t\r\n;|&()":
+        all_names = all_progs + _WRAPPERS
+        matches: list[str] = []
+        segment_done = False
+        wrapper: str | None = None
+        opts_done = False
+        skip_next = False
+        need_duration = False
+        in_token = False
+        token_pos = 0
+        name_cands: tuple[str, ...] = all_names
+        name_pos = 0
+        flag_cands: tuple[str, ...] = ()
+        starts_dash = False
+        assign_state = 0
+
+        def reset_token() -> None:
+            nonlocal in_token, token_pos, name_cands, name_pos, flag_cands, starts_dash, assign_state
+            in_token = False
+            token_pos = 0
+            name_cands = all_names
+            name_pos = 0
+            flag_cands = ("--",) + _WRAPPER_VALUE_FLAGS[wrapper] if wrapper is not None and not opts_done else ()
+            starts_dash = False
+            assign_state = 0
+
+        def reset_segment() -> None:
+            nonlocal segment_done, wrapper, opts_done, skip_next, need_duration
+            segment_done = False
+            wrapper = None
+            opts_done = False
+            skip_next = False
+            need_duration = False
+            reset_token()
+
+        def feed(ch: str) -> None:
+            nonlocal in_token, token_pos, name_cands, name_pos, flag_cands, starts_dash, assign_state
+            if segment_done:
+                return
+            in_token = True
+            if token_pos == 0:
+                starts_dash = ch == "-"
+                assign_state = 1 if (ch.isalpha() or ch == "_") else 3
+            elif assign_state == 1:
+                if ch == "=":
+                    assign_state = 2
+                elif not (ch.isalnum() or ch == "_"):
+                    assign_state = 3
+            if flag_cands:
+                flag_cands = tuple(f for f in flag_cands if token_pos < len(f) and f[token_pos] == ch)
+            token_pos += 1
             if ch == "/":
-                candidates = all_progs
-                pos = 0
+                name_cands = all_names
+                name_pos = 0
             else:
-                if candidates:
-                    candidates = tuple(p for p in candidates if pos < len(p) and p[pos] == ch)
-                pos += 1
-            ch = self._next_string_char()
-        if ch is not None:
-            self._drain_string()
-        return next((p for p in candidates if len(p) == pos), None)
+                if name_cands:
+                    name_cands = tuple(n for n in name_cands if name_pos < len(n) and n[name_pos] == ch)
+                name_pos += 1
+
+        def finish_token() -> None:
+            nonlocal segment_done, wrapper, opts_done, skip_next, need_duration
+            if not in_token:
+                return
+            if skip_next:
+                skip_next = False
+            elif wrapper is not None and not opts_done and starts_dash:
+                exact_flag = next((f for f in flag_cands if len(f) == token_pos), None)
+                if exact_flag == "--":
+                    opts_done = True
+                elif exact_flag is not None:
+                    skip_next = True
+            elif assign_state == 2:
+                pass
+            elif need_duration:
+                need_duration = False
+                wrapper = None
+                opts_done = False
+            else:
+                exact = next((n for n in name_cands if len(n) == name_pos), None)
+                if exact in _WRAPPER_VALUE_FLAGS:
+                    wrapper = exact
+                    opts_done = False
+                    need_duration = exact == "timeout"
+                else:
+                    if exact is not None:
+                        matches.append(exact)
+                    segment_done = True
+            reset_token()
+
+        quote = ""
+        escaped = False
+        while (ch := self._next_string_char()) is not None:
+            if escaped:
+                escaped = False
+                feed(ch)
+            elif quote == "'":
+                if ch == "'":
+                    quote = ""
+                else:
+                    feed(ch)
+            elif quote == '"':
+                if ch == '"':
+                    quote = ""
+                elif ch == "\\":
+                    escaped = True
+                else:
+                    feed(ch)
+            elif ch == "\\":
+                escaped = True
+            elif ch in ("'", '"'):
+                quote = ch
+                if not segment_done:
+                    in_token = True
+            elif ch in ";|&\n(":
+                finish_token()
+                reset_segment()
+            elif ch in " \t\r)":
+                finish_token()
+            else:
+                feed(ch)
+        finish_token()
+        return tuple(matches)
 
     def match_path_markers(self, markers: Collection[str]) -> str | None:
         """Match any lower-case path-segment marker in a JSON path string without buffering text."""
