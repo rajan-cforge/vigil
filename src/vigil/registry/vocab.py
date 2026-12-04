@@ -40,6 +40,22 @@ FEATURES = (
     "macos-program",
     "app-declarations",
     "single-mode",
+    "agent-settings",
+    "bypass-mode",
+    "projects",
+    "shared-settings",
+    "trusted-projects",
+    "undocumented-settings",
+    "browser-access",
+    "extension-permissions",
+    "credentials-in-settings",
+    "tool-servers",
+    "hooks",
+    "plugins",
+    "native-messaging-host",
+    "native-messaging-peer",
+    "remote-control",
+    "transcripts",
 )
 """Registry feature keys: each brings fixed fields into the record ("Registry features")."""
 
