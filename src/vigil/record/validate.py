@@ -320,6 +320,10 @@ def _scalar(path: str, node: object, line: dict) -> list[str]:
     if row and node is not None and not in_vocabulary(row, node):
         problems.append(f"{path}: not a value of the {row} vocabulary")
     shape = _SHAPES.get(path)
+    omitted = _dig(line, "disclosure.omitted")
+    hidden = isinstance(node, str) and (node.split(":")[-1] == "[omitted]" or node in ("managed", "user", "user-local"))
+    if path in _PATHS and isinstance(omitted, list) and "project-paths" in omitted and not hidden:
+        problems.append(f"{path}: [omitted] when project-paths is omitted")
     if shape and not _unknown_answer_value(line, path, node):
         if not (isinstance(node, str) and shape.fullmatch(node)):
             problems.append(f"{path}: not of the documented shape")

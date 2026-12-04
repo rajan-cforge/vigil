@@ -203,6 +203,8 @@ def _servers(line: dict, omitted: list) -> list[str]:
     for server in _maps(_dig(line, "connections.tool_servers.value")):
         if not isinstance(server.get("name"), str):
             problems.append("connections.tool_servers.value[].name: a name is text")
+        if "server-names" in omitted and server.get("name") != "[omitted]":
+            problems.append("connections.tool_servers.value[].name: [omitted] when server-names is omitted")
         if "program" in server and "server-programs" in omitted:
             problems.append("connections.tool_servers.value[].program: present although server-programs is omitted")
         program = server.get("program")
