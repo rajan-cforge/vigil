@@ -821,3 +821,13 @@ def test_write_record_refuses_the_item_whose_fields_cannot_have_evidence_left_ou
     """With omit=["evidence"], a field too deep or cyclic to copy refuses its item, not the file."""
     lines = _lines(_write(product, tmp_path, [_broken(2, "install.copies", value), _agent(1)], omit=["evidence"]))
     assert lines[0]["item_refused"] == [_agent(2)[0]] and lines[0]["item_count"] == 1
+
+
+@pytest.mark.unhappy
+def test_write_record_writes_the_items_after_one_that_cannot_have_evidence_left_out(
+    product: Product, tmp_path: Path
+) -> None:
+    """The refused item sorts first; the items after it are still written."""
+    broken = _broken(3, "install.copies", _deep(100_000))
+    lines = _lines(_write(product, tmp_path, [broken, _agent(1), _agent(2)], omit=["evidence"]))
+    assert lines[0]["item_refused"] == [broken[0]] and lines[0]["item_count"] == 2
