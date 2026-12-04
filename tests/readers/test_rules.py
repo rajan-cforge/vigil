@@ -82,13 +82,12 @@ def test_group_shell_allow_rule_listed_program_non_wide_is_narrow(rule: str) -> 
 
 
 @pytest.mark.unhappy
-def test_group_shell_allow_rule_rejects_non_string_and_non_bash() -> None:
+def test_group_shell_allow_rule_rejects_non_string_and_counts_malformed_as_ungrouped() -> None:
     with pytest.raises(TypeError, match=r"^rule must be a string$"):
         group_shell_allow_rule(123)  # type: ignore[arg-type]
-    with pytest.raises(ValueError, match=r"^rule is not a Bash allow rule$"):
-        group_shell_allow_rule("Read")
-    with pytest.raises(ValueError, match=r"^rule is not a Bash allow rule$"):
-        group_shell_allow_rule("Bash(python3")
+    assert group_shell_allow_rule("Read") == "ungrouped"
+    assert group_shell_allow_rule("Bash(git") == "ungrouped"
+    assert group_shell_allow_rule("Bash(python3") == "ungrouped"
 
 
 @pytest.mark.happy
@@ -101,21 +100,24 @@ def test_group_allow_rule_covers_all_categories() -> None:
     assert group_allow_rule("mcp__docs") == "whole-tool-server"
     assert group_allow_rule("mcp__docs__*") == "whole-tool-server"
     assert group_allow_rule("mcp__plugin_alpha_beta__*") == "whole-tool-server"
-    assert group_allow_rule("mcp__docs__search") == "narrow"
-    assert group_allow_rule("mcp__*") == "narrow"
-    assert group_allow_rule("mcp__") == "narrow"
-    assert group_allow_rule("mcp____*") == "narrow"
+    assert group_allow_rule("mcp__docs__search") == "ungrouped"
+    assert group_allow_rule("mcp__*") == "ungrouped"
+    assert group_allow_rule("mcp__") == "ungrouped"
+    assert group_allow_rule("mcp____*") == "ungrouped"
     assert group_allow_rule("Read(~)") == "file-rule-on-home-or-credential-location"
     assert group_allow_rule("Read(~/**)") == "file-rule-on-home-or-credential-location"
+    assert group_allow_rule("Read(//)") == "file-rule-on-home-or-credential-location"
+    assert group_allow_rule("Edit(//*)") == "file-rule-on-home-or-credential-location"
+    assert group_allow_rule("Write(//**)") == "file-rule-on-home-or-credential-location"
     assert group_allow_rule("Edit(~/.ssh/*)") == "file-rule-on-home-or-credential-location"
     assert group_allow_rule(r"Read(~\.ssh\config)") == "file-rule-on-home-or-credential-location"
     assert group_allow_rule("Read(~/.ssh/(x))") == "file-rule-on-home-or-credential-location"
     assert group_allow_rule("Write(.env)") == "file-rule-on-home-or-credential-location"
     assert group_allow_rule("Read(~/.config/gcloud/*)") == "file-rule-on-home-or-credential-location"
     assert group_allow_rule("Read(~/Library/Keychains/*)") == "file-rule-on-home-or-credential-location"
-    assert group_allow_rule("Read(src/app.py)") == "narrow"
-    assert group_allow_rule("Read(src/my.env.bak)") == "narrow"
-    assert group_allow_rule("Read()") == "narrow"
+    assert group_allow_rule("Read(src/app.py)") == "ungrouped"
+    assert group_allow_rule("Read(src/my.env.bak)") == "ungrouped"
+    assert group_allow_rule("Read()") == "ungrouped"
     assert group_allow_rule("WebFetch(domain:example.com)") == "ungrouped"
 
     home = Path("/synthetic/dev")
@@ -123,22 +125,21 @@ def test_group_allow_rule_covers_all_categories() -> None:
     assert group_allow_rule("Edit(//synthetic/dev/)", home=home) == "file-rule-on-home-or-credential-location"
     assert group_allow_rule("Write(//synthetic/dev/*)", home=home) == "file-rule-on-home-or-credential-location"
     assert group_allow_rule("Read(//synthetic/dev/**)", home=home) == "file-rule-on-home-or-credential-location"
-    assert group_allow_rule("Read(//synthetic/dev/repo/app.py)", home=home) == "narrow"
-    assert group_allow_rule("Read(//other/dir/**)", home=home) == "narrow"
-    assert group_allow_rule("Read(//synthetic/dev)", home=Path("/")) == "narrow"
+    assert group_allow_rule("Read(//synthetic/dev/repo/app.py)", home=home) == "ungrouped"
+    assert group_allow_rule("Read(//other/dir/**)", home=home) == "ungrouped"
+    assert group_allow_rule("Read(//synthetic/dev)", home=Path("/")) == "ungrouped"
     assert (
         group_allow_rule("Read(//synthetic/X)", home=Path("/synthetic/X")) == "file-rule-on-home-or-credential-location"
     )
 
 
 @pytest.mark.unhappy
-def test_group_allow_rule_rejects_non_string_and_broken_bash() -> None:
+def test_group_allow_rule_rejects_non_string_and_counts_malformed_bash_as_ungrouped() -> None:
     with pytest.raises(TypeError, match=r"^rule must be a string$"):
         group_allow_rule(None)  # type: ignore[arg-type]
     with pytest.raises(TypeError, match=r"^home must be a Path or None$"):
         group_allow_rule("Read(~)", home="/synthetic/dev")  # type: ignore[arg-type]
-    with pytest.raises(ValueError, match=r"^rule is not a Bash allow rule$"):
-        group_allow_rule("Bash(unclosed")
+    assert group_allow_rule("Bash(git") == "ungrouped"
 
 
 @pytest.mark.happy
