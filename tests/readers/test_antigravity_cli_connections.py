@@ -128,6 +128,7 @@ def test_read_antigravity_cli_connections_reads_global_workspace_plugins_and_val
                 "SessionStart": [{"hooks": [{"type": "command", "command": "true"}]}],
                 "PreToolUse": [{"type": "command"}],
                 "CustomHook": [{"hooks": [{"type": "http"}]}],
+                "Notification": [],
             },
             "meta": "x",
         },
@@ -141,8 +142,10 @@ def test_read_antigravity_cli_connections_reads_global_workspace_plugins_and_val
     p1 = g_plugins / "my-plug"
     (p1 / "skills" / "s1").mkdir(parents=True)
     (p1 / "skills" / "s1" / "SKILL.md").write_text("# s", encoding="utf-8")
+    (p1 / "skills" / "empty-skill").mkdir(parents=True)
     (p1 / "agents").mkdir(parents=True)
     (p1 / "agents" / "a1.md").write_text("# a", encoding="utf-8")
+    (p1 / "agents" / "ignore.txt").write_text("txt", encoding="utf-8")
     (p1 / "commands").mkdir(parents=True)
     (p1 / "commands" / "c1.md").write_text("# c", encoding="utf-8")
     _write_json(p1 / "mcp_config.json", {"mcpServers": {"plug-srv": {"command": "node"}}})
@@ -360,8 +363,11 @@ def test_read_antigravity_cli_connections_bad_inputs_symlinks_fifo_permissions_a
     ws = tmp_path / "ws-gap"
     p_dir = ws / ".agents" / "plugins"
     bad_p = p_dir / "p-bad"
+    bad_p.mkdir(parents=True)
     (bad_p / "skills").symlink_to(ext)
     (bad_p / "agents").write_text("not dir", encoding="utf-8")
+    (bad_p / "commands").mkdir()
+    (bad_p / "commands" / "sym.md").symlink_to(ext)
     (bad_p / "mcp_config.json").write_text("{broken", encoding="utf-8")
     (bad_p / "hooks.json").write_text("{broken", encoding="utf-8")
     (p_dir / "sym-plug").symlink_to(ext)
@@ -389,12 +395,12 @@ def test_read_antigravity_cli_connections_bad_inputs_symlinks_fifo_permissions_a
     real_lstat = Path.lstat
     real_iterdir = Path.iterdir
 
-    def deny_lstat(self: Path) -> os.stat_result:
-        if self in (perm / "p1" / "commands", child):
+    def deny_dir_lstat(self: Path) -> os.stat_result:
+        if self == perm / "p1" / "commands":
             raise PermissionError("denied")
         return real_lstat(self)
 
-    monkeypatch.setattr(Path, "lstat", deny_lstat)
+    monkeypatch.setattr(Path, "lstat", deny_dir_lstat)
     pr = read_antigravity_cli_connections(
         global_mcp_path=tmp_path / "no-m.json",
         global_hooks_path=tmp_path / "no-h.json",
@@ -402,6 +408,21 @@ def test_read_antigravity_cli_connections_bad_inputs_symlinks_fifo_permissions_a
         project_dirs=[],
     )
     assert pr["connections.plugins"]["missing"] == ["unreadable"]
+    monkeypatch.setattr(Path, "lstat", real_lstat)
+
+    def deny_child_lstat(self: Path) -> os.stat_result:
+        if self == child:
+            raise PermissionError("denied")
+        return real_lstat(self)
+
+    monkeypatch.setattr(Path, "lstat", deny_child_lstat)
+    pr_c = read_antigravity_cli_connections(
+        global_mcp_path=tmp_path / "no-m.json",
+        global_hooks_path=tmp_path / "no-h.json",
+        global_plugins_dir=perm,
+        project_dirs=[],
+    )
+    assert pr_c["connections.plugins"]["missing"] == ["unreadable"]
     monkeypatch.setattr(Path, "lstat", real_lstat)
 
     def deny_iterdir(self: Path):
