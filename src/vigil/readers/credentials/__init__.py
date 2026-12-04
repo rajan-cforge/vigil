@@ -37,10 +37,7 @@ def _file_metadata(path: Path) -> _Observation:
     return (None, reason) if parent is None else _metadata(path, directory=False)
 
 
-def _login_evidence(home: Path | None) -> Iterator[_Observation]:
-    if home is None:
-        yield None, "not-looked-at"
-        return
+def _login_evidence(home: Path) -> Iterator[_Observation]:
     directory, reason = _metadata(home, directory=True)
     if directory is None:
         yield None, reason
@@ -55,6 +52,8 @@ def _unknown(reason: str) -> dict[str, object]:
 
 def read_credentials_in_reach(home: Path | None) -> dict[str, dict[str, object]]:
     """Count documented agent login files under the scan's supplied home."""
+    if home is None:
+        return {_FIELD: _unknown("not-looked-at")}
     missing = {"no-reader"}  # Other record-format credential kinds have no inventory here.
     inspected = False
     counted: set[tuple[int, int]] = set()
