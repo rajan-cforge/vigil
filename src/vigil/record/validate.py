@@ -172,11 +172,13 @@ _SHOWN_KEYS = (
     _FIELD_KEYS | _TABLE_KEYS | _EXTRA_KEYS | set(VOCABULARIES["rule group"]) | set(VOCABULARIES["tool-use kind"])
 )
 """Keys a problem may name: format fields and vocabulary words. Any other key is shown as *."""
-_SINGLE_VALUE = frozenset({*_FIELDS, *_SHAPES, *_YES_NO, *_DATES, *_DERIVED_IDS, "exposure.listening.value[].port"})
-_SINGLE_VALUE |= {"credentials.in_reach.value[].count"}
+_SINGLE_VALUE = frozenset(
+    {*_FIELDS, *_SHAPES, *_YES_NO, *_DATES, *_DERIVED_IDS, "exposure.listening.value[].port"}
+    | {"credentials.in_reach.value[].count"}
+)
+"""Fields that hold one value; a list or a map there is reported."""
 _MAY_BE_UNKNOWN = frozenset({"credentials.in_reach.value[].protection", "credentials.in_reach.value[].loaded_in_agent"})
 """Entry fields that may be an unknown answer in place of their plain value ('Composite answers')."""
-"""Fields that hold one value; a list or a map there is reported."""
 
 
 def _walk(root: object) -> Iterator[tuple[str, object, int]]:

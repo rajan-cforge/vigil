@@ -118,7 +118,7 @@ VOCABULARIES: Mapping[str, tuple[str, ...]] = MappingProxyType(
 _PROGRAM_WORDS = {
     "unrestricted-shell": ("Bash Bash(*) Bash(:*) Bash(**)"),
     "interpreter-or-shell": ("bash sh zsh fish python python3 node ruby perl osascript env deno bun php"),
-    "runs-other-commands": ("xargs awk eval exec watch time nohup timeout make just parallel git"),
+    "runs-other-commands": ("xargs awk eval exec watch time nohup timeout nice command make just parallel git"),
     "package-runner-or-installer": ("npx npm pnpm yarn pip pip3 pipx uv uvx brew cargo go gem bunx"),
     "cloud-cluster-or-source-control": ("aws gcloud az kubectl helm terraform gh docker podman gsutil bq psql mysql"),
     "destructive-privileged-or-network": ("rm sudo curl wget ssh scp rsync nc chmod chown dd kill pkill mv"),
