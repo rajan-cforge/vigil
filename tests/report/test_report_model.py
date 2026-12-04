@@ -171,3 +171,31 @@ def test_machine_view_shows_a_whole_answer_the_reader_replaced_as_invalid(tmp_pa
     item = spec.example(1)
     item["run"]["running"]["strength"] = "certain"
     assert _view(tmp_path, [spec.example(7), item])["agents"][0]["status"] == "Invalid value"
+
+
+@pytest.mark.unhappy
+def test_machine_view_counts_no_unrecognised_widest_group_as_acting_without_asking(tmp_path: Path) -> None:
+    """At a newer minor version an unrecognised widest group is kept as a marker; it is shown, and not counted."""
+    scan, item = spec.example(7), spec.example(1)
+    for line in (scan, item):
+        line["format"] = "vigil.record/1.2"
+    item["permissions"]["agent"]["widest_configured"] = {
+        "value": "teleporter",
+        "strength": "exact",
+        "basis": ["settings-file"],
+    }
+    view = _view(tmp_path, [scan, item])
+    assert view["counts"]["act_without_asking"] == 0
+    assert isinstance(view["agents"][0]["without_asking"], str)
+
+
+@pytest.mark.unhappy
+@pytest.mark.parametrize("value", [{"vigil_reader": "unrecognised value", "value": "x"}, ["x"], 7])
+def test_machine_view_takes_any_record_file_without_raising(value: object) -> None:
+    """machine_view is public: a RecordFile built by hand with a widest group of any type is shown, never raised on."""
+    from vigil.record import RecordFile
+
+    item = spec.example(1)
+    item["permissions"]["agent"]["widest_configured"]["value"] = value
+    view = model.machine_view(RecordFile(scan=spec.example(7), items=(item,)))
+    assert view["counts"]["act_without_asking"] == 0
