@@ -1,0 +1,361 @@
+"""write_scan on a fixture machine: discovery, run-state and the Claude Code reader, written through write_record.
+
+Every location is the caller's: a home, application and Homebrew folders in a temporary folder, a managed-settings
+path that does not exist, project folders, and process and launchd snapshots given as data. The real snapshot
+functions are made to fail if anything calls them.
+"""
+
+from __future__ import annotations
+
+import json
+import uuid
+from pathlib import Path
+
+import pytest
+
+from vigil import runstate, scan
+from vigil.discovery import Roots
+from vigil.record import validate_line
+from vigil.registry import KNOWN_AGENTS, REGISTRY_VERSION
+from vigil.runstate import ProcessInfo
+
+HARDWARE_UUID = "0A1B2C3D-4E5F-4A6B-8C7D-9E0F1A2B3C4D"
+USER_ID = 502
+NOW = 1_796_000_000
+SELF_PID = 99
+MARKER = "zq-machine-marker"
+
+
+@pytest.fixture(autouse=True)
+def _no_real_machine(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The scan takes its snapshots from the caller; calling the real ones fails the test."""
+
+    def refused() -> None:
+        raise AssertionError("write_scan read the real machine")
+
+    monkeypatch.setattr(runstate, "snapshot_processes", refused)
+    monkeypatch.setattr(runstate, "snapshot_launchd_pids", refused)
+    monkeypatch.setattr(uuid, "uuid4", lambda: uuid.UUID("3f6c1d0e-0000-4000-8000-000000000001"))
+
+
+def _plant(tmp_path: Path, allow: list[str] | None = None, mode: str | None = None) -> tuple[dict, Path]:
+    """Return a machine mapping with Claude Code installed under a fixture home, and the path of its program."""
+    home = tmp_path / f"home-{MARKER}"
+    program = home / ".local" / "share" / "claude" / "versions" / "2.1.3"
+    program.parent.mkdir(parents=True)
+    program.write_bytes(b"\x00")
+    permissions: dict[str, object] = {"allow": allow if allow is not None else ["Bash(git status)"]}
+    if mode is not None:
+        permissions["defaultMode"] = mode
+    (home / ".claude").mkdir()
+    (home / ".claude" / "settings.json").write_text(json.dumps({"permissions": permissions}), encoding="utf-8")
+    (tmp_path / "Applications").mkdir()
+    machine = {
+        "hardware_uuid": HARDWARE_UUID,
+        "user_id": USER_ID,
+        "now": NOW,
+        "self_pid": SELF_PID,
+        "os_version": "27.1",
+        "arch": "arm64",
+        "tool_version": "0.1.0",
+        "roots": Roots(home=home, applications=(tmp_path / "Applications",), brew=tmp_path / "brew"),
+        "project_dirs": [],
+        "claude_code_managed_settings": tmp_path / "no-managed" / "managed-settings.json",
+        "processes": (
+            ProcessInfo(1, 0, 0, None),
+            ProcessInfo(SELF_PID, 1, USER_ID, "/usr/bin/python3"),
+            ProcessInfo(500, 1, USER_ID, str(program), NOW - 60),
+        ),
+        "launchd_pids": {},
+    }
+    return machine, program
+
+
+def _scan(tmp_path: Path, machine: dict, **options: object) -> list[dict]:
+    out = tmp_path / "out"
+    out.mkdir(exist_ok=True)
+    path = scan.write_scan(machine, out, **options)
+    return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+
+
+def _item(lines: list[dict], uid: str) -> dict:
+    found = [line for line in lines[1:] if line["ai_agent"]["uid"] == uid]
+    assert len(found) == 1, [line["ai_agent"]["uid"] for line in lines[1:]]
+    return found[0]
+
+
+# --- write_scan: what it writes, and the headline answers end to end.
+@pytest.mark.happy
+def test_write_scan_writes_one_valid_line_for_each_agent_found(tmp_path: Path) -> None:
+    """Claude Code is found, running and read; every line passes validate_line and nothing is refused."""
+    machine, _program = _plant(tmp_path)
+    lines = _scan(tmp_path, machine)
+    assert lines[0]["record_type"] == "scan" and lines[0]["item_refused"] == []
+    item = _item(lines, "claude-code")
+    assert item["run"]["running"]["value"] == "yes"
+    assert item["ai_agent"]["version"] == "2.1.3"
+    for line in lines:
+        assert validate_line(json.dumps(line)) == []
+
+
+@pytest.mark.happy
+@pytest.mark.parametrize(
+    ("allow", "mode", "widest", "default_mode"),
+    [
+        (["Bash(*)"], None, "unrestricted-shell", "not-set"),
+        (["Read(~/.ssh/**)"], None, "file-rule-on-home-or-credential-location", "not-set"),
+        (["Bash(git status)"], "bypassPermissions", "narrow-rules-only", "bypass"),
+        ([], None, "no-allow-rules", "not-set"),
+    ],
+    ids=["any-shell-command", "credential-folder", "bypass-mode", "no-allow-rules"],
+)
+def test_write_scan_carries_the_headline_answers_from_the_settings(
+    tmp_path: Path, allow: list[str], mode: str | None, widest: str, default_mode: str
+) -> None:
+    """A planted rule or mode reaches the written line: widest_configured and the user rule set's mode."""
+    machine, _program = _plant(tmp_path, allow, mode)
+    agent = _item(_scan(tmp_path, machine), "claude-code")["permissions"]["agent"]
+    assert agent["widest_configured"]["value"] == widest
+    user_set = [entry for entry in agent["rule_sets"]["value"] if entry["scope"] == "user"]
+    assert user_set[0]["default_mode"] == default_mode
+
+
+@pytest.mark.happy
+def test_write_scan_names_the_registry_version_and_the_machine_facts(tmp_path: Path) -> None:
+    """The scan record carries the registry version, the tool version, macOS, its version and architecture."""
+    machine, _program = _plant(tmp_path)
+    first = _scan(tmp_path, machine)[0]
+    assert first["scan"]["registry_version"] == REGISTRY_VERSION
+    assert first["scan"]["tool_version"] == "0.1.0"
+    assert (first["machine"]["os"], first["machine"]["os_version"], first["machine"]["arch"]) == (
+        "macOS",
+        "27.1",
+        "arm64",
+    )
+    assert set(first["scan_coverage"]["readers"]) == {"install-identity", "processes", "agent-settings"}
+    assert all(reader == {"state": "ran"} for reader in first["scan_coverage"]["readers"].values())
+
+
+@pytest.mark.happy
+def test_write_scan_lists_what_it_looked_for_and_did_not_find(tmp_path: Path) -> None:
+    """not_installed holds every registry entry discovery found absent, as a checked fact."""
+    machine, _program = _plant(tmp_path)
+    first = _scan(tmp_path, machine)[0]
+    absent = first["not_installed"]
+    assert "claude-code" not in absent["value"] and "cursor" in absent["value"]
+    assert absent["value"] == sorted(absent["value"]) and absent["coverage"] == "complete"
+
+
+@pytest.mark.happy
+def test_write_scan_passes_the_callers_project_folders_in_their_order(tmp_path: Path) -> None:
+    """Projects are numbered in the order the caller gives them."""
+    machine, _program = _plant(tmp_path)
+    folders = []
+    for name, rule in (("zeta", "Bash(*)"), ("alpha", "Bash(git status)")):
+        folder = tmp_path / name / ".claude"
+        folder.mkdir(parents=True)
+        (folder / "settings.json").write_text(json.dumps({"permissions": {"allow": [rule]}}), encoding="utf-8")
+        folders.append(tmp_path / name)
+    machine["project_dirs"] = folders
+    agent = _item(_scan(tmp_path, machine), "claude-code")["permissions"]["agent"]
+    p1 = [entry for entry in agent["rule_sets"]["value"] if entry.get("project") == "p1"]
+    assert p1[0]["groups"] == {"unrestricted-shell": 1}
+    assert agent["projects"]["value"] == {"known": 2, "read": 2}
+
+
+@pytest.mark.happy
+def test_write_scan_does_not_report_itself(tmp_path: Path) -> None:
+    """The scan's own process id reaches run-state, so Vigil is never matched as an agent's process."""
+    machine, program = _plant(tmp_path)
+    machine["processes"] = (ProcessInfo(1, 0, 0, None), ProcessInfo(SELF_PID, 1, USER_ID, str(program), NOW))
+    assert _item(_scan(tmp_path, machine), "claude-code")["run"]["running"]["value"] == "no"
+
+
+# --- Check 2: every gap is recorded.
+@pytest.mark.unhappy
+def test_write_scan_writes_an_always_written_field_no_reader_supplies_as_unknown(tmp_path: Path) -> None:
+    """A field the record always carries, and no reader yet produces, is unknown with reason no-reader."""
+    machine, _program = _plant(tmp_path)
+    item = _item(_scan(tmp_path, machine), "claude-code")
+    for path in ("install.state", "install.identifier", "exposure.listening", "credentials.in_reach", "run.instances"):
+        node = item
+        for key in path.split("."):
+            node = node[key]
+        assert node == {"value": None, "strength": "unknown", "reason": "no-reader"}, path
+    assert item["enabled"]["value"] == "yes" and item["install"]["kind"]["value"] == "native-program"
+
+
+@pytest.mark.unhappy
+def test_write_scan_does_not_read_an_unknown_install_as_not_installed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An entry whose install could not be settled is left out of not_installed, which is then partial."""
+    machine, _program = _plant(tmp_path)
+    real = scan.discover
+
+    def one_unknown(entries: object, roots: Roots) -> tuple:
+        agents = list(real(entries, roots))
+        index = next(i for i, agent in enumerate(agents) if agent.id == "cursor")
+        agents[index] = type(agents[index])(
+            id="cursor",
+            name=agents[index].name,
+            known=True,
+            installed=type(agents[index].installed)(type(agents[index].installed.state).UNKNOWN, "unreadable"),
+        )
+        return tuple(agents)
+
+    monkeypatch.setattr(scan, "discover", one_unknown)
+    absent = _scan(tmp_path, machine)[0]["not_installed"]
+    assert "cursor" not in absent["value"]
+    assert absent["coverage"] == "partial" and absent["missing"] == ["unreadable"]
+
+
+# --- Check 1: bad input never raises, and never loses the file or an agent.
+@pytest.mark.unhappy
+@pytest.mark.parametrize("package", ["discover", "compute_run_states", "read_claude_code_rules"])
+def test_write_scan_records_a_package_that_raises_and_goes_on(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, package: str
+) -> None:
+    """A package that raises is 'failed' with reason unreadable; the scan still writes its file."""
+
+    def broken(*_args: object, **_kwargs: object) -> None:
+        raise RuntimeError(f"broken at {MARKER}")
+
+    monkeypatch.setattr(scan, package, broken)
+    machine, _program = _plant(tmp_path)
+    lines = _scan(tmp_path, machine)
+    name = {
+        "discover": "install-identity",
+        "compute_run_states": "processes",
+        "read_claude_code_rules": "agent-settings",
+    }
+    assert lines[0]["scan_coverage"]["readers"][name[package]] == {"state": "failed", "reason": "unreadable"}
+    assert lines[0]["item_refused"] == []
+    assert MARKER not in json.dumps(lines)
+
+
+@pytest.mark.unhappy
+@pytest.mark.parametrize(
+    ("key", "value"),
+    [
+        ("os_version", "27.1 (build \u0007)"),
+        ("os_version", 27),
+        ("arch", "riscv"),
+        ("arch", None),
+        ("tool_version", ""),
+    ],
+)
+def test_write_scan_leaves_out_a_machine_fact_it_cannot_write(tmp_path: Path, key: str, value: object) -> None:
+    """A machine fact of the wrong shape is left out of the scan record rather than losing the file."""
+    machine, _program = _plant(tmp_path)
+    machine[key] = value
+    first = _scan(tmp_path, machine)[0]
+    holder = first["scan"] if key == "tool_version" else first["machine"]
+    assert key not in holder
+
+
+@pytest.mark.unhappy
+@pytest.mark.parametrize("version", ["2.1.3 (beta)", "", "v" * 70, "../2.1"])
+def test_write_scan_leaves_out_a_version_read_from_disk_that_is_not_version_shaped(
+    tmp_path: Path, version: str
+) -> None:
+    """A version folder name that is not a version string never refuses the agent's line."""
+    machine, program = _plant(tmp_path)
+    if version and "/" not in version:
+        odd = program.parent / version
+        program.rename(odd)
+        machine["processes"] = (ProcessInfo(1, 0, 0, None),)
+    lines = _scan(tmp_path, machine)
+    assert lines[0]["item_refused"] == []
+
+
+@pytest.mark.unhappy
+@pytest.mark.parametrize("snapshot", [None, (), "processes"], ids=["sweep-failed", "empty", "wrong-type"])
+def test_write_scan_records_a_process_snapshot_it_cannot_use(tmp_path: Path, snapshot: object) -> None:
+    """A failed, empty or malformed process snapshot gives running unknown; the file is still written."""
+    machine, _program = _plant(tmp_path)
+    machine["processes"] = snapshot
+    lines = _scan(tmp_path, machine)
+    assert _item(lines, "claude-code")["run"]["running"]["strength"] == "unknown"
+    assert lines[0]["item_refused"] == []
+
+
+@pytest.mark.unhappy
+@pytest.mark.parametrize(
+    "settings",
+    ['{"permissions": {"allow": 7}}', "not json", '{"permissions": {"defaultMode": ["x"]}}', "[" * 50_000],
+)
+def test_write_scan_records_unreadable_settings_and_writes_the_agent(tmp_path: Path, settings: str) -> None:
+    """Malformed settings make the rule sets unknown or partial; the agent is still written."""
+    machine, _program = _plant(tmp_path)
+    (machine["roots"].home / ".claude" / "settings.json").write_text(settings, encoding="utf-8")
+    lines = _scan(tmp_path, machine)
+    assert lines[0]["item_refused"] == []
+    assert _item(lines, "claude-code")["permissions"]["agent"]["widest_configured"]["strength"] == "unknown"
+
+
+@pytest.mark.unhappy
+@pytest.mark.parametrize(
+    ("key", "value"),
+    [
+        ("roots", "/"),
+        ("project_dirs", "x"),
+        ("claude_code_managed_settings", 7),
+        ("self_pid", "x"),
+        ("launchd_pids", [1]),
+    ],
+)
+def test_write_scan_refuses_or_records_a_caller_input_of_the_wrong_type(
+    tmp_path: Path, key: str, value: object
+) -> None:
+    """A caller input of the wrong type refuses the scan with ScanError, or is recorded as a failed reader."""
+    machine, _program = _plant(tmp_path)
+    machine[key] = value
+    try:
+        lines = _scan(tmp_path, machine)
+    except scan.ScanError as refused:
+        assert str(refused) and MARKER not in str(refused)
+        return
+    assert lines[0]["item_refused"] == []
+
+
+# --- Check 3: nothing read from the machine is repeated.
+@pytest.mark.unhappy
+def test_write_scan_repeats_no_path_name_or_rule_from_the_machine(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The home folder's name, project folder names and rule text appear nowhere in the file or on the screen."""
+    machine, _program = _plant(tmp_path, [f"Bash({MARKER} *)", f"Read(~/{MARKER}/**)"])
+    project = tmp_path / f"project-{MARKER}"
+    (project / ".claude").mkdir(parents=True)
+    (project / ".claude" / "settings.json").write_text('{"permissions": {"allow": ["Bash(npm *)"]}}', encoding="utf-8")
+    machine["project_dirs"] = [project]
+    out = tmp_path / "out"
+    out.mkdir()
+    path = scan.write_scan(machine, out)
+    seen = capsys.readouterr()
+    assert MARKER not in path.read_text(encoding="utf-8") + seen.out + seen.err + path.name
+
+
+@pytest.mark.unhappy
+def test_scan_error_names_what_was_refused_and_nothing_else(tmp_path: Path) -> None:
+    """ScanError is raised for a machine mapping the scan cannot use; its message holds no value given."""
+    with pytest.raises(scan.ScanError) as refused:
+        scan.write_scan({"hardware_uuid": MARKER}, tmp_path)
+    assert MARKER not in str(refused.value)
+
+
+@pytest.mark.happy
+def test_scan_error_is_an_exception_that_keeps_its_message() -> None:
+    """ScanError is an Exception whose text is the refusal."""
+    assert str(scan.ScanError("the machine mapping is incomplete")) == "the machine mapping is incomplete"
+
+
+@pytest.mark.happy
+def test_write_scan_writes_every_registry_entry_it_finds(tmp_path: Path) -> None:
+    """Only installed entries get an item line; the registry the scan used is the package's own."""
+    machine, _program = _plant(tmp_path)
+    lines = _scan(tmp_path, machine)
+    written = {line["ai_agent"]["uid"] for line in lines[1:]}
+    assert written == {"claude-code"}
+    assert written | set(lines[0]["not_installed"]["value"]) == {entry.slug for entry in KNOWN_AGENTS}
