@@ -105,16 +105,31 @@ def test_group_allow_rule_covers_all_categories() -> None:
     assert group_allow_rule("mcp__") == "ungrouped"
     assert group_allow_rule("mcp____*") == "ungrouped"
     assert group_allow_rule("Read(~)") == "file-rule-on-home-or-credential-location"
+    assert group_allow_rule("Read(~/)") == "file-rule-on-home-or-credential-location"
+    assert group_allow_rule("Read(~/*)") == "file-rule-on-home-or-credential-location"
     assert group_allow_rule("Read(~/**)") == "file-rule-on-home-or-credential-location"
     assert group_allow_rule("Read(//)") == "file-rule-on-home-or-credential-location"
     assert group_allow_rule("Edit(//*)") == "file-rule-on-home-or-credential-location"
     assert group_allow_rule("Write(//**)") == "file-rule-on-home-or-credential-location"
+    for cred_path in (
+        "~/.ssh/*",
+        "~/.aws/credentials",
+        "~/.gnupg/*",
+        "~/.kube/config",
+        "~/.docker/config.json",
+        "~/.netrc",
+        "~/.npmrc",
+        "~/.pypirc",
+        "~/.config/gh/hosts.yml",
+        "~/.config/gcloud/*",
+        ".env",
+        "~/Library/Keychains/*",
+        r"~\.ssh\config",
+        "~/.ssh/(x)",
+    ):
+        assert group_allow_rule(f"Read({cred_path})") == "file-rule-on-home-or-credential-location"
     assert group_allow_rule("Edit(~/.ssh/*)") == "file-rule-on-home-or-credential-location"
-    assert group_allow_rule(r"Read(~\.ssh\config)") == "file-rule-on-home-or-credential-location"
-    assert group_allow_rule("Read(~/.ssh/(x))") == "file-rule-on-home-or-credential-location"
     assert group_allow_rule("Write(.env)") == "file-rule-on-home-or-credential-location"
-    assert group_allow_rule("Read(~/.config/gcloud/*)") == "file-rule-on-home-or-credential-location"
-    assert group_allow_rule("Read(~/Library/Keychains/*)") == "file-rule-on-home-or-credential-location"
     assert group_allow_rule("Read(src/app.py)") == "ungrouped"
     assert group_allow_rule("Read(src/my.env.bak)") == "ungrouped"
     assert group_allow_rule("Read()") == "ungrouped"
