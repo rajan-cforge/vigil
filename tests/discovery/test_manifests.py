@@ -148,3 +148,33 @@ def test_discover_does_not_attribute_an_npm_manifest_with_a_different_name(manif
     (result,) = discover((_entry("package", paths=("{brew}/lib/node_modules/fixture",)),), manifest_roots)
     assert result.installed.state is Tri.NO
     assert result.version is None
+
+
+@pytest.mark.unhappy
+def test_discover_skips_linked_chromium_extension_roots(manifest_roots, tmp_path, monkeypatch):
+    manifest = _chrome(manifest_roots)
+    extension_root = manifest.parents[2]
+    storage = tmp_path / "invented-storage"
+    _write(storage / _CHROME_ID / "1.0.0_0/manifest.json", {"version": "2.0"})
+    extension_root.parent.mkdir(parents=True)
+    extension_root.symlink_to(storage, target_is_directory=True)
+
+    def cannot_open(*args, **kwargs):
+        pytest.fail("discovery opened a manifest below a linked extension root")
+
+    monkeypatch.setattr(os, "open", cannot_open)
+    (result,) = discover((_entry("browser-extension", ids=(_CHROME_ID,)),), manifest_roots)
+    assert result.installed.state is Tri.UNKNOWN
+    assert result.installed.reason == "not-looked-at"
+
+
+@pytest.mark.happy
+def test_discover_selects_highest_version_from_multiple_chromium_profiles(manifest_roots):
+    older = _chrome(manifest_roots)
+    newer = older.parents[3] / "Profile 2/Extensions" / _CHROME_ID / "12.0.0_0/manifest.json"
+    _write(older, {"version": "9.0.2", "ignored": [{"arbitrary": [1e20, -0.2, None, "あ"]}]})
+    _write(newer, {"version": "12.0.0"})
+    (result,) = discover((_entry("browser-extension", ids=(_CHROME_ID,)),), manifest_roots)
+    assert result.installed.state is Tri.YES
+    assert result.version == "12.0.0"
+    assert len(result.components) == 2

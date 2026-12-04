@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import plistlib
 from dataclasses import FrozenInstanceError
 from pathlib import Path
@@ -197,6 +198,7 @@ def test_discover_expands_native_and_package_paths_and_resolves_symlinks(roots: 
     binary.symlink_to(program)
     package = roots.brew / "lib" / "node_modules" / "fixture-agent"
     package.mkdir(parents=True)
+    (package / "package.json").write_text(json.dumps({"name": "fixture-agent", "version": "1.0"}), encoding="utf-8")
     hidden = package.parent / ".leftover"
     hidden.mkdir()
     entries = (
