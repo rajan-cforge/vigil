@@ -357,7 +357,7 @@ class _Toml:
                 tables.add(table)
                 pattern = self.pattern(table)
                 if pattern is not None:
-                    self.remember(pattern, table, line, None, "header")
+                    self.remember(pattern, table, line, None, "array" if array else "header")
             else:
                 path = (*table, *self.path())
                 if path in assignments:
