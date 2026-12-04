@@ -106,6 +106,27 @@ An agent edits only what it owns. A needed change elsewhere goes in its report a
   or the network. Machine state comes in as fixtures.
 - Report pass and fail counts as your own run, and say whether anyone reran them.
 
+## Before you mark a branch ready
+
+Every branch that adds or changes code in `vigil.discovery`, `vigil.readers`, `vigil.runstate` or
+`vigil.record` passes these four checks, each shown by tests. The diff file lists those tests under
+the number of the check they cover. A reviewer who finds a gap in one of them sends the branch back.
+
+1. **Bad input never raises.** An unreadable, malformed, oversized or deeply nested file, and a
+   value of the wrong type anywhere in it (number, boolean, string, list, map, null), gives
+   `unknown` with reason `unreadable` for what it feeds, or a reported problem in the validator.
+   It never raises and never stops the rest of the scan. A file that does not exist is absence,
+   answered as the record format says for that field, not an error.
+2. **Every gap is recorded.** Every location that was not read, was skipped, could not be read,
+   or lies beyond a limit shows in `coverage` and `missing`, or in an `unknown` with its reason.
+   An answer is `no`, `none` or `complete` only when nothing that could change it was skipped.
+3. **Nothing read from the machine is repeated.** No answer, problem message, log line or
+   exception text contains a path, file name, key, name or value read from the machine, unless the
+   record format allows that field and the disclosure setting turns it on.
+4. **The document's table is covered row by row.** For each field the branch produces or checks,
+   every row of its table in `docs/record-format.md`, and every case in the text around it, has a
+   test.
+
 ## Pull requests and branches
 
 - At most 400 changed lines outside `tests/` and the lock file; documents count. Size
