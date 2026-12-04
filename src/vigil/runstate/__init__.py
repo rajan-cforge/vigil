@@ -388,10 +388,7 @@ def compute_run_states(
     service_matches: set[str] = set()
     service_reasons = {agent_id: reason for agent_id, (reason, _) in service_doubts.items()}
     for pid in ambiguous:
-        for agent_id in services.get(pid, ()):
-            reason = "shared-with-another-agent"
-            service_reasons[agent_id] = reason
-            doubts.setdefault(agent_id, (reason, "launchd PID has ambiguous ownership"))
+        service_reasons.update(dict.fromkeys(services.get(pid, ()), "shared-with-another-agent"))
     for owner, process in direct.values():
         found[owner].append(process)
         if process.pid not in ambiguous and owner in services.get(process.pid, ()):
