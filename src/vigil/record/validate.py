@@ -45,6 +45,7 @@ _SHAPES: Mapping[str, re.Pattern[str]] = {
     "connections.native_hosts.value[].peer": _REGISTRY_ID,
     "permissions.agent.shared_settings_with.value[]": _REGISTRY_ID,
     "not_installed.value[]": _REGISTRY_ID,
+    "item_refused[]": _REGISTRY_ID,
     "ai_agent.version": _VERSION,
     "run.instances.value[].version": _VERSION,
     "install.versions_on_disk.value[]": _VERSION,
@@ -300,6 +301,18 @@ def _text(path: str, text: str) -> list[str]:
     return problems
 
 
+def _item_refused(line: dict) -> list[str]:
+    if line.get("record_type") != "scan":
+        return ["item_refused: only on the scan record"] if "item_refused" in line else []
+    if "item_refused" not in line:
+        return ["item_refused: missing from the scan record"]
+    refused = line["item_refused"]
+    names = isinstance(refused, list) and all(isinstance(name, str) for name in refused)
+    if not names or refused != sorted(set(refused)):
+        return ["item_refused: a sorted list of registry ids without repeats"]
+    return []
+
+
 def _common(line: dict) -> list[str]:
     problems = [f"{name}: missing; every line carries it" for name in _REQUIRED if _dig(line, name) is None]
     if line.get("format") != FORMAT:
@@ -367,7 +380,7 @@ def validate_line(line: str) -> list[str]:
         return ["line: not one complete json object"]
     if not isinstance(data, dict):
         return ["line: not one json object"]
-    problems = _common(data) + _agent_type(data)
+    problems = _common(data) + _agent_type(data) + _item_refused(data)
     nodes = list(_walk(data))
     if max(level for _path, _node, level in nodes) > DEPTH_LIMIT:
         problems.append("line: nested deeper than the limit")
