@@ -78,8 +78,8 @@ tests/<package>/   mirrors src/vigil/<package>/
 | Owner | Owns (code and its tests) |
 | --- | --- |
 | Claude | `src/vigil/registry/`, `src/vigil/record/` (writer and validator, with the reader), `src/vigil/scan/`, `tests/scan/`, `tests/__init__.py` (empty; no other agent adds it) |
-| Codex | `src/vigil/runstate/`, `src/vigil/discovery/`, `src/vigil/readers/credentials/` |
-| Antigravity | `tools/`, `.github/workflows/ci.yml`, `src/vigil/readers/` except `src/vigil/readers/credentials/` |
+| Codex | `src/vigil/runstate/`, `src/vigil/discovery/`, `src/vigil/readers/credentials/`, `src/vigil/readers/codex/`, `src/vigil/readers/_toml_stream.py` |
+| Antigravity | `tools/`, `.github/workflows/ci.yml`, `src/vigil/readers/` except `src/vigil/readers/credentials/`, `src/vigil/readers/codex/` and `src/vigil/readers/_toml_stream.py` |
 | The owner | Everything else: `AGENTS.md`, `CLAUDE.md`, `docs/`, `pyproject.toml`, `requirements-dev.*`, `CODEOWNERS`, `.github/review-gate/` |
 
 An agent edits only what it owns. A needed change elsewhere goes in its report as a request.
