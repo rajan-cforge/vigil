@@ -1382,3 +1382,49 @@ def test_validate_line_reports_the_removed_include_names(product: Product, name:
     line = spec.example(7)
     line["disclosure"] = {"omitted": [name], "source": "command-line"}
     assert "disclosure.omitted: a sorted list of names from the vocabulary" in product.validate_line(json.dumps(line))
+
+
+# --- The validator holds the writer to each --omit name it can check (owner, 2026-12-04).
+@pytest.mark.unhappy
+def test_validate_line_reports_a_server_name_written_although_server_names_are_omitted(product: Product) -> None:
+    """With server-names omitted, every tool-server name is [omitted]."""
+    line = spec.example(1)
+    line["disclosure"]["omitted"] = ["server-names"]
+    problems = product.validate_line(json.dumps(line))
+    assert "connections.tool_servers.value[].name: [omitted] when server-names is omitted" in problems
+    for server in line["connections"]["tool_servers"]["value"]:
+        server["name"] = "[omitted]"
+    assert "connections.tool_servers.value[].name: [omitted] when server-names is omitted" not in (
+        product.validate_line(json.dumps(line))
+    )
+
+
+@pytest.mark.unhappy
+@pytest.mark.parametrize(
+    "path",
+    [
+        "run.instances.value.0.project",
+        "run.instances.value.0.rule_sets.1",
+        "permissions.agent.rule_sets.value.1.project",
+        "credentials.in_settings.value.0.project",
+    ],
+)
+def test_validate_line_reports_a_project_path_written_although_project_paths_are_omitted(
+    product: Product, path: str
+) -> None:
+    """With project-paths omitted, a project field is [omitted] and a reference is scope:[omitted]."""
+    line = spec.example(1)
+    line["disclosure"]["omitted"] = ["evidence", "project-paths"]
+    for instance in line["run"]["instances"]["value"]:
+        instance["project"] = "[omitted]"
+        instance["rule_sets"] = ["user", "project:[omitted]", "local:[omitted]"]
+    for entry in line["permissions"]["agent"]["rule_sets"]["value"] + line["credentials"]["in_settings"]["value"]:
+        if "project" in entry:
+            entry["project"] = "[omitted]"
+    assert product.validate_line(json.dumps(line)) == []
+    *parents, key = path.split(".")
+    node = line
+    for part in parents:
+        node = node[int(part)] if part.isdigit() else node[part]
+    node[int(key) if key.isdigit() else key] = "local:~/work/payments-api" if "rule_sets" in path else "~/work/x"
+    assert any("when project-paths is omitted" in problem for problem in product.validate_line(json.dumps(line)))
