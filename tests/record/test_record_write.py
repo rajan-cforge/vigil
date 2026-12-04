@@ -6,6 +6,7 @@ AI-enabled app, each split into the registry entry the writer is given and the f
 
 from __future__ import annotations
 
+import importlib
 import json
 import os
 import stat
@@ -504,3 +505,185 @@ def test_write_record_refuses_scan_fields_that_cannot_be_placed(product: Product
     with pytest.raises(product.error):
         product.function("write_record")(_machine(), fields, {}, tmp_path)
     assert list(tmp_path.iterdir()) == []
+
+
+# --- What mutmut found unpinned: messages, zero, the form of a line, and the exact byte limits.
+REFUSALS = [
+    ({"machine": []}, "the machine mapping is not a mapping"),
+    ({"hardware_uuid": "x"}, "the hardware UUID is not in the form macOS prints"),
+    ({"user_id": -1}, "the user id is not a whole number of zero or more"),
+    ({"now": float("nan")}, "the scan start time is not a finite number of seconds"),
+    ({"registry": []}, "the registry is not a mapping with a version and its entries"),
+    ({"machine_id": "short"}, "--machine-id is not of the documented shape"),
+    ({"agents": {"zq-unknown": {}}}, "an agent was given that the registry does not know"),
+    ({"scan_fields": {"scan.uid": "x"}}, "the scan fields set a field the writer owns"),
+    ({"scan_fields": {"scan": {"x": 1}}}, "the scan fields set a field the writer owns"),
+    ({"scan_fields": {"machine.os.deeper": "x"}}, "the scan fields cannot be placed in the scan record"),
+    ({"scan_fields": {"machine.os": "linux"}}, "the scan record failed validation"),
+    ({"include": 7}, "an include list is not a list of names"),
+    ({"include": "host-name"}, "an include list is not a list of names"),
+    ({"include": ["nothing-like-it"]}, "an include name is not one the record format lists"),
+]
+
+
+@pytest.mark.unhappy
+@pytest.mark.parametrize(("change", "message"), REFUSALS, ids=[m for _c, m in REFUSALS])
+def test_write_record_names_what_it_refused(product: Product, tmp_path: Path, change: dict, message: str) -> None:
+    """Each whole-file refusal says what was refused in its own words."""
+    machine, scan_fields, agents, options = _machine(_agent(2)), _scan_fields(), {}, {}
+    for key, value in change.items():
+        if key == "machine":
+            machine = value
+        elif key in ("hardware_uuid", "user_id", "now", "registry"):
+            machine[key] = value
+        elif key == "scan_fields":
+            scan_fields = {**scan_fields, **value}
+        elif key == "agents":
+            agents = value
+        else:
+            options[key] = value
+    with pytest.raises(product.error) as refused:
+        product.function("write_record")(machine, scan_fields, agents, tmp_path, **options)
+    assert str(refused.value) == message
+
+
+@pytest.mark.unhappy
+def test_write_record_names_a_taken_partial_and_an_unwritable_folder(product: Product, tmp_path: Path) -> None:
+    """The two refusals of the output folder, in their own words."""
+    (tmp_path / f".vigil-{VECTOR['machine.uid']}-{SCAN_UID}.jsonl.partial").write_text("", encoding="utf-8")
+    with pytest.raises(product.error, match="^a partial record file is already in the output folder$"):
+        _write(product, tmp_path, [_agent(2)])
+    with pytest.raises(product.error, match="^the output folder cannot be written$"):
+        _write(product, tmp_path / "missing", [_agent(2)])
+
+
+@pytest.mark.unhappy
+def test_write_record_names_a_failed_write(product: Product, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A failure after the partial was created is 'could not be written', and the partial is removed."""
+
+    def failing_replace(src: object, dst: object) -> None:
+        raise OSError("no")
+
+    monkeypatch.setattr(os, "replace", failing_replace)
+    with pytest.raises(product.error, match="^the record file could not be written$"):
+        _write(product, tmp_path, [_agent(2)])
+    assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.unhappy
+@pytest.mark.parametrize(
+    ("args", "message"),
+    [
+        (("x", 1, 1), "instance_uid: the hardware UUID is not in the form macOS prints"),
+        ((VECTOR["U"], -1, 1), "instance_uid: pid and start are whole numbers of zero or more"),
+    ],
+)
+def test_instance_uid_names_what_it_refused(product: Product, args: tuple, message: str) -> None:
+    """instance_uid says which input is outside the formula."""
+    with pytest.raises(ValueError) as refused:
+        product.function("instance_uid")(*args)
+    assert str(refused.value) == message
+
+
+@pytest.mark.happy
+def test_instance_uid_accepts_zero(product: Product) -> None:
+    """A pid of 0 and a start of 0 are whole numbers of zero or more."""
+    assert product.function("instance_uid")(VECTOR["U"], 0, 0.0) == product.function("instance_uid")(VECTOR["U"], 0, 0)
+
+
+@pytest.mark.happy
+@pytest.mark.parametrize(("key", "value"), [("user_id", 0), ("now", 0), ("now", 0.0)])
+def test_write_record_accepts_zero_for_the_user_id_and_the_clock(
+    product: Product, tmp_path: Path, key: str, value: object
+) -> None:
+    """User id 0 (root's number, valid as a number) and a clock at the epoch are accepted."""
+    machine = _machine(_agent(2))
+    machine[key] = value
+    path = product.function("write_record")(machine, _scan_fields(), {}, tmp_path)
+    assert _lines(path)[0]["item_count"] == 0
+
+
+@pytest.mark.happy
+def test_write_record_writes_compact_lines_and_text_as_itself(product: Product, tmp_path: Path) -> None:
+    """Lines are written with no space after separators, and non-ASCII text is written as UTF-8, not escaped."""
+    uid, entry, fields = _agent(2)
+    entry = {**entry, "name": "Modèle Example"}
+    text = _write(product, tmp_path, [(uid, entry, fields)]).read_text(encoding="utf-8")
+    assert "Modèle Example" in text and "\\u00e8" not in text
+    assert '": ' not in text and '", "' not in text
+
+
+@pytest.mark.happy
+@pytest.mark.parametrize("number", [1, 2])
+def test_write_record_writes_ai_agent_tier_reason_and_flags_from_the_registry(
+    product: Product, tmp_path: Path, number: int
+) -> None:
+    """The registry entry gives ai_agent's name, uid, type_id and type, tier_reason and the flags as answers."""
+    expected = spec.example(number)
+    item = _lines(_write(product, tmp_path, [_agent(number)]))[1]
+    for key in ("name", "uid", "type_id", "type"):
+        assert item["ai_agent"][key] == expected["ai_agent"][key]
+    assert item["tier_reason"] == expected["tier_reason"]
+    assert item["flags"] == expected["flags"]
+    assert item["record_type"] == expected["record_type"]
+
+
+@pytest.mark.unhappy
+@pytest.mark.parametrize("path", ["ai_agent", "scan", "machine", "context", "disclosure"])
+def test_write_record_refuses_an_agent_that_sets_a_whole_block_the_writer_owns(
+    product: Product, tmp_path: Path, path: str
+) -> None:
+    """An answer at a block that holds fields the writer owns (ai_agent, the common fields) refuses the line."""
+    good, broken = _agent(2), _broken(1, path, {"anything": 1})
+    assert _lines(_write(product, tmp_path, [good, broken]))[0]["item_refused"] == [broken[0]]
+
+
+@pytest.mark.unhappy
+@pytest.mark.parametrize("flags", ["serves-models", None, {"serves-models": 1}])
+def test_write_record_refuses_an_entry_whose_flags_are_not_a_list(
+    product: Product, tmp_path: Path, flags: object
+) -> None:
+    """The registry entry's flags are a list of flag words; anything else refuses that agent's line."""
+    uid, entry, fields = _agent(2)
+    lines = _lines(_write(product, tmp_path, [(uid, {**entry, "flags": flags}, fields)]))
+    assert lines[0]["item_refused"] == [uid]
+
+
+def _sizes(product: Product, tmp_path: Path, agents: list) -> tuple[int, list[int]]:
+    """Return the scan line's size and each item line's size in bytes, newline included, at the full limits."""
+    raw = _write(product, tmp_path / "measure", agents).read_bytes().splitlines(keepends=True)
+    return len(raw[0]) - 1, [len(line) for line in raw[1:]]
+
+
+@pytest.mark.unhappy
+def test_write_record_fills_the_file_exactly_to_its_limit(
+    product: Product, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With the limit set to the scan reserve plus two item lines, two are written; one byte less, one."""
+    (tmp_path / "measure").mkdir()
+    agents = [(f"example-{n}", _agent(2)[1], _agent(2)[2]) for n in range(3)]
+    _scan, items = _sizes(product, tmp_path, agents)
+    write_module = importlib.import_module("vigil.record.write")
+    reserve = write_module.SCAN_LINE_RESERVE
+    for limit, written in ((reserve + items[0] + items[1], 2), (reserve + items[0] + items[1] - 1, 1)):
+        out = tmp_path / f"out-{written}"
+        out.mkdir()
+        monkeypatch.setattr(write_module, "FILE_BYTES", limit)
+        lines = _lines(_write(product, out, agents))
+        assert lines[0]["item_count"] == written, limit
+
+
+@pytest.mark.unhappy
+def test_write_record_scan_line_may_fill_its_reserve_exactly(
+    product: Product, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The scan record may be exactly as long as the bytes kept back for it, not one byte more."""
+    (tmp_path / "measure").mkdir()
+    scan, _items = _sizes(product, tmp_path, [])
+    write_module = importlib.import_module("vigil.record.write")
+    monkeypatch.setattr(write_module, "SCAN_LINE_RESERVE", scan)
+    (tmp_path / "exact").mkdir()
+    assert _lines(_write(product, tmp_path / "exact", []))[0]["item_count"] == 0
+    monkeypatch.setattr(write_module, "SCAN_LINE_RESERVE", scan - 1)
+    with pytest.raises(product.error, match="^the scan record failed validation$"):
+        _write(product, tmp_path, [])
