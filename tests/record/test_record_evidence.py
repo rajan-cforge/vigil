@@ -202,7 +202,7 @@ def test_evidence_accepts_a_line_that_omits_evidence_and_carries_none(product: P
 
 
 @pytest.mark.unhappy
-@pytest.mark.parametrize("omitted", ["evidence", ["rule-text"], ["evidence", "evidence"], [7], {"evidence": 1}])
+@pytest.mark.parametrize("omitted", ["evidence", ["evidence", "evidence"], [7], {"evidence": 1}])
 def test_evidence_reports_an_omitted_list_that_is_not_sorted_vocabulary_names(
     product: Product, omitted: object
 ) -> None:

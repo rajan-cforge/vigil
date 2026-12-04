@@ -1381,7 +1381,8 @@ def test_validate_line_reports_the_removed_include_names(product: Product, name:
     """host-name and user-name are not omit names: both are machine identity, always written."""
     line = spec.example(7)
     line["disclosure"] = {"omitted": [name], "source": "command-line"}
-    assert "disclosure.omitted: a sorted list of names from the vocabulary" in product.validate_line(json.dumps(line))
+    problems = product.validate_line(json.dumps(line))
+    assert "disclosure.omitted[]: not a value of the disclosure.omitted vocabulary" in problems
 
 
 # --- The validator holds the writer to each --omit name it can check (owner, 2026-12-04).
