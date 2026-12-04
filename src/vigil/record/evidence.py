@@ -69,7 +69,8 @@ def _entry(where: str, entry: dict, credential: bool, servers: set[str]) -> list
 
 
 def _server_names(line: dict) -> set[str]:
-    servers = line.get("connections", {}).get("tool_servers", {}) if isinstance(line.get("connections"), dict) else {}
+    connections = line.get("connections")
+    servers = connections.get("tool_servers") if isinstance(connections, dict) else None
     value = servers.get("value") if isinstance(servers, dict) else None
     entries = value if isinstance(value, list) else []
     return {entry["name"] for entry in entries if isinstance(entry, dict) and isinstance(entry.get("name"), str)}
