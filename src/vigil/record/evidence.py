@@ -75,7 +75,7 @@ def _server_names(line: dict) -> set[str]:
     return {entry["name"] for entry in entries if isinstance(entry, dict) and isinstance(entry.get("name"), str)}
 
 
-def omitted_problems(line: dict) -> list[str]:
+def _omitted_problems(line: dict) -> list[str]:
     """Return the problems in disclosure.omitted: a sorted list of vocabulary names without repeats."""
     disclosure = line.get("disclosure")
     if not isinstance(disclosure, dict) or "omitted" not in disclosure:
@@ -93,7 +93,7 @@ def evidence_problems(line: dict, shown: Callable[[str], str]) -> list[str]:
     omitted = isinstance(disclosure, dict) and isinstance(disclosure.get("omitted"), list)
     omitted = omitted and "evidence" in disclosure["omitted"]
     servers = _server_names(line)
-    problems: list[str] = []
+    problems = _omitted_problems(line)
     for path, holder in _holders(line, shown):
         if "strength" not in holder and path != _IN_REACH_ENTRY:
             problems.append(f"{path}.evidence: only on an answer or a credential entry")

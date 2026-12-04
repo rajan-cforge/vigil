@@ -11,7 +11,7 @@ import math
 import re
 from collections.abc import Collection, Iterator, Mapping
 
-from vigil.record.evidence import evidence_problems, omitted_problems
+from vigil.record.evidence import evidence_problems
 from vigil.record.rollup import rollup_problems
 from vigil.record.vocab import VOCABULARIES, in_vocabulary
 
@@ -422,7 +422,7 @@ def validate_line(line: str, *, known_server_names: Collection[str] = ()) -> lis
         + _item_refused(data)
         + rollup_problems(data, known_server_names=known_server_names)
     )
-    problems += omitted_problems(data) + evidence_problems(data, _shown)
+    problems += evidence_problems(data, _shown)
     nodes = list(_walk(data))
     if max(level for _path, _node, level in nodes) > DEPTH_LIMIT:
         problems.append("line: nested deeper than the limit")
