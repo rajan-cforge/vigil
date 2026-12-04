@@ -579,3 +579,57 @@ def test_JsonStream_hash_string_and_read_iso_date_errors() -> None:
         s = JsonStream(io.BytesIO(raw))
         assert s.read_iso_date() is None
         s.finish()
+
+
+@pytest.mark.happy
+def test_JsonStream_match_command_program_and_match_path_markers() -> None:
+    programs = ("aws", "gh", "ssh", "security", "gcloud", "az", "op", "kubectl")
+    cmd_cases = [
+        (b'"aws s3 ls --secret INVENTED"', "aws"),
+        (b'"  \\t/opt/homebrew/bin/gh pr list"', "gh"),
+        (b'"ssh"', "ssh"),
+        (b'"kubectl;echo done"', "kubectl"),
+        (b'"echo aws"', None),
+        (b'"awsome --flag"', None),
+        (b'"   "', None),
+        (b'""', None),
+    ]
+    for raw, expected in cmd_cases:
+        s = JsonStream(io.BytesIO(raw))
+        got = s.match_command_program(programs)
+        assert got == expected
+        if expected is not None:
+            assert any(got is p for p in programs)
+        s.finish()
+
+    markers = (".ssh", ".aws", ".config/gh", ".env", "keychains")
+    path_cases = [
+        (b'"/Users/dev/.aws/credentials"', ".aws"),
+        (b'"~/.ssh/id_ed25519"', ".ssh"),
+        (b'".env"', ".env"),
+        (b'"/Users/dev/.config/gh/hosts.yml"', ".config/gh"),
+        (b'"/Users/dev/Library/Keychains/login.keychain-db"', "keychains"),
+        (b'"C:\\\\Users\\\\dev\\\\.aws\\\\config"', ".aws"),
+        (b'"/Users/dev/my.env.example"', None),
+        (b'"/Users/dev/src/app.py"', None),
+        (b'""', None),
+    ]
+    for raw, expected in path_cases:
+        s = JsonStream(io.BytesIO(raw))
+        got = s.match_path_markers(markers)
+        assert got == expected
+        if expected is not None:
+            assert any(got is m for m in markers)
+        s.finish()
+
+
+@pytest.mark.unhappy
+def test_JsonStream_match_command_program_and_match_path_markers_errors() -> None:
+    with pytest.raises(BadJson):
+        JsonStream(io.BytesIO(b"123")).match_command_program(("aws",))
+    with pytest.raises(BadJson):
+        JsonStream(io.BytesIO(b'"aws \xff"')).match_command_program(("aws",))
+    with pytest.raises(BadJson):
+        JsonStream(io.BytesIO(b"123")).match_path_markers((".aws",))
+    with pytest.raises(BadJson):
+        JsonStream(io.BytesIO(b'"/.aws/\xff"')).match_path_markers((".aws",))
