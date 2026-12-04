@@ -978,3 +978,86 @@ def test_validate_line_reports_a_rule_count_below_zero_or_not_whole(
     line = spec.example(1)
     line["permissions"]["agent"]["rule_sets"]["value"][0].update(changes)
     assert expected in product.validate_line(json.dumps(line))
+
+
+@pytest.mark.unhappy
+@pytest.mark.parametrize("program", ["bin/node", "/usr/local/bin/node", "node --inspect", "", "n" * 41, 7])
+def test_validate_line_reports_a_server_program_that_is_not_a_base_name(product: Product, program: object) -> None:
+    """With server-programs included, a program is a base name under the character rule, or [other]."""
+    line = spec.example(1)
+    line["disclosure"]["included"] = ["server-programs"]
+    line["connections"]["tool_servers"]["value"][0]["program"] = program
+    assert "connections.tool_servers.value[].program: a base name under the character rule, or [other]" in (
+        product.validate_line(json.dumps(line))
+    )
+
+
+@pytest.mark.happy
+@pytest.mark.parametrize("program", ["node", "python3", "[other]", "n" * 40])
+def test_validate_line_accepts_a_server_program_that_is_a_base_name(product: Product, program: str) -> None:
+    """node, python3, a 40-character name and [other] are what server-programs may write."""
+    line = spec.example(1)
+    line["disclosure"]["included"] = ["server-programs"]
+    line["connections"]["tool_servers"]["value"][0]["program"] = program
+    assert product.validate_line(json.dumps(line)) == []
+
+
+def _auto_instance_over(user: tuple[int, dict[str, int]], project: tuple[int, dict[str, int]] | None, force: str):
+    """Return example 1 whose instance, started in auto mode, names the user set and maybe the p1 project set."""
+    references = ["user"] if project is None else ["user", "p1/project"]
+    line = _with_user_set(
+        _one_instance(
+            _mode("auto"),
+            _force(force),
+            {"low": user[1].get("interpreter-or-shell", 0), "high": user[1].get("interpreter-or-shell", 0)},
+            references,
+        ),
+        *user,
+    )
+    if project is not None:
+        allow, groups = project
+        line["permissions"]["agent"]["rule_sets"]["value"][1].update({"allow": allow, "groups": groups})
+    return line
+
+
+@pytest.mark.happy
+@pytest.mark.parametrize(
+    ("user", "project", "force"),
+    [
+        ((2, {"interpreter-or-shell": 2}), None, "no-allow-rules"),
+        ((2, {"interpreter-or-shell": 2}), (1, {"narrow": 1}), "narrow-rules-only"),
+    ],
+    ids=["every-allow-set-aside", "one-narrow-allow-left"],
+)
+def test_validate_line_falls_back_on_the_allow_rules_left_after_the_certain_drop(
+    product: Product, user: tuple, project: tuple | None, force: str
+) -> None:
+    """When the starting mode sets every counted group aside, the fallback counts only the allow rules that are left."""
+    assert product.validate_line(json.dumps(_auto_instance_over(user, project, force))) == []
+
+
+@pytest.mark.unhappy
+@pytest.mark.parametrize(
+    ("change", "expected"),
+    [
+        (
+            {"coverage": "complete"},
+            "permissions.agent.widest_configured: coverage and missing are those of the rule sets",
+        ),
+        (
+            {"missing": ["unreadable"]},
+            "permissions.agent.widest_configured: coverage and missing are those of the rule sets",
+        ),
+    ],
+    ids=["complete-over-partial-rule-sets", "other-missing-reasons"],
+)
+def test_validate_line_widest_configured_carries_the_coverage_of_its_rule_sets(
+    product: Product, change: dict, expected: str
+) -> None:
+    """widest_configured is partial, with the same missing reasons, exactly when the rule sets it came from are."""
+    line = spec.example(1)
+    configured = line["permissions"]["agent"]["widest_configured"]
+    configured.update(change)
+    if configured.get("coverage") == "complete":
+        configured.pop("missing", None)
+    assert expected in product.validate_line(json.dumps(line))
