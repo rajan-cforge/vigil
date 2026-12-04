@@ -22,9 +22,11 @@ _TOKEN_PATTERNS = (
     re.compile(r"https://hooks\.slack\.com/services/T[A-Za-z0-9]+/B[A-Za-z0-9]+/[A-Za-z0-9]+"),
     re.compile(r"\bpypi-[A-Za-z0-9_-]{20,}\b"),
     re.compile(r"\bBearer\s+[A-Za-z0-9._-]{20,}"),
-    re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----"),
     re.compile(r"\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b"),
 )
+_ARMOR_RE = re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----")
+_BASE64_BODY_RE = re.compile(r"[A-Za-z0-9+/=]{40,}")
+_ESCAPED_NEWLINE_RE = re.compile(r"\\[rn]")
 _ASSIGN_RE = re.compile(r"\b([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(?:\"([^\"\n]+)\"|'([^'\n]+)'|([^\s#\"'`]+))")
 _CRED_NAME_RE = re.compile(
     r"(?:^|_)(?:API_KEY|API_TOKEN|ACCESS_KEY|AUTH_TOKEN|CLIENT_SECRET|PRIVATE_KEY"
@@ -93,12 +95,25 @@ def parse_diff_added_lines(diff_text: str) -> list[tuple[str, int, str]]:
     return results
 
 
+def _has_armor_with_body(lines: list[tuple[int, str]], index: int) -> bool:
+    match = _ARMOR_RE.search(lines[index][1])
+    if match is None:
+        return False
+    tail = _ESCAPED_NEWLINE_RE.sub(" ", lines[index][1][match.end() :])
+    if _BASE64_BODY_RE.search(tail):
+        return True
+    if index + 1 < len(lines):
+        next_text = _ESCAPED_NEWLINE_RE.sub(" ", lines[index + 1][1])
+        return _BASE64_BODY_RE.search(next_text) is not None
+    return False
+
+
 def scan_lines(file_label: str, lines: list[tuple[int, str]], denylist: list[str] | None = None) -> list[str]:
     """Tripwire scanning numbered lines for known INV-A shapes (not a guarantee); reports file, line, and kind only."""
     deny_lower = [term.lower() for term in (denylist or [])]
     findings: list[str] = []
-    for lineno, text in lines:
-        if any(pat.search(text) for pat in _TOKEN_PATTERNS):
+    for index, (lineno, text) in enumerate(lines):
+        if any(pat.search(text) for pat in _TOKEN_PATTERNS) or _has_armor_with_body(lines, index):
             findings.append(f"{file_label}:{lineno}: token-shaped-string")
         for match in _ASSIGN_RE.finditer(text):
             quoted = match.group(2) is not None or match.group(3) is not None
