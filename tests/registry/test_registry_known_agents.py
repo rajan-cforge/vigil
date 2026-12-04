@@ -213,6 +213,7 @@ def test_known_agents_ocsf_and_default_bind():
         "cursor",
         "gemini-cli",
         "claude-in-chrome",
+        "antigravity-cli",
     }
     assert {e.slug: e.default_bind for e in KNOWN_AGENTS if e.default_bind} == {
         "ollama": ((11434, "this-machine-only"),),
