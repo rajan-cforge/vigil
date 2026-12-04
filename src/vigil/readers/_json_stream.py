@@ -487,7 +487,11 @@ def read_jsonl_file(path: Path, on_record: Callable[[JsonStream], None], *, max_
 
 
 def read_jsonl_file_recovering(
-    path: Path, on_record: Callable[[JsonStream], None], *, max_bytes: int = MAX_TRANSCRIPT_BYTES
+    path: Path,
+    on_record: Callable[[JsonStream], None],
+    *,
+    max_bytes: int = MAX_TRANSCRIPT_BYTES,
+    ignore_trailing_eof: bool = False,
 ) -> tuple[str, int]:
     """Stream JSONL lines from path, skipping malformed lines and returning (status, skipped_count)."""
 
@@ -500,8 +504,9 @@ def read_jsonl_file_recovering(
             except _LimitExceeded:
                 raise
             except BadJson:
-                skipped += 1
                 stream.skip_to_newline()
+                if not (ignore_trailing_eof and stream._last_byte == -1):  # noqa: SLF001
+                    skipped += 1
         return skipped
 
     status, skipped = _open_regular(path, max_bytes, _run)
