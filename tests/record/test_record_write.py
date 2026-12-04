@@ -933,3 +933,14 @@ def test_write_record_omits_nothing_from_a_field_it_does_not_name(product: Produ
     uid, entry, fields = _agent(2)
     item = _lines(_write(product, tmp_path, [(uid, entry, fields)], omit=["project-paths", "server-names"]))[1]
     assert item["ai_agent"] == spec.example(2)["ai_agent"]
+
+
+@pytest.mark.unhappy
+@pytest.mark.parametrize("name", ["project-paths", "profile-names"])
+def test_write_record_omitting_a_name_evidence_carries_omits_evidence_too(
+    product: Product, tmp_path: Path, name: str
+) -> None:
+    """Evidence files carry project paths and key-file names, so leaving those out leaves evidence out too."""
+    lines = _lines(_write(product, tmp_path, [_with_rule_evidence()], omit=[name]))
+    assert lines[0]["disclosure"]["omitted"] == sorted({name, "evidence"})
+    assert "evidence" not in json.dumps(lines[1])
