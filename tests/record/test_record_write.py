@@ -811,3 +811,13 @@ def test_write_record_refuses_an_omit_list_that_is_not_format_names(
     """An omit list is a list of names the record format lists; anything else refuses the file."""
     with pytest.raises(product.error, match="^an omit list is not a list of names the record format lists$"):
         _write(product, tmp_path, [_agent(2)], omit=omit)
+
+
+@pytest.mark.unhappy
+@pytest.mark.parametrize("value", [_deep(100_000), _cyclic()], ids=["deep", "cyclic"])
+def test_write_record_refuses_the_item_whose_fields_cannot_have_evidence_left_out(
+    product: Product, tmp_path: Path, value: object
+) -> None:
+    """With omit=["evidence"], a field too deep or cyclic to copy refuses its item, not the file."""
+    lines = _lines(_write(product, tmp_path, [_broken(2, "install.copies", value), _agent(1)], omit=["evidence"]))
+    assert lines[0]["item_refused"] == [_agent(2)[0]] and lines[0]["item_count"] == 1
