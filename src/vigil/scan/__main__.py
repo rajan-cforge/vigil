@@ -11,6 +11,7 @@ from __future__ import annotations
 import argparse
 import os
 import platform
+import pwd
 import sys
 import time
 from collections.abc import Callable, Sequence
@@ -34,8 +35,7 @@ def machine_mapping(home: Path, *, identity: HardwareIdentity) -> dict[str, obje
         "hardware_uuid": identity.hardware_uuid,
         "serial_number": identity.serial_number,
         "host_name": platform.node(),
-        # The account's short name; the home folder carries it (pwd is not on the standard-library allowlist).
-        "account_name": home.name,
+        "account_name": pwd.getpwuid(os.getuid()).pw_name,
         "codex_system_config": _CODEX_ETC / "config.toml",
         "codex_requirements": _CODEX_ETC / "requirements.toml",
         "codex_legacy_managed": _CODEX_ETC / "managed_config.toml",

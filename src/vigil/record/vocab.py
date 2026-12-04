@@ -106,7 +106,7 @@ _VOCABULARY_WORDS = {
     "privacy_grants[].decision": ("allowed denied limited session other"),
     "remote_control.dm_policy": ("pairing allowlist open disabled other"),
     "remote_control.channel": ("telegram slack discord whatsapp signal email web-relay other"),
-    "exposure.bound": ("every-interface this-machine-only"),
+    "exposure.bound": ("every-interface network-address this-machine-only"),
     "tool-use kind": ("shell file-read file-write file-edit web-fetch web-search tool-server-call subagent other"),
     "flags": ("serves-models reads-other-agents-credentials listens-and-reads-screen runs-agents-in-containers"),
     "scan_coverage.readers state": ("ran skipped failed"),
