@@ -19,53 +19,54 @@ from vigil.readers._rule_stream import (
 
 @pytest.mark.happy
 @pytest.mark.parametrize(
-    ("rule", "unres", "reject_regex", "expected"),
+    ("rule", "unres", "expected"),
     [
-        ("*", ("*", "**", ":*"), False, "unrestricted-shell"),
-        ("  **  ", ("*", "**", ":*"), False, "unrestricted-shell"),
-        (":*", ("*", "**", ":*"), False, "unrestricted-shell"),
-        ("regex:.*", ("*", "**", ":*", "regex:.*", "regex:.+"), True, "unrestricted-shell"),
-        ("regex:.+", ("*", "**", ":*", "regex:.*", "regex:.+"), True, "unrestricted-shell"),
-        ("regex:^git status$", ("*", "**", ":*", "regex:.*", "regex:.+"), True, "ungrouped"),
-        ("python3 *", ("*", "**", ":*"), False, "interpreter-or-shell"),
-        ("python3:*", ("*", "**", ":*"), False, "interpreter-or-shell"),
-        ("python3*", ("*", "**", ":*"), False, "interpreter-or-shell"),
-        ("python3", ("*", "**", ":*"), False, "interpreter-or-shell"),
-        ("/usr/local/bin/python3.12 *", ("*", "**", ":*"), False, "interpreter-or-shell"),
-        ("node22", ("*", "**", ":*"), False, "interpreter-or-shell"),
-        ("python3.12.1 *", ("*", "**", ":*"), False, "interpreter-or-shell"),
-        ("python3.12 script.py", ("*", "**", ":*"), False, "narrow"),
-        ("python3.x *", ("*", "**", ":*"), False, "ungrouped"),
-        ("python3-config *", ("*", "**", ":*"), False, "ungrouped"),
-        ("FOO=1 _BAR=2 git *", ("*", "**", ":*"), False, "runs-other-commands"),
-        ("foo-bar=1 git *", ("*", "**", ":*"), False, "ungrouped"),
-        ("sudo -u root -E bash *", ("*", "**", ":*"), False, "interpreter-or-shell"),
-        ("sudo -- /bin/sh -c *", ("*", "**", ":*"), False, "unrestricted-shell"),
-        ("env -i -u PATH FOO=1 python3 *", ("*", "**", ":*"), False, "interpreter-or-shell"),
-        ("exec -a sh zsh -lc *", ("*", "**", ":*"), False, "unrestricted-shell"),
-        ("command -p sh -e -c:*", ("*", "**", ":*"), False, "unrestricted-shell"),
-        ("nice -n 10 nohup timeout -s KILL 30 bash --norc -c *", ("*", "**", ":*"), False, "unrestricted-shell"),
-        ("bash --login -c **", ("*", "**", ":*"), False, "unrestricted-shell"),
-        ("bash --norc -c*", ("*", "**", ":*"), False, "unrestricted-shell"),
-        ("bash -c 'echo hi'", ("*", "**", ":*"), False, "narrow"),
-        ("bash -! -c *", ("*", "**", ":*"), False, "narrow"),
-        ("bash --bad! -c *", ("*", "**", ":*"), False, "narrow"),
-        ("bash -e! -c *", ("*", "**", ":*"), False, "narrow"),
-        ("bash -c:x", ("*", "**", ":*"), False, "narrow"),
-        ("bash -c * extra", ("*", "**", ":*"), False, "narrow"),
-        ("bash -c *x", ("*", "**", ":*"), False, "narrow"),
-        ("bash - x", ("*", "**", ":*"), False, "narrow"),
-        ("bash :", ("*", "**", ":*"), False, "narrow"),
-        ("bash : x", ("*", "**", ":*"), False, "narrow"),
-        ("git status", ("*", "**", ":*"), False, "narrow"),
-        ("sudo -u *", ("*", "**", ":*"), False, "ungrouped"),
-        ("echo hi", ("*", "**", ":*"), False, "ungrouped"),
+        ("*", ("*", "**", ":*"), "unrestricted-shell"),
+        ("  **  ", ("*", "**", ":*"), "unrestricted-shell"),
+        (":*", ("*", "**", ":*"), "unrestricted-shell"),
+        ("regex:.*", ("*", "**", ":*", "regex:.*", "regex:.+"), "unrestricted-shell"),
+        ("regex:.+", ("*", "**", ":*", "regex:.*", "regex:.+"), "unrestricted-shell"),
+        ("regex:^git status$", ("*", "**", ":*", "regex:.*", "regex:.+"), "ungrouped"),
+        ("python3 *", ("*", "**", ":*"), "interpreter-or-shell"),
+        ("python3:*", ("*", "**", ":*"), "interpreter-or-shell"),
+        ("python3*", ("*", "**", ":*"), "interpreter-or-shell"),
+        ("python3", ("*", "**", ":*"), "interpreter-or-shell"),
+        ("python3 -c *", ("*", "**", ":*"), "narrow"),
+        ("git -c *", ("*", "**", ":*"), "narrow"),
+        ("X=1 python3 *", ("*", "**", ":*"), "interpreter-or-shell"),
+        ("/usr/local/bin/python3.12 *", ("*", "**", ":*"), "interpreter-or-shell"),
+        ("node22", ("*", "**", ":*"), "interpreter-or-shell"),
+        ("python3.12.1 *", ("*", "**", ":*"), "interpreter-or-shell"),
+        ("python3.12 script.py", ("*", "**", ":*"), "narrow"),
+        ("python3.x *", ("*", "**", ":*"), "ungrouped"),
+        ("python3-config *", ("*", "**", ":*"), "ungrouped"),
+        ("FOO=1 _BAR=2 git *", ("*", "**", ":*"), "runs-other-commands"),
+        ("foo-bar=1 git *", ("*", "**", ":*"), "ungrouped"),
+        ("sudo -u root -E bash *", ("*", "**", ":*"), "interpreter-or-shell"),
+        ("sudo -- /bin/sh -c *", ("*", "**", ":*"), "unrestricted-shell"),
+        ("env -i -u PATH FOO=1 python3 *", ("*", "**", ":*"), "interpreter-or-shell"),
+        ("exec -a sh zsh -lc *", ("*", "**", ":*"), "unrestricted-shell"),
+        ("command -p sh -e -c:*", ("*", "**", ":*"), "unrestricted-shell"),
+        ("nice -n 10 nohup timeout -s KILL 30 bash --norc -c *", ("*", "**", ":*"), "unrestricted-shell"),
+        ("bash --login -c **", ("*", "**", ":*"), "unrestricted-shell"),
+        ("bash --norc -c*", ("*", "**", ":*"), "unrestricted-shell"),
+        ("bash -c 'echo hi'", ("*", "**", ":*"), "narrow"),
+        ("bash -! -c *", ("*", "**", ":*"), "narrow"),
+        ("bash --bad! -c *", ("*", "**", ":*"), "narrow"),
+        ("bash -e! -c *", ("*", "**", ":*"), "narrow"),
+        ("bash -c:x", ("*", "**", ":*"), "narrow"),
+        ("bash -c * extra", ("*", "**", ":*"), "narrow"),
+        ("bash -c *x", ("*", "**", ":*"), "narrow"),
+        ("bash - x", ("*", "**", ":*"), "narrow"),
+        ("bash :", ("*", "**", ":*"), "narrow"),
+        ("bash : x", ("*", "**", ":*"), "narrow"),
+        ("git status", ("*", "**", ":*"), "narrow"),
+        ("sudo -u *", ("*", "**", ":*"), "ungrouped"),
+        ("echo hi", ("*", "**", ":*"), "ungrouped"),
     ],
 )
-def test_classify_shell_rule_stream_groups_shell_rules(
-    rule: str, unres: tuple[str, ...], reject_regex: bool, expected: str
-) -> None:
-    assert classify_shell_rule_stream(iter(rule), unrestricted=unres, reject_regex=reject_regex) == expected
+def test_classify_shell_rule_stream_groups_shell_rules(rule: str, unres: tuple[str, ...], expected: str) -> None:
+    assert classify_shell_rule_stream(iter(rule), unrestricted=unres) == expected
 
 
 @pytest.mark.unhappy
@@ -86,8 +87,15 @@ def test_classify_shell_rule_stream_handles_empty_and_malformed() -> None:
         (r"~\.aws\credentials", None, "file-rule-on-home-or-credential-location"),
         (".env", None, "file-rule-on-home-or-credential-location"),
         ("/synthetic/home/.config/gh/hosts.yml", None, "file-rule-on-home-or-credential-location"),
+        ("/synthetic/home", Path("/synthetic/home"), "file-rule-on-home-or-credential-location"),
+        ("/synthetic/home/", Path("/synthetic/home"), "file-rule-on-home-or-credential-location"),
         ("/synthetic/home/*", Path("/synthetic/home"), "file-rule-on-home-or-credential-location"),
+        ("/synthetic/home/**", Path("/synthetic/home"), "file-rule-on-home-or-credential-location"),
+        ("//synthetic/home", Path("/synthetic/home"), "file-rule-on-home-or-credential-location"),
+        ("//synthetic/home/", Path("/synthetic/home"), "file-rule-on-home-or-credential-location"),
+        ("//synthetic/home/*", Path("/synthetic/home"), "file-rule-on-home-or-credential-location"),
         ("//synthetic/home/**", Path("/synthetic/home"), "file-rule-on-home-or-credential-location"),
+        ("/synthetic/X/*", Path("/synthetic/X"), "file-rule-on-home-or-credential-location"),
         ("/synthetic/work/app.py", Path("/synthetic/home"), "ungrouped"),
         ("/synthetic/work/app.py", Path("/"), "ungrouped"),
     ],
@@ -98,7 +106,7 @@ def test_classify_file_rule_stream_matches_home_and_credentials(rule: str, home:
 
 @pytest.mark.unhappy
 def test_classify_file_rule_stream_handles_empty_and_non_sensitive() -> None:
-    for text in ("", "   ", "src/my.env.example", "readme.md"):
+    for text in ("", "   ", "src/my.env.example", ".env.example", "readme.md"):
         assert classify_file_rule_stream(iter(text)) == "ungrouped"
 
 
