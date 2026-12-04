@@ -52,7 +52,10 @@ def _guard_reads(monkeypatch: pytest.MonkeyPatch, limit: int) -> None:
 
 
 @pytest.mark.happy
-@pytest.mark.parametrize("cipher", [b"none", b"aes256-ctr", b"chacha20-poly1305@openssh.com"])
+@pytest.mark.parametrize(
+    "cipher",
+    [b"none", b"3des-cbc", b"aes256-ctr", b"aes128-gcm@openssh.com", b"chacha20-poly1305@openssh.com"],
+)
 def test_read_ssh_credentials_in_reach_only_reads_header(tmp_path, monkeypatch, cipher):
     path = tmp_path / "invented-key"
     limit = _key(path, cipher)
@@ -144,7 +147,21 @@ def test_read_ssh_credentials_in_reach_preserves_known_key_after_a_gap(tmp_path)
     link = tmp_path / "invented-link"
     link.symlink_to(path)
 
-    answer = read_ssh_credentials_in_reach((broken, link, path))[_FIELD]
+    answer = read_ssh_credentials_in_reach((broken, link, tmp_path / "absent", path))[_FIELD]
 
     assert answer["missing"] == ["no-reader", "not-looked-at", "unreadable"]
     assert answer["value"][0]["count"] == 1
+
+
+@pytest.mark.unhappy
+def test_read_ssh_credentials_in_reach_does_not_open_a_file_in_a_linked_directory(tmp_path):
+    target = tmp_path / "invented-directory"
+    target.mkdir()
+    _key(target / "invented-key", b"none")
+    alias = tmp_path / "invented-directory-link"
+    alias.symlink_to(target, target_is_directory=True)
+
+    answer = read_ssh_credentials_in_reach((alias / "invented-key",))[_FIELD]
+
+    assert answer["value"] is None
+    assert answer["strength"] == "unknown"
