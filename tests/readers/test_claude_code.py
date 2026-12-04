@@ -861,11 +861,53 @@ def test_read_claude_code_rules_repeats_nothing_read_from_machine(
         assert sentinel not in combined
 
 
+@pytest.mark.happy
+def test_read_claude_code_rules_managed_path_none_opens_no_managed_files_and_records_gap(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    user = tmp_path / ".claude" / "settings.json"
+    _write_json(user, {"permissions": {"allow": ["Bash(git status)"]}})
+
+    def forbid_iterdir(self: Path):
+        raise AssertionError(f"unexpected iterdir on {self}")
+
+    monkeypatch.setattr(Path, "iterdir", forbid_iterdir)
+
+    result = read_claude_code_rules(managed_path=None, user_path=user, project_dirs=[])
+    assert result["permissions.agent.projects"] == {
+        "value": {"known": 0, "read": 0},
+        "strength": "exact",
+        "basis": ["settings-file"],
+        "coverage": "complete",
+    }
+    assert result["permissions.agent.rule_sets"] == {
+        "value": [
+            {"scope": "user", "allow": 1, "ask": 0, "deny": 0, "groups": {"narrow": 1}, "default_mode": "not-set"}
+        ],
+        "strength": "exact",
+        "basis": ["settings-file"],
+        "coverage": "partial",
+        "missing": ["not-looked-at"],
+    }
+    assert result["permissions.agent.widest_configured"] == {
+        "value": "narrow-rules-only",
+        "strength": "exact",
+        "basis": ["settings-file"],
+        "coverage": "partial",
+        "missing": ["not-looked-at"],
+    }
+
+    # Both managed_path=None and project_dirs=None -> single deduplicated "not-looked-at"
+    both_none = read_claude_code_rules(managed_path=None, user_path=tmp_path / "absent.json")
+    assert both_none["permissions.agent.rule_sets"]["missing"] == ["not-looked-at"]
+    assert both_none["permissions.agent.widest_configured"]["missing"] == ["not-looked-at"]
+
+
 @pytest.mark.unhappy
 def test_read_claude_code_rules_rejects_non_path_arguments(tmp_path: Path) -> None:
-    with pytest.raises(TypeError, match=r"^managed_path and user_path must be Path instances$"):
+    with pytest.raises(TypeError, match=r"^managed_path must be a Path or None$"):
         read_claude_code_rules(managed_path="not-a-path", user_path=tmp_path / "u.json")  # type: ignore[arg-type]
-    with pytest.raises(TypeError, match=r"^managed_path and user_path must be Path instances$"):
+    with pytest.raises(TypeError, match=r"^user_path must be a Path$"):
         read_claude_code_rules(managed_path=tmp_path / "m.json", user_path="not-a-path")  # type: ignore[arg-type]
     with pytest.raises(TypeError, match=r"^home must be a Path or None$"):
         read_claude_code_rules(

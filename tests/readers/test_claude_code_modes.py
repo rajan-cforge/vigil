@@ -713,11 +713,73 @@ def test_read_claude_code_modes_unreadable_managed_remote_and_project_files(tmp_
     assert res_proj["permissions.agent.bypass_available"]["value"] == "yes"
 
 
+@pytest.mark.happy
+def test_read_claude_code_modes_managed_path_none_opens_no_managed_files_and_records_gap(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    user = tmp_path / ".claude" / "settings.json"
+    _write_json(user, {"skipDangerousModePermissionPrompt": True})
+
+    def forbid_iterdir(self: Path):
+        raise AssertionError(f"unexpected iterdir on {self}")
+
+    real_open = os.open
+    opened: list[Path] = []
+
+    def spy_open(path: object, flags: int, *args: object) -> int:
+        if isinstance(path, Path):
+            opened.append(path)
+        return real_open(path, flags, *args)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(Path, "iterdir", forbid_iterdir)
+    monkeypatch.setattr(os, "open", spy_open)
+
+    result = read_claude_code_modes(managed_path=None, user_path=user, project_dirs=[])
+    assert opened == [user]
+    assert result == {
+        "permissions.agent.managed_settings": {"value": None, "strength": "unknown", "reason": "not-looked-at"},
+        "permissions.agent.sandbox": {
+            "value": "off",
+            "strength": "exact",
+            "basis": ["settings-file"],
+            "coverage": "partial",
+            "missing": ["not-looked-at"],
+        },
+        "permissions.agent.bypass_available": {
+            "value": "yes",
+            "strength": "exact",
+            "basis": ["settings-file"],
+            "coverage": "partial",
+            "missing": ["not-looked-at"],
+        },
+        "permissions.agent.bypass_previously_accepted": {
+            "value": "yes",
+            "strength": "exact",
+            "basis": ["settings-file"],
+        },
+    }
+
+    # With remote managed settings present, remote outranks omitted local managed_path.
+    remote = tmp_path / ".claude" / "remote-settings.json"
+    _write_json(remote, {"sandbox": {"enabled": True}})
+    with_remote = read_claude_code_modes(managed_path=None, user_path=user, project_dirs=[], remote_managed_path=remote)
+    assert with_remote["permissions.agent.managed_settings"] == {
+        "value": "yes",
+        "strength": "exact",
+        "basis": ["settings-file"],
+    }
+    assert with_remote["permissions.agent.sandbox"] == {
+        "value": "on",
+        "strength": "exact",
+        "basis": ["settings-file"],
+    }
+
+
 @pytest.mark.unhappy
 def test_read_claude_code_modes_validates_argument_types(tmp_path: Path) -> None:
-    with pytest.raises(TypeError, match=r"^managed_path and user_path must be Path instances$"):
+    with pytest.raises(TypeError, match=r"^managed_path must be a Path or None$"):
         read_claude_code_modes(managed_path="x", user_path=tmp_path / "u.json")  # type: ignore[arg-type]
-    with pytest.raises(TypeError, match=r"^managed_path and user_path must be Path instances$"):
+    with pytest.raises(TypeError, match=r"^user_path must be a Path$"):
         read_claude_code_modes(managed_path=tmp_path / "m.json", user_path="x")  # type: ignore[arg-type]
     with pytest.raises(TypeError, match=r"^remote_managed_path must be a Path or None$"):
         read_claude_code_modes(
