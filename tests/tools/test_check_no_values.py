@@ -168,3 +168,32 @@ def test_main_returns_one_and_never_prints_matched_text(tmp_path: Path, capsys: 
     assert ":1: absolute-home-path" in captured.out
     assert home_str not in captured.out
     assert "devuser" not in captured.out
+
+
+@pytest.mark.happy
+def test_scan_lines_allows_bare_private_key_armor_line() -> None:
+    header = "-----BEGIN " + "OPENSSH PRIVATE KEY-----"
+    lines = [
+        (1, f'_HEADER = "{header}"'),
+        (2, "next_line = 'short_text'"),
+        (3, f'_SHORT = "{header}\\n' + "A" * 39 + '"'),
+    ]
+    assert scan_lines("src/ssh.py", lines) == []
+
+
+@pytest.mark.unhappy
+def test_scan_lines_flags_armor_line_followed_by_base64_body_line() -> None:
+    header = "-----BEGIN " + "OPENSSH PRIVATE KEY-----"
+    body = "A1b2C3d4E5" * 4
+    findings = scan_lines("src/key.pem", [(1, header), (2, body)])
+    assert findings == ["src/key.pem:1: token-shaped-string"]
+    assert body not in findings[0]
+
+
+@pytest.mark.unhappy
+def test_scan_lines_flags_armor_line_and_base64_body_inside_one_string() -> None:
+    header = "-----BEGIN " + "RSA PRIVATE KEY-----"
+    body = "Q9w8E7r6T5" * 4
+    findings = scan_lines("src/inline.py", [(5, f'k = "{header}\\n{body}"')])
+    assert findings == ["src/inline.py:5: token-shaped-string"]
+    assert body not in findings[0]
