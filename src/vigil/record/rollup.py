@@ -8,7 +8,7 @@ type-checked before use and nothing here raises. A problem never repeats a value
 from __future__ import annotations
 
 import re
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 
 from vigil.record.vocab import VOCABULARIES
 
@@ -20,8 +20,6 @@ WITHOUT_RANGE = ("bypass",)
 """Starting modes whose row says the dropped range does not arise."""
 
 _REPLACEMENT = re.compile(r"(user|plugin)-defined-[1-9][0-9]*")
-_REGISTRY_NAME = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}")
-"""A tool-server name the registry can give: plain lower-case, as the worked examples show."""
 _PROGRAM = re.compile(r"[A-Za-z0-9._+-]{1,40}")
 _SHAPE_REQUIRED = frozenset({"list", "tool", "wide", "count"})
 _SHAPE_ALLOWED = _SHAPE_REQUIRED | {"program"}
@@ -200,7 +198,7 @@ def _shapes(line: dict, included: list) -> list[str]:
     return problems
 
 
-def _servers(line: dict, included: list) -> list[str]:
+def _servers(line: dict, included: list, known: Collection[str]) -> list[str]:
     problems: list[str] = []
     for server in _maps(_dig(line, "connections.tool_servers.value")):
         name = server.get("name")
@@ -209,10 +207,10 @@ def _servers(line: dict, included: list) -> list[str]:
             problems.append("connections.tool_servers.value[].name: a name is text")
         elif replaced and (replaced.group(1) == "plugin") != (server.get("source") == "plugin"):
             problems.append("connections.tool_servers.value[].name: plugin-defined names are for plugin servers only")
-        elif not replaced and "server-names" not in included and not _REGISTRY_NAME.fullmatch(name):
+        elif not replaced and "server-names" not in included and name not in known:
             problems.append(
                 "connections.tool_servers.value[].name: "
-                "a replacement name or a registry name, unless server-names is included"
+                "a replacement name or a name the registry knows, unless server-names is included"
             )
         if "program" in server and "server-programs" not in included:
             problems.append(
@@ -230,15 +228,20 @@ def _servers(line: dict, included: list) -> list[str]:
     return problems
 
 
-def rollup_problems(line: dict) -> list[str]:
-    """Return the problems in the fields of one parsed line that must agree with one another."""
+def rollup_problems(line: dict, *, known_server_names: Collection[str] = ()) -> list[str]:
+    """Return the problems in the fields of one parsed line that must agree with one another.
+
+    ``known_server_names`` are the real tool-server names the registry knows; under default disclosure no other real
+    name may be written.
+    """
     instances = _maps(_dig(line, "run.instances.value"))
     problems = [problem for instance in instances for problem in _instance(line, instance)]
     if instances and _dig(line, "permissions.agent.starting_mode") is not None:
         problems.append("permissions.agent.starting_mode: present although run.instances has entries")
     included = _dig(line, "disclosure.included")
     included = included if isinstance(included, list) else []
-    problems += _rule_sets(line) + _shapes(line, included) + _servers(line, included)
+    known = frozenset(name for name in known_server_names if isinstance(name, str))
+    problems += _rule_sets(line) + _shapes(line, included) + _servers(line, included, known)
     flags = line.get("flags")
     if "flags" in line and not isinstance(flags, list):
         problems.append("flags: a list of answer objects")

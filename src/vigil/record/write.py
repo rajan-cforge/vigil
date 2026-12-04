@@ -89,7 +89,7 @@ def _text(line: dict) -> str | None:
         return None
 
 
-def _check_machine(machine: object) -> tuple[str, int, float, str, Mapping[str, Mapping]]:
+def _check_machine(machine: object) -> tuple[str, int, float, str, Mapping[str, Mapping], frozenset[str]]:
     if not isinstance(machine, Mapping):
         raise RecordError("the machine mapping is not a mapping")
     hardware_uuid, user_id, now = machine.get("hardware_uuid"), machine.get("user_id"), machine.get("now")
@@ -102,9 +102,11 @@ def _check_machine(machine: object) -> tuple[str, int, float, str, Mapping[str, 
     registry = machine.get("registry")
     version = registry.get("version") if isinstance(registry, Mapping) else None
     entries = registry.get("entries") if isinstance(registry, Mapping) else None
-    if not isinstance(version, str) or not isinstance(entries, Mapping):
+    servers = registry.get("tool_servers", []) if isinstance(registry, Mapping) else None
+    named = isinstance(servers, list) and all(isinstance(name, str) for name in servers)
+    if not isinstance(version, str) or not isinstance(entries, Mapping) or not named:
         raise RecordError("the registry is not a mapping with a version and its entries")
-    return hardware_uuid, user_id, now, version, entries
+    return hardware_uuid, user_id, now, version, entries, frozenset(servers)
 
 
 def _disclosure(include: object, managed_include: object) -> dict[str, object]:
@@ -131,7 +133,9 @@ def _common(record_type: object, observed_at: str, scan_uid: str, machine_uid: s
     }
 
 
-def _item_line(parts: tuple[str, str, str, dict], uid: str, entry: object, fields: object) -> str | None:
+def _item_line(
+    parts: tuple[str, str, str, dict], uid: str, entry: object, fields: object, known: frozenset[str]
+) -> str | None:
     """Build and check one item line; None when it cannot be written or fails validate_line."""
     if not isinstance(entry, Mapping) or not isinstance(fields, Mapping):
         return None
@@ -148,7 +152,7 @@ def _item_line(parts: tuple[str, str, str, dict], uid: str, entry: object, field
         if not isinstance(path, str) or _owns(path, _ITEM_OWNED) or not _place(line, path, value):
             return None
     text = _text(line)
-    return text if text is not None and validate_line(text) == [] else None
+    return text if text is not None and validate_line(text, known_server_names=known) == [] else None
 
 
 def write_record(
@@ -162,7 +166,7 @@ def write_record(
     machine_id: str | None = None,
 ) -> Path:
     """Write one record file: the scan record, then one checked line per agent; return its path."""
-    hardware_uuid, user_id, now, registry_version, entries = _check_machine(machine)
+    hardware_uuid, user_id, now, registry_version, entries, servers = _check_machine(machine)
     if machine_id is not None and not (isinstance(machine_id, str) and _MACHINE_ID.fullmatch(machine_id)):
         raise RecordError("--machine-id is not of the documented shape")
     if not isinstance(agents, Mapping) or any(uid not in entries for uid in agents):
@@ -184,7 +188,7 @@ def write_record(
     refused: list[str] = []
     size = 0
     for uid in sorted(agents):
-        text = _item_line(parts, uid, entries[uid], agents[uid])
+        text = _item_line(parts, uid, entries[uid], agents[uid], servers)
         if (
             text is None
             or len(written) >= ITEM_LIMIT
