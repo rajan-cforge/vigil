@@ -19,7 +19,6 @@ DROPPED: Mapping[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
 WITHOUT_RANGE = ("bypass",)
 """Starting modes whose row says the dropped range does not arise."""
 
-_REPLACEMENT = re.compile(r"(user|plugin)-defined-[1-9][0-9]*")
 _PROGRAM = re.compile(r"[A-Za-z0-9._+-]{1,40}")
 _SHAPE_REQUIRED = frozenset({"list", "tool", "wide", "count"})
 _SHAPE_ALLOWED = _SHAPE_REQUIRED | {"program"}
@@ -61,17 +60,18 @@ def _rank(strength: object) -> int:
     return order.index(strength) if isinstance(strength, str) and strength in order else len(order)
 
 
-def _set_name(rule_set: dict) -> str:
-    project = rule_set.get("project")
-    return f"{project}/{rule_set.get('scope')}" if project else str(rule_set.get("scope"))
+def _set_names(rule_set: dict) -> set[str]:
+    """A rule set's reference, scope:path; and, until the readers move to paths, p<N>/scope (LEGACY_FORMS)."""
+    project, scope = rule_set.get("project"), rule_set.get("scope")
+    return {f"{scope}:{project}", f"{project}/{scope}"} if project else {str(scope)}
 
 
 def _group_counts(line: dict, references: object) -> tuple[dict[str, int], int]:
     counts: dict[str, int] = {}
     total = 0
-    names = references if isinstance(references, list) else None
+    names = {name for name in references if isinstance(name, str)} if isinstance(references, list) else None
     for rule_set in _maps(_dig(line, "permissions.agent.rule_sets.value")):
-        if names is not None and _set_name(rule_set) not in names:
+        if names is not None and not _set_names(rule_set) & names:
             continue
         total += _count(rule_set.get("allow"))
         groups = rule_set.get("groups")
@@ -134,7 +134,7 @@ def _rule_sets(line: dict) -> list[str]:
                 problems.append(f"permissions.agent.rule_sets.value[]: {name} is a whole number, 0 or more")
         if sum(_count(n) for n in (groups if isinstance(groups, dict) else {}).values()) != rule_set.get("allow"):
             problems.append("permissions.agent.rule_sets.value[].groups: counts do not add up to the allow count")
-    known = {_set_name(rule_set) for rule_set in sets}
+    known = {name for rule_set in sets for name in _set_names(rule_set)}
     sets_answer = _dig(line, "permissions.agent.rule_sets")
     sets_answer = sets_answer if isinstance(sets_answer, dict) else {}
     sets_partial = sets_answer.get("coverage") == "partial" or sets_answer.get("strength") == "unknown"
@@ -166,7 +166,7 @@ def _rule_sets(line: dict) -> list[str]:
     return problems
 
 
-def _shapes(line: dict, included: list) -> list[str]:
+def _shapes(line: dict, omitted: list) -> list[str]:
     problems: list[str] = []
     names = [server.get("name") for server in _maps(_dig(line, "connections.tool_servers.value"))]
     servers = {name for name in names if isinstance(name, str)}
@@ -174,8 +174,8 @@ def _shapes(line: dict, included: list) -> list[str]:
         if "rule_shapes" not in rule_set:
             continue
         shapes = rule_set["rule_shapes"]
-        if "rule-shapes" not in included:
-            problems.append(f"{_SHAPES}: present although rule-shapes is not included")
+        if "rule-shapes" in omitted:
+            problems.append(f"{_SHAPES}: present although rule-shapes is omitted")
         if not isinstance(shapes, list) or len(_maps(shapes)) != len(shapes):
             problems.append(f"{_SHAPES}: a list of maps")
             continue
@@ -198,24 +198,13 @@ def _shapes(line: dict, included: list) -> list[str]:
     return problems
 
 
-def _servers(line: dict, included: list, known: Collection[str]) -> list[str]:
+def _servers(line: dict, omitted: list) -> list[str]:
     problems: list[str] = []
     for server in _maps(_dig(line, "connections.tool_servers.value")):
-        name = server.get("name")
-        replaced = _REPLACEMENT.fullmatch(name) if isinstance(name, str) else None
-        if not isinstance(name, str):
+        if not isinstance(server.get("name"), str):
             problems.append("connections.tool_servers.value[].name: a name is text")
-        elif replaced and (replaced.group(1) == "plugin") != (server.get("source") == "plugin"):
-            problems.append("connections.tool_servers.value[].name: plugin-defined names are for plugin servers only")
-        elif not replaced and "server-names" not in included and name not in known:
-            problems.append(
-                "connections.tool_servers.value[].name: "
-                "a replacement name or a name the registry knows, unless server-names is included"
-            )
-        if "program" in server and "server-programs" not in included:
-            problems.append(
-                "connections.tool_servers.value[].program: present although server-programs is not included"
-            )
+        if "program" in server and "server-programs" in omitted:
+            problems.append("connections.tool_servers.value[].program: present although server-programs is omitted")
         program = server.get("program")
         if (
             "program" in server
@@ -231,17 +220,16 @@ def _servers(line: dict, included: list, known: Collection[str]) -> list[str]:
 def rollup_problems(line: dict, *, known_server_names: Collection[str] = ()) -> list[str]:
     """Return the problems in the fields of one parsed line that must agree with one another.
 
-    ``known_server_names`` are the real tool-server names the registry knows; under default disclosure no other real
-    name may be written.
+    Every tool server keeps its real name (owner, 2026-12-04). ``known_server_names`` is accepted and ignored until
+    the callers that still pass it drop it.
     """
     instances = _maps(_dig(line, "run.instances.value"))
     problems = [problem for instance in instances for problem in _instance(line, instance)]
     if instances and _dig(line, "permissions.agent.starting_mode") is not None:
         problems.append("permissions.agent.starting_mode: present although run.instances has entries")
-    included = _dig(line, "disclosure.included")
-    included = included if isinstance(included, list) else []
-    known = frozenset(name for name in known_server_names if isinstance(name, str))
-    problems += _rule_sets(line) + _shapes(line, included) + _servers(line, included, known)
+    omitted = _dig(line, "disclosure.omitted")
+    omitted = omitted if isinstance(omitted, list) else []
+    problems += _rule_sets(line) + _shapes(line, omitted) + _servers(line, omitted)
     flags = line.get("flags")
     if "flags" in line and not isinstance(flags, list):
         problems.append("flags: a list of answer objects")

@@ -17,6 +17,7 @@ from vigil.record.vocab import VOCABULARIES, in_vocabulary
 
 FORMAT = "vigil.record/1.0"
 STRING_CAP = 120
+PATH_CAP = 1024
 TIER_REASON_CAP = 512
 LINE_BYTES = 1024 * 1024
 DEPTH_LIMIT = 12
@@ -27,7 +28,6 @@ AGENT_TYPES: Mapping[int, str | None] = {0: "Unknown", 1: "Native", 2: "LangChai
 _UUID4 = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}")
 _UTC_SECOND = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z")
 _DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
-_TIME_OF_DAY = re.compile(r"\d{1,2}:\d{2}")
 _HEX16 = re.compile(r"[0-9a-f]{16}")
 _MACHINE_ID = re.compile(r"[A-Za-z0-9-]{8,64}")
 _CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f]")
@@ -38,9 +38,20 @@ _REGISTRY_ID = re.compile(r"[a-z0-9][a-z0-9-]{1,63}")
 _VERSION = re.compile(r"[A-Za-z0-9][A-Za-z0-9._+-]{0,63}")
 _IDENTITY = ("machine.hardware_uuid", "machine.serial_number", "machine.host_name", "scan.account_name")
 """Machine identity, in the scan record only (owner, 2026-12-04)."""
-_PROJECT = re.compile(r"p[1-9][0-9]*")
+_PATH = r"\[omitted\]|~(/[^/]+)+|(/[^/]+)+"
+LEGACY_FORMS = (
+    "p<N> project references",
+    "p<N>/scope rule-set references",
+    "run.last_active_on",
+    "disclosure.included",
+)
+"""Forms accepted only until the readers and the writer move to the owner's rulings of 2026-12-04."""
+_PROJECT = re.compile(rf"{_PATH}|p[1-9][0-9]*")
+_LEGACY_INCLUDED = frozenset(VOCABULARIES["disclosure.omitted"]) - {"evidence"}
 _SHAPES: Mapping[str, re.Pattern[str]] = {
-    "run.instances.value[].rule_sets[]": re.compile(r"managed|user|user-local|p[1-9][0-9]*/(project|local)"),
+    "run.instances.value[].rule_sets[]": re.compile(
+        rf"managed|user|user-local|(project|local):({_PATH})|p[1-9][0-9]*/(project|local)"
+    ),
     "run.instances.value[].project": _PROJECT,
     "permissions.agent.rule_sets.value[].project": _PROJECT,
     "credentials.in_settings.value[].project": _PROJECT,
@@ -59,7 +70,9 @@ _SHAPES: Mapping[str, re.Pattern[str]] = {
     "machine.hardware_uuid": re.compile(r"[0-9A-F]{8}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{12}"),
     "machine.serial_number": re.compile(r"[A-Za-z0-9]{1,32}"),
 }
-_PROJECT_PATHS = frozenset(path for path, shape in _SHAPES.items() if shape is _PROJECT)
+_PATHS = frozenset(
+    {*(path for path, shape in _SHAPES.items() if shape is _PROJECT), "run.instances.value[].rule_sets[]"}
+)
 
 _I = "run.instances.value[]."
 _A = "permissions.agent."
@@ -70,7 +83,6 @@ _FIELDS: Mapping[str, str] = {
     "machine.os": "machine.os",
     "machine.arch": "machine.arch",
     "disclosure.source": "disclosure.source",
-    "disclosure.included[]": "disclosure.included",
     "context.run_as": "context.run_as",
     "install.kind.value": "install.kind",
     "install.state.value": "install.state",
@@ -140,6 +152,7 @@ _COMPOSITE_MAPS = frozenset({"activity.tool_uses", "permissions.agent.projects"}
 _ALWAYS_COVERED = "permissions.agent.widest_configured"
 _REQUIRED = ("format", "record_type", "observed_at", "scan.uid", "machine.uid", "disclosure.source", "context.run_as")
 _DATES = frozenset({_I + "started_on", "run.last_active_on.value", "run.last_opened_on.value"})
+_TIMES = frozenset({"run.last_active_at.value", *(f"credentials.used.value[].{k}_used_at" for k in ("first", "last"))})
 _DERIVED_IDS = frozenset({"context.user_uid", _I + "instance_uid"})
 
 
@@ -152,7 +165,8 @@ _FIELD_KEYS = frozenset(
         "determined_by disclosure dm_policy dropped_in_starting_mode duration_seconds editor_extensions "
         "enabled event ever_used exposure flags format full_disk_access groups high hooks how identifier "
         "in_reach in_settings included install instance_uid instances item_count kind known known_marketplace "
-        "last_active_on last_opened_on launch_flags launched launched_from listening loaded_in_agent low "
+        "last_active_on last_active_at first_used_at last_used_at last_opened_on launch_flags launched launched_from "
+        "listening loaded_in_agent low "
         "machine managed_preferences_present managed_settings management missing name native_hosts "
         "not_installed observed_at open_connections os os_version owner packages peer pending_requests "
         "permissions plugins port powers privacy_grants process_count profiles project projects protection "
@@ -168,7 +182,7 @@ _FIELD_KEYS = frozenset(
 """Every field name the record format defines, as the worked examples show them."""
 _TABLE_KEYS = {
     part
-    for table in (_FIELDS, _SHAPES, _YES_NO, _DATES, _DERIVED_IDS)
+    for table in (_FIELDS, _SHAPES, _YES_NO, _DATES, _TIMES, _DERIVED_IDS)
     for path in table
     for part in re.split(r"[.\[\]]+", path)
     if part
@@ -180,7 +194,7 @@ _SHOWN_KEYS = (
 )
 """Keys a problem may name: format fields and vocabulary words. Any other key is shown as *."""
 _SINGLE_VALUE = frozenset(
-    {*_FIELDS, *_SHAPES, *_YES_NO, *_DATES, *_DERIVED_IDS, "exposure.listening.value[].port"}
+    {*_FIELDS, *_SHAPES, *_YES_NO, *_DATES, *_TIMES, *_DERIVED_IDS, "exposure.listening.value[].port"}
     | {"credentials.in_reach.value[].count"}
 )
 """Fields that hold one value; a list or a map there is reported."""
@@ -306,9 +320,7 @@ def _scalar(path: str, node: object, line: dict) -> list[str]:
     if row and node is not None and not in_vocabulary(row, node):
         problems.append(f"{path}: not a value of the {row} vocabulary")
     shape = _SHAPES.get(path)
-    included = _dig(line, "disclosure.included")
-    paths_shown = isinstance(included, list) and "project-paths" in included
-    if shape and not (path in _PROJECT_PATHS and paths_shown) and not _unknown_answer_value(line, path, node):
+    if shape and not _unknown_answer_value(line, path, node):
         if not (isinstance(node, str) and shape.fullmatch(node)):
             problems.append(f"{path}: not of the documented shape")
     if path == "exposure.listening.value[].port":
@@ -329,12 +341,13 @@ def _text(path: str, text: str) -> list[str]:
         problems.append(f"{path}: 'not-applicable' is written; a field that does not apply is left out")
     if _CONTROL.search(text):
         problems.append(f"{path}: contains a control character")
-    if len(text) > (TIER_REASON_CAP if path == "tier_reason" else STRING_CAP):
+    is_path = path in _PATHS or path.endswith(".evidence[].file")
+    if len(text) > (TIER_REASON_CAP if path == "tier_reason" else PATH_CAP if is_path else STRING_CAP):
         problems.append(f"{path}: longer than its cap")
     if path in _DATES and not _DATE.fullmatch(text):
         problems.append(f"{path}: not a date")
-    if path != "observed_at" and _TIME_OF_DAY.search(text):
-        problems.append(f"{path}: looks like a time of day; the record carries dates only")
+    if path in _TIMES and not _UTC_SECOND.fullmatch(text):
+        problems.append(f"{path}: not a time in utc to the second")
     return problems
 
 
@@ -368,10 +381,15 @@ def _common(line: dict) -> list[str]:
     if not (isinstance(line.get("observed_at"), str) and _UTC_SECOND.fullmatch(line["observed_at"])):
         problems.append("observed_at: not a time in utc to the second")
     included = _dig(line, "disclosure.included")
-    if not (isinstance(included, list) and all(isinstance(name, str) for name in included)):
-        problems.append("disclosure.included: must be a list of names")
-    elif included != sorted(included):
-        problems.append("disclosure.included: must be sorted")
+    if _dig(line, "disclosure.omitted") is None and included is None:
+        problems.append("disclosure.omitted: missing; every line carries it")
+    elif included is not None and not (
+        isinstance(included, list)
+        and all(isinstance(name, str) for name in included)
+        and included == sorted(set(included))
+        and _LEGACY_INCLUDED.issuperset(included)
+    ):
+        problems.append("disclosure.included: a sorted list of the former include names (LEGACY_FORMS)")
     if not (isinstance(_dig(line, "scan.uid"), str) and _UUID4.fullmatch(_dig(line, "scan.uid"))):
         problems.append("scan.uid: not a lower-case version 4 uuid")
     if not (isinstance(_dig(line, "machine.uid"), str) and _MACHINE_ID.fullmatch(_dig(line, "machine.uid"))):

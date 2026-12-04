@@ -42,11 +42,10 @@ _VOCABULARY_WORDS = {
     "machine.arch": ("arm64 x86_64"),
     "context.run_as": ("user"),
     "disclosure.source": ("default command-line managed-preferences"),
-    "disclosure.included": (
+    "disclosure.omitted": (
         "project-paths server-names variable-names profile-names account-names "
-        "unrecognised-names rule-shapes server-programs"
+        "unrecognised-names rule-shapes server-programs evidence"
     ),
-    "disclosure.omitted": ("evidence"),
     "install.kind": ("app native-program package browser-extension editor-extension built-in-feature"),
     "install.state": ("ok cannot-start incomplete"),
     "install.source": ("vendor-download app-store package-manager browser-store loaded-unpacked built-in"),
