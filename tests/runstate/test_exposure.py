@@ -190,17 +190,21 @@ def test_listening_answers_uses_mocked_libproc_signatures(monkeypatch):
     from types import SimpleNamespace
 
     def pid_info(pid, flavor, arg, out, size):
-        assert pid == 31 and arg == 0
+        assert pid == 31 and arg == 0 and size in (136, 65536)
+        assert pid_info.restype is ctypes.c_int
+        assert pid_info.argtypes == (ctypes.c_int, ctypes.c_int, ctypes.c_uint64, ctypes.c_void_p, ctypes.c_int)
         data = bytearray(136)
         struct.pack_into("=Q", data, 120, 200)
         data = data if flavor == 3 else _fds((4, 2))
-        ctypes.memmove(out, bytes(data), len(data))
+        out[: len(data)] = bytes(data)
         return len(data)
 
     def fd_info(pid, fd, flavor, out, size):
         assert (pid, fd, flavor, size) == (31, 4, 3, 792)
         data = _socket(8080, b"\0" * 10 + b"\xff\xff\x7f\0\0\x01", family=30)
-        ctypes.memmove(out, data, size)
+        assert fd_info.restype is ctypes.c_int
+        assert fd_info.argtypes == (ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_void_p, ctypes.c_int)
+        out[:] = data
         return size
 
     def load(path, *, use_errno):
@@ -228,7 +232,23 @@ def test_snapshot_listeners_marks_missing_library_and_inherits_unknown_state(mon
 def test_snapshot_listeners_reports_invalid_Listener_rows_in_ListenerSnapshot(monkeypatch):
     _api(
         monkeypatch,
-        table=_fds((-1, 2), (4, 2), (5, 2)),
-        sockets={4: _socket(0, bytes(4)), 5: _socket(80, bytes(4), kind=1)},
+        table=_fds((-1, 2), (4, 2), (5, 2), (0, 2)),
+        sockets={4: _socket(0, bytes(4)), 5: _socket(80, bytes(4), kind=1), 0: _socket(54000, bytes(4))},
     )
-    assert exposure.snapshot_listeners(_running(_match())) == exposure.ListenerSnapshot((), ("unreadable",))
+    assert exposure.snapshot_listeners(_running(_match())) == exposure.ListenerSnapshot(
+        (exposure.Listener(31, 54000, "every-interface"),), ("unreadable",)
+    )
+
+
+@pytest.mark.unhappy
+def test_listening_answers_preserves_the_reason_for_unattributed_processes(monkeypatch):
+    _api(monkeypatch, table=b"")
+    state = _running(_match(31, via="parent"))
+    assert _answers(state) == {"value": None, "strength": "unknown", "reason": "cannot-be-known-from-disk"}
+
+
+@pytest.mark.unhappy
+def test_listening_answers_prefers_read_failure_over_an_unattributed_process(monkeypatch):
+    _api(monkeypatch, table=None, starts=(200,))
+    state = _running(_match(), _match(32, via="parent"))
+    assert _answers(state) == {"value": None, "strength": "unknown", "reason": "unreadable"}
