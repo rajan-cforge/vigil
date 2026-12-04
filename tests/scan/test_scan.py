@@ -508,3 +508,26 @@ def test_write_scan_opens_no_managed_file_when_no_managed_path_is_supplied(tmp_p
     agent = _item(_scan(tmp_path, machine), "claude-code")["permissions"]["agent"]
     assert agent["widest_configured"]["value"] != "unrestricted-shell"
     assert all(rule_set["scope"] != "managed" for rule_set in agent["rule_sets"]["value"])
+
+
+# --- Machine identity in the scan record (owner, 2026-12-04).
+@pytest.mark.happy
+def test_write_scan_writes_machine_identity_and_its_reader_ran(tmp_path: Path) -> None:
+    """Serial number, host name and account name reach the scan record; the machine-identity reader ran."""
+    machine, _program = _plant(tmp_path)
+    machine.update(serial_number="EXAMPLE0001", host_name="example-mac", account_name="example-user")
+    first = _scan(tmp_path, machine)[0]
+    assert first["machine"]["serial_number"] == "EXAMPLE0001" and first["machine"]["host_name"] == "example-mac"
+    assert first["scan"]["account_name"] == "example-user"
+    assert first["scan_coverage"]["readers"]["machine-identity"] == {"state": "ran"}
+
+
+@pytest.mark.unhappy
+@pytest.mark.parametrize("missing", ["serial_number", "host_name", "account_name"])
+def test_write_scan_records_machine_identity_it_could_not_read(tmp_path: Path, missing: str) -> None:
+    """A piece of identity that could not be read is left out and the machine-identity reader is failed."""
+    machine, _program = _plant(tmp_path)
+    machine.update(serial_number="EXAMPLE0001", host_name="example-mac", account_name="example-user")
+    machine[missing] = None
+    first = _scan(tmp_path, machine)[0]
+    assert first["scan_coverage"]["readers"]["machine-identity"] == {"state": "failed", "reason": "unreadable"}
