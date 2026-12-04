@@ -1,13 +1,4 @@
-"""Zero-buffer Antigravity CLI connections reader (`tool_servers`, `hooks`, `plugins`, AG7).
-
-Documented locations and keys (docs/claims.md AG7):
-- Global MCP: `~/.gemini/config/mcp_config.json`; workspace MCP: `<workspace>/.agents/mcp_config.json`;
-  plugin MCP: `<plugin>/mcp_config.json` (`mcpServers` with string `command`/`serverUrl`/`url`/`type`,
-  bool `disabled`, string-valued `headers` and `oauth` secrets counted only as `credentials.in_settings`).
-- Global hooks: `~/.gemini/config/hooks.json`; workspace hooks: `<workspace>/.agents/hooks.json`;
-  plugin hooks: `<plugin>/hooks.json` (validates string `command`/`url`/`type`/`matcher` shapes).
-- Global plugins: `~/.gemini/config/plugins/<plugin>/`; workspace plugins: `<workspace>/.agents/plugins/<plugin>/`.
-"""
+"""Read Antigravity CLI tool servers, hooks and plugins without retaining settings values (claim AG7)."""
 
 from __future__ import annotations
 
@@ -42,7 +33,20 @@ _HOOK_EVENTS = {
 _OAUTH_SECRET_KEYS = (
     "clientSecret client_secret CLIENT_SECRET accessToken access_token refreshToken refresh_token token secret"
 ).split()
-_ServerRec = tuple[str, bool, bool]
+_PUBLIC_KEYS = ("Accept", "accept", "Content-Type", "content-type")
+_CREDENTIAL_KEYS = (
+    *_PUBLIC_KEYS,
+    "API_KEY",
+    "TOKEN",
+    "ACCESS_TOKEN",
+    "Authorization",
+    "authorization",
+    "AUTHORIZATION",
+    "Proxy-Authorization",
+    "X-API-Key",
+    "x-api-key",
+)
+_ServerRec = tuple[str, bool, bool, bool, bool]
 
 
 def default_antigravity_cli_connection_paths(home: Path) -> tuple[Path, Path, Path]:
@@ -59,16 +63,17 @@ def _scan_nonempty_str(stream: JsonStream) -> bool:
 
 def _scan_mcp_server(stream: JsonStream) -> _ServerRec:
     tr: str | None = None
-    has_cmd = has_url = disabled = has_cred = False
+    has_cmd = has_url = disabled = has_cred = opaque_cred = False
 
-    def on_hdr(_hk: str | object, _hln: int) -> None:
-        nonlocal has_cred
-        has_cred = _scan_nonempty_str(stream) or has_cred
+    def on_credential(k: str | object, _ln: int) -> None:
+        nonlocal has_cred, opaque_cred
+        present = _scan_nonempty_str(stream)
+        has_cred |= present and isinstance(k, str) and k not in _PUBLIC_KEYS
+        opaque_cred |= present and k is UNKNOWN_KEY
 
-    def on_oauth(ok: str | object, _oln: int) -> None:
-        nonlocal has_cred
+    def on_oauth(ok: str | object, ln: int) -> None:
         if isinstance(ok, str):
-            has_cred = _scan_nonempty_str(stream) or has_cred
+            on_credential(ok, ln)
         else:
             stream.skip_value(4)
 
@@ -84,16 +89,18 @@ def _scan_mcp_server(stream: JsonStream) -> _ServerRec:
             has_cmd = _scan_nonempty_str(stream)
         elif k in ("serverUrl", "url"):
             has_url = _scan_nonempty_str(stream)
-        elif k == "headers":
-            stream.scan_object((), on_hdr)
+        elif k in ("headers", "env"):
+            stream.scan_object(_CREDENTIAL_KEYS, on_credential)
         elif k == "oauth":
             stream.scan_object(_OAUTH_SECRET_KEYS, on_oauth)
         else:
             stream.skip_value(3)
 
-    stream.scan_object(("type", "disabled", "command", "serverUrl", "url", "headers", "oauth"), on_field)
+    keys = ("type", "disabled", "command", "serverUrl", "url", "headers", "env", "oauth")
+    stream.scan_object(keys, on_field)
     resolved = tr if tr is not None else ("stdio" if has_cmd else ("streamable-http" if has_url else "other"))
-    return (resolved, not disabled, has_cred)
+    complete = has_cmd != has_url and (resolved == "stdio") == has_cmd and resolved != "other"
+    return resolved, complete and not disabled, has_cred, opaque_cred, complete
 
 
 def _parse_mcp_file(stream: JsonStream) -> list[_ServerRec]:
@@ -236,13 +243,9 @@ def _dedup_projects(project_dirs: Sequence[Path] | None) -> tuple[Path, ...] | N
         return None
     if isinstance(project_dirs, (str, bytes)) or not isinstance(project_dirs, Sequence):
         raise TypeError("project_dirs must be a sequence of Path")
-    seen: list[Path] = []
-    for item in project_dirs:
-        if not isinstance(item, Path):
-            raise TypeError("project_dirs entries must be Path")
-        if item not in seen:
-            seen.append(item)
-    return tuple(seen)
+    if any(not isinstance(item, Path) for item in project_dirs):
+        raise TypeError("project_dirs entries must be Path")
+    return tuple(dict.fromkeys(project_dirs))
 
 
 def _list_answer(items: list[dict[str, object]], missing: set[str], ok: bool) -> dict[str, object]:
@@ -294,10 +297,12 @@ def read_antigravity_cli_connections(
                 p_miss.add("unreadable")
             return
         s_ok = c_ok = True
-        if not items:
-            return
         hdr_cnt = 0
-        for tr, enabled, has_hdr in items:
+        for tr, enabled, has_hdr, opaque_cred, complete in items or ():
+            if not complete:
+                s_miss.add("unreadable")
+            if opaque_cred:
+                c_miss.add("cannot-be-known-from-disk")
             if is_plugin:
                 plug_num += 1
                 provides["tool_servers"] += 1
