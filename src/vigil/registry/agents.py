@@ -44,6 +44,8 @@ KNOWN_AGENTS: tuple[RegistryEntry, ...] = (
         tier_claims=("K6", "R5"),
         team_id="Q6L2SF6YDW",
         publisher=PUBLISHER_NOT_CONFIRMED,
+        # Filled by the rules reader (agent-settings, projects) and the modes reader (sandbox, bypass-mode).
+        features=("agent-settings", "bypass-mode", "projects"),
         ocsf_type_id=OCSF_NATIVE,
     ),
     RegistryEntry(
@@ -223,3 +225,7 @@ KNOWN_AGENTS: tuple[RegistryEntry, ...] = (
     ),
 )
 """Discovery walks this table, in this order."""
+
+
+KNOWN_SERVER_NAMES = frozenset(name for entry in KNOWN_AGENTS for name in entry.bundled_servers)
+"""Every tool-server name a known vendor's app bundles: real names allowed under default disclosure."""

@@ -24,6 +24,7 @@ _ID = re.compile(r"[a-z0-9][a-z0-9-]{1,63}")
 _CLAIM = re.compile(r"[A-Z]{1,2}[0-9]{1,2}")
 _RULING = re.compile(r"[a-z_ ]{5,60}, \d{4}-\d{2}-\d{2}")
 _TEAM_ID = re.compile(r"[A-Z0-9]{10}")
+_SERVER_NAME = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}")
 _HTTPS_URL = re.compile(r"https://[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+(/\S*)?")
 _QUOTES = ('"', "“", "”")
 
@@ -73,6 +74,8 @@ class RegistryEntry:
     launchd_labels: tuple[str, ...] = ()
     extension_ids: tuple[str, ...] = ()
     extra_aliases: tuple[str, ...] = ()
+    bundled_servers: tuple[str, ...] = ()
+    """Tool-server names shipped inside this vendor's app; real names by default (owner, 2026-12-04)."""
     interpreter_hosted: bool = False
     """The product is a script run by a generic interpreter such as node, not its own executable."""
     team_id: str = ""
@@ -97,6 +100,9 @@ class RegistryEntry:
         if self.install_kind == "browser-extension":
             _require(bool(self.extension_ids), "a browser-extension entry needs an extension id")
         self._check_tier()
+        servers = self.bundled_servers
+        plain = isinstance(servers, tuple) and all(isinstance(n, str) and _SERVER_NAME.fullmatch(n) for n in servers)
+        _require(plain and len(servers) == len(set(servers)), "bundled_servers must be plain names without repeats")
         _closed_list(self.flags, FLAGS, "flags")
         _closed_list(self.features, FEATURES, "features")
         self._check_publisher()
