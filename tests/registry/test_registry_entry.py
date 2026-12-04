@@ -61,6 +61,13 @@ class TestVocabularies:
 
         assert registry.FEATURES == tuple(spec.registry_features())
 
+    @pytest.mark.happy
+    def test_feature_fields_are_the_record_formats_rows(self):
+        """Each feature key brings in exactly the fields its row of "Registry features" names."""
+        from tests.record import spec
+
+        assert dict(registry.FEATURE_FIELDS) == {key: tuple(fields) for key, fields in spec.registry_features().items()}
+
 
 class TestRegistryEntry:
     @pytest.mark.happy

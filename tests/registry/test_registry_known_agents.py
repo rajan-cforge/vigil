@@ -258,3 +258,56 @@ def test_known_agents_claude_code_declares_the_features_its_landed_readers_fill(
     """The rules and modes readers fill agent-settings, bypass-mode and projects for Claude Code."""
     assert by_slug()["claude-code"].features == ("agent-settings", "bypass-mode", "projects")
     assert all(not e.features for e in KNOWN_AGENTS if e.slug != "claude-code")
+
+
+# --- Features matching each product's readers (owner, 2026-12-04).
+@pytest.mark.happy
+@pytest.mark.parametrize(
+    ("slug", "features"),
+    [
+        ("claude-code", {"agent-settings", "bypass-mode", "projects", "transcripts"}),
+        (
+            "codex-cli",
+            {
+                "agent-settings",
+                "bypass-mode",
+                "projects",
+                "shared-settings",
+                "trusted-projects",
+                "credentials-in-settings",
+                "tool-servers",
+            },
+        ),
+        (
+            "chatgpt-desktop",
+            {
+                "agent-settings",
+                "bypass-mode",
+                "projects",
+                "shared-settings",
+                "trusted-projects",
+                "credentials-in-settings",
+                "tool-servers",
+            },
+        ),
+        ("antigravity-cli", {"transcripts"}),
+        (
+            "cursor",
+            {
+                "agent-settings",
+                "bypass-mode",
+                "projects",
+                "single-mode",
+                "hooks",
+                "tool-servers",
+                "credentials-in-settings",
+            },
+        ),
+    ],
+)
+def test_known_agents_declare_the_features_their_readers_produce(slug: str, features: set[str]) -> None:
+    """Codex CLI, ChatGPT Desktop, Antigravity CLI and Grok Build declare the features of their readers."""
+    from vigil.registry import KNOWN_AGENTS
+
+    entry = next(entry for entry in KNOWN_AGENTS if entry.slug == slug)
+    assert set(entry.features) == features
