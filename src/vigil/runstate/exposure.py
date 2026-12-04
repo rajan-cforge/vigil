@@ -13,6 +13,7 @@ if TYPE_CHECKING:
     from vigil.runstate import MatchedProcess, RunState
 
 Scope = Literal["every-interface", "this-machine-only", "specific-address"]
+_Owner = Literal["agent", "tool-server"]
 _SocketCall = Callable[[int, int, int, bytearray, int], int]
 _FIELD = "exposure.listening"
 
@@ -46,6 +47,7 @@ class Listener:
     pid: int
     port: int
     scope: Scope
+    owner: _Owner = "agent"
 
 
 @dataclass(frozen=True)
@@ -83,7 +85,7 @@ def _same_process(proc: MatchedProcess, pid_info: _SocketCall) -> bool:
     )
 
 
-def _listener(pid: int, data: bytearray) -> Listener | None:
+def _listener(process: MatchedProcess, data: bytearray) -> Listener | None:
     protocol, family = struct.unpack_from("=ii", data, _PROTOCOL_AND_FAMILY)
     if protocol != _TCP or family not in (_INET, _INET6):
         return None
@@ -105,7 +107,8 @@ def _listener(pid: int, data: bytearray) -> Listener | None:
         scope = "this-machine-only"
     else:
         scope = "specific-address"
-    return Listener(pid, port, scope)
+    owner = "tool-server" if process.via == "parent" else "agent"
+    return Listener(process.pid, port, scope, owner)
 
 
 def _read_process(proc: MatchedProcess, pid_info: _SocketCall, fd_info: _SocketCall) -> ListenerSnapshot:
@@ -129,7 +132,7 @@ def _read_process(proc: MatchedProcess, pid_info: _SocketCall, fd_info: _SocketC
             failed = True
             continue
         try:
-            result = _listener(proc.pid, data)
+            result = _listener(proc, data)
         except ValueError:
             failed = True
             continue
@@ -155,9 +158,6 @@ def snapshot_listeners(state: RunState) -> ListenerSnapshot:
     listeners: list[Listener] = []
     inspected = False
     for process in state.processes or ():
-        if process.via == "parent":
-            missing.add("cannot-be-known-from-disk")
-            continue
         snapshot = _read_process(process, pid_info, fd_info)
         missing.update(snapshot.missing)
         if snapshot.listeners is not None:
@@ -173,17 +173,25 @@ def listening_answers(state: RunState) -> dict[str, dict[str, object]]:
     if snapshot.listeners is None:
         reason = "unreadable" if "unreadable" in missing else next(iter(snapshot.missing), "not-looked-at")
         return {_FIELD: {"value": None, "strength": "unknown", "reason": reason}}
-    bindings: set[tuple[int, Scope]] = set()
+    bindings: set[tuple[int, Scope, _Owner]] = set()
     for listener in snapshot.listeners:
         if listener.scope == "specific-address":
             # Record v1 has no value for a listener bound to a specific non-loopback address.
             missing.add("cannot-be-known-from-disk")
         else:
-            bindings.add((listener.port, listener.scope))
+            bindings.add((listener.port, listener.scope, listener.owner))
+    owners = {owner for _, _, owner in bindings}
+    basis = ["socket-table"]
+    value = []
+    for port, scope, owner in sorted(bindings):
+        part: dict[str, object] = {"port": port, "bound": scope, "owner": owner}
+        if len(owners) > 1:
+            part.update(strength="likely" if owner == "tool-server" else "exact", basis=basis)
+        value.append(part)
     answer: dict[str, object] = {
-        "value": [{"port": port, "bound": scope, "owner": "agent"} for port, scope in sorted(bindings)],
-        "strength": "exact",
-        "basis": ["socket-table"],
+        "value": value,
+        "strength": "likely" if "tool-server" in owners else "exact",
+        "basis": basis,
         "coverage": "partial" if missing else "complete",
     }
     if missing:
