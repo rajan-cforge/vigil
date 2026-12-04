@@ -82,7 +82,7 @@ still interpretable:
 | `observed_at` | UTC time the scan started, to the second |
 | `scan.uid`, `machine.uid` | See "Identifiers" |
 | `disclosure` | `included`: the `--include` names in force, as a sorted list, `[]` by default. `source`: where that list came from |
-| `context` | `run_as` and `user_uid`, the pseudonymous id of the user whose files this line describes |
+| `context` | `run_as` and `user_uid`, the derived id of the user whose files this line describes |
 
 One item record is written per agent, per machine, **per user context** (ratified).
 Format 1.0 is written by a scan running as the signed-in user, so `run_as` is always
@@ -93,8 +93,9 @@ How a record file leaves the machine is out of scope for format 1.0.
 
 ### Identifiers
 
-The three derived ids are pseudonymous: stable, and reversible only by someone who
-already holds the hardware UUID. `scan.uid` is random.
+The three derived ids are stable. They are not pseudonymous: the scan record carries the
+hardware UUID itself ("Machine identity", owner 2026-12-04), so anyone holding a record
+file can recompute them. `scan.uid` is random.
 
 Exact derivation, so two implementations agree. `U` is the hardware UUID as macOS
 prints it: 36 characters, upper-case hexadecimal with hyphens. `hex16(x)` is the first
@@ -122,21 +123,12 @@ like a derived id; a reader does not need to tell them apart.
 Every date in a record (`started_on`, `last_active_on`, `last_opened_on`) is a UTC date
 written `YYYY-MM-DD`. `observed_at` is UTC, to the second, written `YYYY-MM-DDTHH:MM:SSZ`.
 
-`context.user_uid` and `instance_uid` are keyed on the hardware UUID itself and not on `machine.uid`,
-because `machine.uid` is printed in the record. Keyed on it, anyone holding a record
-could try every process id and every second of the start date and recover the time of
-day a session began, which the record withholds, and could try every user id. Keyed on
-the hardware UUID, that search needs a value the record does not contain. With
-`--machine-id` in use the derived ids are still keyed on the hardware UUID.
-
-**Assumption.** The pseudonymity of `machine.uid`, `context.user_uid` and `instance_uid`
-all assume the hardware UUID cannot be guessed. If it could be, `machine.uid` would
-confirm a guess and the other two would follow. That is assumed here, not
-verified: Apple's documentation says where the value is shown and what it is used for,
-and nothing found so far says how it is made on Apple silicon or on Intel. One machine's
-value was observed to be a name-based (version 5) UUID, made by hashing other
-identifiers that are not known (claims F28).
-This does not block approval of the format; it is listed under "Still open".
+`context.user_uid` and `instance_uid` were keyed on the hardware UUID, and not on
+`machine.uid`, so that a record would not let anyone recover a session's start time of day
+or the numeric user id. With the hardware UUID in the scan record that no longer holds:
+trying every second of an instance's `started_on` date recovers the time of day it began,
+and trying every user id recovers the user id. The derivation is kept so that ids stay
+stable across versions; what this exposes is listed under "Still open".
 
 ### Versioning
 
@@ -350,7 +342,8 @@ what an app has been granted here is in `permissions.os.privacy_grants`.
 | Hooks, plugins | Counts by event and by source. Plugin names are not carried in format 1.0 |
 | Browser and channel facts | An extension's site access, its browser permission names, the count of sites the user has withheld, profile counts, and the registry ids and signature state of the programs it can message; a remote-control channel's kind, whether it is on, its policy, sender counts and whether a channel credential exists (never the credential); declared macOS capabilities; privacy grants when they were read |
 | Answer metadata | On every answer: its strength, its basis (source kinds; a path appears only in `evidence`), the reason when unknown, and coverage with what is missing. Which rule sets apply to a session, by reference |
-| Pseudonymous identifiers | `machine.uid`, `scan.uid`, `context.user_uid`, `instance_uid`, as defined under "Identifiers" |
+| Identifiers | `machine.uid`, `scan.uid`, `context.user_uid`, `instance_uid`, as defined under "Identifiers" |
+| Machine identity | In the scan record: host name, the account the scan ran as, serial number, hardware UUID, macOS version, scan time, Vigil version and registry version (owner, 2026-12-04; "Scan record") |
 | The record envelope | `format`, `record_type`, `observed_at`, the disclosure list and its source, and `run_as` |
 | Registry facts | The tier and its reason, the framework type, flags, whether the publisher is confirmed, install source and number of copies, whether a native-messaging link to a browser is registered, whether the vendor documents a cloud relay, and account connectors (usually unknown) |
 | macOS layer | Whether the program is sandboxed, with component counts |
@@ -369,7 +362,7 @@ named by its path only in `evidence[].file`.
 | Project paths and folder names, outside `evidence` | Names clients and products. In `evidence[].file` a settings path is on by default (owner, 2026-12-03) |
 | User-defined tool-server names | A server on the evidence machine was named after a project |
 | Environment variable names | A password variable on the evidence machine was named after a project |
-| Profile, context and key-file names; account names; host name; user name | Personal or company-identifying. A credential file's path appears in `evidence[].file` |
+| Profile, context and key-file names; the accounts an agent is signed in to | Personal or company-identifying. A credential file's path appears in `evidence[].file`. The machine's host name and the macOS account the scan ran as are machine identity, on by default |
 | Names of installed items the registry does not know | A list of everything installed |
 | Rule-shape lists per scope and server program names | Detail a company may want, in reduced form only (below). Each rule's own shape is in its `evidence` by default |
 
@@ -446,19 +439,18 @@ vigil scan --include project-paths,server-names
 
 | Name | Adds |
 |---|---|
-| `host-name` | The machine's host name |
-| `user-name` | The short name of the user in `context` |
 | `project-paths` | Project folder paths in place of `p1`, home shown as `~` |
 | `server-names` | Real tool-server names in place of `user-defined-1` and `plugin-defined-1` |
 | `variable-names` | Names of environment variables that hold a credential in a settings file, and names passed to tool servers |
 | `profile-names` | Credential profile, context and key-file names |
-| `account-names` | Signed-in account names; email reduced to its domain |
+| `account-names` | The accounts an agent is signed in to; email reduced to its domain |
 | `unrecognised-names` | Bundle identifiers and package names of installed items the registry does not know |
 | `rule-shapes` | See "Reduced shapes" |
 | `server-programs` | See "Reduced shapes" |
 
 Revision 1's `hosts` is removed: a scan that runs once and reads no traffic has no
-source for hosts contacted.
+source for hosts contacted. `host-name` and `user-name` are removed: the host name and the
+account the scan ran as are machine identity, written by default.
 
 - A fleet sets the list once in a managed-preferences domain delivered by its
   management tool. The domain and the key name are reserved: they are decided together
@@ -503,7 +495,7 @@ the reader knows, is a defect in the writer and is an invalid value. The four co
 | `context.run_as` | `user`. (`root` is reserved for a later design and is not written by format 1.0) |
 | `disclosure.source` | `default`, `command-line`, `managed-preferences` |
 | `disclosure.omitted` | `evidence` |
-| `disclosure.included` | `host-name`, `user-name`, `project-paths`, `server-names`, `variable-names`, `profile-names`, `account-names`, `unrecognised-names`, `rule-shapes`, `server-programs` |
+| `disclosure.included` | `project-paths`, `server-names`, `variable-names`, `profile-names`, `account-names`, `unrecognised-names`, `rule-shapes`, `server-programs` |
 | `ai_agent.type_id` / `type` | `0` / `Unknown`, `1` / `Native`, `2` / `LangChain`, `3` / `AutoGen`, `4` / `CrewAI`, `99` / the framework's name |
 | `install.kind` | `app`, `native-program`, `package`, `browser-extension`, `editor-extension`, `built-in-feature` |
 | `install.state` | `ok`, `cannot-start`, `incomplete` |
@@ -700,9 +692,13 @@ the scan did not observe.
 |---|---|
 | The common fields | |
 | `scan.duration_seconds` | Plain whole number. Replaces a finish time, so the record holds one time of day, not two |
-| `scan.tool_version` | |
+| `scan.tool_version` | The Vigil version |
 | `scan.registry_version` | The version of the registry the scan used. Tiers, flags and rule-group lists come from it, so a reader needs it to interpret them |
 | `machine.os`, `machine.os_version`, `machine.arch` | |
+| `machine.hardware_uuid` | The hardware UUID as macOS prints it (the `U` of "Identifiers"). Always written: the scan does not write a record without it |
+| `machine.serial_number` | The serial number, `^[A-Za-z0-9]{1,32}$` |
+| `machine.host_name` | The host name, a name read from the machine ("Names read from the machine are data") |
+| `scan.account_name` | The short name of the macOS account the scan ran as, the user in `context`; a name read from the machine |
 | `machine.management` | Answer whose value is `{managed_preferences_present, agent_domains}`: whether a managed-preferences folder exists (`yes` or `no`), and the count of domains that belong to a registry agent |
 | `scan_coverage.readers` | A map from reader name to `{state, reason}`: `ran`; `skipped` with a reason; or `failed` with a reason. Reader names are Vigil's own and are fixed when the readers are written; a reader of the record treats an unknown name as text |
 | `scan_coverage.full_disk_access` | Answer: whether the scan held it |
@@ -712,6 +708,13 @@ the scan did not observe.
 | `not_installed` | Answer: registry ids looked for and not found. Absence is a checked fact, so it is written |
 | `item_count` | Plain count of the item records that follow |
 | `item_refused` | Plain sorted list of the registry ids whose item records were built but refused by the writer's line validator, `[]` when none. A refused item is a Vigil defect, and the report names it rather than leaving it absent |
+
+Machine identity (owner, 2026-12-04) is `machine.hardware_uuid`, `machine.serial_number`, `machine.host_name`,
+`scan.account_name`, `machine.os_version`, `observed_at`, `scan.tool_version` and `scan.registry_version`, all
+written by default in the scan record. The serial number, the host name or the account name is left out only when
+it cannot be read, and the `machine-identity` reader in `scan_coverage.readers` is then `failed` with reason
+`unreadable`, so a missing value is never read as "none". Item records do not repeat them: a reader joins an item
+to its machine by `machine.uid` and `scan.uid`.
 
 ### Agent record
 
@@ -1340,19 +1343,24 @@ found" from "not looked at".
     "uid": "3f6c1d0e-0000-4000-8000-000000000001",
     "duration_seconds": 9,
     "tool_version": "0.4.0",
-    "registry_version": "2026.12.1"
+    "registry_version": "2026.12.1",
+    "account_name": "example-user"
   },
   "machine": {
     "uid": "a1b2c3d4e5f60718",
     "os": "macOS",
     "os_version": "27.1",
     "arch": "arm64",
+    "hardware_uuid": "0A1B2C3D-4E5F-4A6B-8C7D-9E0F1A2B3C4D",
+    "serial_number": "EXAMPLE0001",
+    "host_name": "example-mac",
     "management": {"value": {"managed_preferences_present": "yes", "agent_domains": 0}, "strength": "exact", "basis": ["preferences-file"]}
   },
   "disclosure": {"included": [], "source": "default"},
   "context": {"run_as": "user", "user_uid": "0f1e2d3c4b5a6978"},
   "scan_coverage": {
     "readers": {
+      "machine-identity": {"state": "ran"},
       "install-identity": {"state": "ran"},
       "processes": {"state": "ran"},
       "agent-settings": {"state": "ran"},
@@ -1385,8 +1393,11 @@ that were looked for and not found: absence that was checked.
 
 ## Still open
 
-1. **The hardware UUID as a key.** The derived ids are only as private as that value is
-   hard to guess. Not yet verified from Apple documentation or by test.
+1. **What the derived ids expose now.** Closed by ruling (owner, 2026-12-04): the scan
+   record carries the hardware UUID, so the ids are not pseudonymous. Open: whether a
+   session's start time of day, recoverable from `instance_uid` and `started_on`, and the
+   numeric user id, recoverable from `context.user_uid`, may leave the machine. If not,
+   the ids need a key the record does not hold.
 2. **Open writer decisions.** Found during verification; each needs a ruling before
    the writer is built, and none changes a field name or vocabulary:
    - where several copies hold the highest version, which copy's identifier, source,
@@ -1432,15 +1443,16 @@ The tests that parse these examples are written on a separate branch before any 
 ## Threat surface
 
 - The record leaves the machine through tooling Vigil does not control. The default
-  set is chosen so that a record read by the wrong person names no project, person (except the name on a public signing certificate),
-  account, variable or command.
+  set is chosen so that a record read by the wrong person names no project, credential
+  profile, agent sign-in account, variable or command. It does name the machine and its
+  user: host name, serial number, hardware UUID and the macOS account (owner, 2026-12-04).
 - Nothing in the record depends on a masking function.
 - Record files are mode 600 and written atomically. The scan does not delete them; the
   tool that collects them does.
 - A hostile name on the machine, or a hostile record file, reaches the reports only as
   validated text (INV-B).
-- The identifiers are pseudonymous, not anonymous: the company that holds the hardware
-  inventory can reverse them, by design.
+- The derived identifiers are not pseudonymous: the scan record carries the hardware UUID
+  they are keyed on ("Identifiers").
 
 ## Verification plan
 
@@ -1475,10 +1487,8 @@ Tests are written before the writer:
    their own rule under "What the fleet reader checks".
 9. All seven examples in this document are parsed and schema-checked by the test suite,
    so the document cannot drift from the format.
-10. An identifier test: given a record, `machine.uid` and the start date, trying every
-    process id and every second of that day reproduces no `instance_uid`, and trying
-    every user id reproduces no `user_uid`; the same search keyed on the hardware UUID
-    does. This proves the derived ids are not keyed on anything the record prints.
+10. An identifier test: the derived ids match the test vector under "Identifiers", and
+    the scan record carries every machine-identity field, each of its documented shape.
 11. An enabled test: for each install kind, `enabled` does not change when the same
     fixture is scanned running and not running.
 12. A limits test: a file, a line, an item count, a nesting depth and a list length
