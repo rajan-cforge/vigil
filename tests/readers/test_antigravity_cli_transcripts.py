@@ -48,7 +48,7 @@ def test_read_antigravity_cli_transcripts_absent_dir_gives_honest_absence(tmp_pa
         "activity.window_days": 7,
         "activity.active_days": {"value": 0, "strength": "exact", "basis": ["transcript"]},
         "activity.tool_uses": {"value": {}, "strength": "exact", "basis": ["transcript"], "coverage": "complete"},
-        "run.ever_used": {"value": "no", "strength": "exact", "basis": ["transcript"]},
+        "run.ever_used": {"value": "no", "strength": "likely", "basis": ["transcript"]},
         "credentials.used": {
             "value": [],
             "strength": "exact",
@@ -58,6 +58,24 @@ def test_read_antigravity_cli_transcripts_absent_dir_gives_honest_absence(tmp_pa
         },
     }
     assert "run.last_active_on" not in result
+
+    # Existing brain directory with empty transcript also yields likely (absence is not proof), never exact.
+    empty_brain = tmp_path / "empty-brain"
+    empty_t = empty_brain / "conv-empty" / ".system_generated" / "logs" / "transcript.jsonl"
+    empty_t.parent.mkdir(parents=True)
+    empty_t.write_text("", encoding="utf-8")
+    empty_res = read_antigravity_cli_transcripts(transcripts_dir=empty_brain, observed_at=NOW)
+    assert empty_res["run.ever_used"] == {"value": "no", "strength": "likely", "basis": ["transcript"]}
+    assert "run.last_active_on" not in empty_res
+
+    record = example(4)
+    record["activity"]["window_days"] = result["activity.window_days"]
+    record["activity"]["active_days"] = result["activity.active_days"]
+    record["activity"]["tool_uses"] = result["activity.tool_uses"]
+    record["run"]["ever_used"] = result["run.ever_used"]
+    record["run"].pop("last_active_on", None)
+    record["credentials"]["used"] = result["credentials.used"]
+    assert validate_line(json.dumps(record)) == []
 
 
 @pytest.mark.happy
@@ -196,7 +214,7 @@ def test_read_antigravity_cli_transcripts_counts_window_tools_creds_and_validate
         if isinstance(val, dict):
             assert "evidence" not in val, f"{key} must not carry evidence"
 
-    record = example(1)
+    record = example(4)
     record["activity"]["window_days"] = result["activity.window_days"]
     record["activity"]["active_days"] = result["activity.active_days"]
     record["activity"]["tool_uses"] = result["activity.tool_uses"]
