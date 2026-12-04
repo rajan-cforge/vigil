@@ -50,7 +50,7 @@ def test_read_json_file_streams_selected_keys_unbuffered_and_skips_values(
     def parse(stream: JsonStream) -> dict[str, object]:
         out: dict[str, object] = {}
 
-        def on_entry(key: str | None) -> None:
+        def on_entry(key: str | None, _line: int) -> None:
             if key in ("flag", "off"):
                 out[key] = stream.read_bool()
             elif key == "mode":
@@ -74,9 +74,34 @@ def test_read_json_file_streams_selected_keys_unbuffered_and_skips_values(
 
 @pytest.mark.happy
 def test_read_json_file_missing_returns_missing(tmp_path: Path) -> None:
-    status, data = read_json_file(tmp_path / "absent.json", lambda s: s.scan_object(8, lambda _k: s.skip_value(1)))
+    status, data = read_json_file(tmp_path / "absent.json", lambda s: s.scan_object(8, lambda _k, _ln: s.skip_value(1)))
     assert status == "missing"
     assert data is None
+
+
+@pytest.mark.happy
+def test_JsonStream_line_reports_one_based_key_and_record_lines(tmp_path: Path) -> None:
+    doc = tmp_path / "multiline.json"
+    doc.write_bytes(
+        b'{\n  "first": [\n    1,\n    2\n  ],\r\n  "nested": {\n    "inner": true\n  },\n  "last": false\n}\n'
+    )
+    key_lines: list[tuple[str | None, int]] = []
+
+    def parse(stream: JsonStream) -> None:
+        assert stream.line == 1
+
+        def on_root(k: str | None, ln: int) -> None:
+            key_lines.append((k, ln))
+            if k == "nested":
+                stream.scan_object(16, lambda ik, iln: (key_lines.append((ik, iln)), stream.skip_value(2)))
+            else:
+                stream.skip_value(1)
+
+        stream.scan_object(16, on_root)
+
+    status, _ = read_json_file(doc, parse)
+    assert status == "ok"
+    assert key_lines == [("first", 2), ("nested", 6), ("inner", 7), ("last", 9)]
 
 
 @pytest.mark.unhappy
@@ -122,7 +147,7 @@ def test_read_json_file_bad_inputs_return_unreadable_without_raising(tmp_path: P
     bad.write_bytes(raw)
 
     def parse(stream: JsonStream) -> None:
-        def on_entry(key: str | None) -> None:
+        def on_entry(key: str | None, _line: int) -> None:
             if key == "flag":
                 stream.read_bool()
             elif key == "mode":
@@ -155,8 +180,11 @@ def test_read_json_file_handles_oversized_dir_fifo_permission_and_non_path(
 
     small = tmp_path / "small.json"
     small.write_bytes(b"{}")
-    assert read_json_file(small, lambda s: s.scan_object(0, lambda _k: s.skip_value(1)), max_bytes=2) == ("ok", None)
-    assert read_json_file(small, lambda s: s.scan_object(0, lambda _k: s.skip_value(1)), max_bytes=1) == (
+    assert read_json_file(small, lambda s: s.scan_object(0, lambda _k, _ln: s.skip_value(1)), max_bytes=2) == (
+        "ok",
+        None,
+    )
+    assert read_json_file(small, lambda s: s.scan_object(0, lambda _k, _ln: s.skip_value(1)), max_bytes=1) == (
         "unreadable",
         None,
     )
@@ -177,13 +205,15 @@ def test_read_json_file_handles_oversized_dir_fifo_permission_and_non_path(
 def test_read_jsonl_file_streams_records_and_skips_blank_lines(tmp_path: Path) -> None:
     log = tmp_path / "session.jsonl"
     log.write_bytes(b'{"k": true}\r\n  \r\n{"k": false}  \n{"k": true}')
-    seen: list[bool] = []
+    seen: list[tuple[int, bool]] = []
 
     def on_record(stream: JsonStream) -> None:
-        stream.scan_object(8, lambda k: seen.append(stream.read_bool()) if k == "k" else stream.skip_value(1))
+        rec_line = stream.line
+        stream.scan_object(8, lambda k, ln: seen.append((ln, stream.read_bool())) if k == "k" else stream.skip_value(1))
+        assert rec_line == seen[-1][0]
 
     assert read_jsonl_file(log, on_record) == "ok"
-    assert seen == [True, False, True]
+    assert seen == [(1, True), (3, False), (4, True)]
     assert read_jsonl_file(tmp_path / "absent.jsonl", on_record) == "missing"
 
     empty = tmp_path / "empty.jsonl"
@@ -197,7 +227,7 @@ def test_read_jsonl_file_rejects_bad_lines_non_regular_oversized_and_non_path(tm
         read_jsonl_file("x", lambda _s: None)  # type: ignore[arg-type]
 
     def on_record(stream: JsonStream) -> None:
-        stream.scan_object(8, lambda _k: stream.skip_value(1))
+        stream.scan_object(8, lambda _k, _ln: stream.skip_value(1))
 
     for payload in (b'{"a": 1} {"b": 2}\n', b'{"a": 1}\n{broken\n', b'{"a": 1}\r{"b": 2}\n'):
         bad = tmp_path / "bad.jsonl"
@@ -218,19 +248,20 @@ def test_read_jsonl_file_rejects_bad_lines_non_regular_oversized_and_non_path(tm
 
 
 @pytest.mark.happy
-def test_JsonStream_ws_scan_string_read_bool_scan_object_scan_array_skip_value_finish_end_line_BadJson() -> None:
+def test_JsonStream_line_ws_scan_string_read_bool_scan_object_scan_array_skip_value_finish_end_line_BadJson() -> None:
     stream = JsonStream(io.BytesIO(b'  {"a": [true, false, "hi", 1]}\r\n'))
     assert stream.ws() == 123
     got: list[object] = []
 
-    def on_entry(k: str | None) -> None:
-        got.append(k)
+    def on_entry(k: str | None, ln: int) -> None:
+        got.append((k, ln))
         stream.scan_array(lambda: got.append(stream.read_bool()) if stream.ws() in (116, 102) else stream.skip_value(1))
 
     stream.scan_object(8, on_entry)
     stream.end_line()
     stream.finish()
-    assert got == ["a", True, False]
+    assert got == [("a", 1), True, False]
+    assert stream.line == 2
 
     s2 = JsonStream(io.BytesIO(b'"ok"'))
     assert s2.scan_string(4) == "ok"
@@ -238,11 +269,13 @@ def test_JsonStream_ws_scan_string_read_bool_scan_object_scan_array_skip_value_f
 
 
 @pytest.mark.unhappy
-def test_JsonStream_ws_scan_string_read_bool_scan_object_scan_array_skip_value_finish_end_line_BadJson_errors() -> None:
+def test_JsonStream_line_ws_scan_string_read_bool_scan_object_scan_array_skip_value_finish_end_line_BadJson_errors() -> (
+    None
+):
     with pytest.raises(BadJson):
         JsonStream(io.BytesIO(b"123")).scan_array(lambda: None)
     with pytest.raises(BadJson):
-        JsonStream(io.BytesIO(b"123")).scan_object(4, lambda _k: None)
+        JsonStream(io.BytesIO(b"123")).scan_object(4, lambda _k, _ln: None)
     with pytest.raises(BadJson):
         JsonStream(io.BytesIO(b"123")).scan_string(4)
     with pytest.raises(BadJson):
@@ -253,4 +286,6 @@ def test_JsonStream_ws_scan_string_read_bool_scan_object_scan_array_skip_value_f
         JsonStream(io.BytesIO(b"x")).finish()
     with pytest.raises(BadJson):
         JsonStream(io.BytesIO(b"\rx")).end_line()
-    assert JsonStream(io.BytesIO(b"")).ws() == -1
+    s_empty = JsonStream(io.BytesIO(b""))
+    assert s_empty.ws() == -1
+    assert s_empty.line == 1
