@@ -135,6 +135,10 @@ def test_scan_toml_refuses_links_and_nonregular_files(tmp_path):
         b"depth = " + b"[" * 32 + b"0" + b"]" * 32,
         'opaque = "\t\u0080\u07ff\u0800\uffff\U00010000\U0010ffff"'.encode("utf-8"),
         rb'opaque = "\u00ff\uE000"',
+        b"radix = [0b10, 0o12, 0xff, 1_000.2_0e-2, +0.0E2]",
+        b"date = 2026-12-04 # comment\nearlier = 0420-12-04\n",
+        b"when = 2026-12-04 08:00:11.40+09:00\nalso = 2026-12-04t00:00:00z",
+        b"time = 00:11:22.3\nlocal = 2026-12-04T00:11:22\n",
     ],
 )
 def test_scan_toml_skips_well_formed_opaque_values(tmp_path, body):
@@ -174,6 +178,10 @@ def test_scan_toml_skips_well_formed_opaque_values(tmp_path, body):
         b"x = 1e+",
         b"x = -0x1",
         b"x = 010",
+        b"x = 1_23-12-04",
+        b"x = 2026-1_2-04",
+        b"x = 11:22:33.",
+        b"x = 2026-12-04T11:22:33-09:0",
     ],
 )
 def test_scan_toml_rejects_opaque_values_with_invalid_framing(tmp_path, body):
