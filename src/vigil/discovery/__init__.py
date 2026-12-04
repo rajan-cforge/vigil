@@ -168,7 +168,12 @@ def _bundle_candidates(roots: Roots, search: _Search) -> Iterator[Path]:
             except OSError:
                 search.unreadable = True
                 continue
-            # Following a directory symlink could enter a bundle under another name.
+            if stat.S_ISLNK(mode):
+                # A directory link outside a bundle leaves its target unsearched.
+                location = search.location(candidate)
+                if location is not None and stat.S_ISDIR(location[1]) and not _inside_bundle(location[0]):
+                    search.unsearched = True
+                continue
             if not stat.S_ISDIR(mode):
                 continue
             if depth == _APP_SEARCH_DEPTH:
@@ -185,7 +190,10 @@ def _scan_bundles(roots: Roots, search: _Search) -> dict[str, list[_Bundle]]:
         if location is None:
             continue
         path, mode = location
-        if not stat.S_ISDIR(mode) or not path.name.lower().endswith(".app") or path in seen:
+        if not stat.S_ISDIR(mode) or path in seen:
+            continue
+        if not path.name.lower().endswith(".app"):
+            search.unsearched = True
             continue
         if _inside_bundle(path.parent):
             continue
