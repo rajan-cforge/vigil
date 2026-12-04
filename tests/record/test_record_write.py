@@ -944,3 +944,13 @@ def test_write_record_omitting_a_name_evidence_carries_omits_evidence_too(
     lines = _lines(_write(product, tmp_path, [_with_rule_evidence()], omit=[name]))
     assert lines[0]["disclosure"]["omitted"] == sorted({name, "evidence"})
     assert "evidence" not in lines[1]["permissions"]["agent"]["rule_sets"]
+
+
+@pytest.mark.happy
+def test_write_record_keeps_the_keys_after_one_it_leaves_out(product: Product, tmp_path: Path) -> None:
+    """Leaving out a key does not end the copy: the keys after it are kept."""
+    uid, entry, fields = _with_rule_evidence()
+    rule_sets = fields["permissions.agent.rule_sets"]
+    fields["permissions.agent.rule_sets"] = {"evidence": rule_sets["evidence"], **rule_sets}
+    item = _lines(_write(product, tmp_path, [(uid, entry, fields)], omit=["evidence"]))[1]
+    assert item["permissions"]["agent"]["rule_sets"]["value"] == rule_sets["value"]
