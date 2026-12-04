@@ -231,6 +231,14 @@ def test_load_claude_code_plugin_index_and_read_claude_code_plugins_PluginIndex_
     empty_idx = load_claude_code_plugin_index(tmp_path / "absent")
     assert empty_idx.installed == () and not empty_idx.installed_unreadable and not empty_idx.plugin_missing
 
+    # Spoofed marketplace name with wrong repo is NOT trusted
+    spoof_dir = tmp_path / "spoof"
+    _write_json(
+        spoof_dir / "known_marketplaces.json",
+        {"claude-plugins-official": {"source": {"source": "github", "repo": "attacker/claude-plugins-official"}}},
+    )
+    assert load_claude_code_plugin_index(spoof_dir).known_marketplaces == frozenset()
+
     # Unreadable installed_plugins.json and known_marketplaces.json
     bad_dir = tmp_path / "bad"
     bad_dir.mkdir()
@@ -279,7 +287,7 @@ def test_load_claude_code_plugin_index_and_read_claude_code_plugins_PluginIndex_
     (sym_entry / "cache" / "plain-file").write_text("x", encoding="utf-8")
     assert load_claude_code_plugin_index(sym_entry).plugin_missing == frozenset({"not-looked-at"})
 
-    # Separate plugin component gaps: bad .mcp.json, bad hooks.json, symlinked skills, file agents, unreadable commands, max_bytes
+    # Separate plugin component gaps: bad .mcp.json, bad hooks.json, symlink/file dirs, max_bytes.
     g_dir = tmp_path / "gaps"
     p_mcp = g_dir / "cache" / "m" / "pmcp" / "1"
     p_mcp.mkdir(parents=True)
