@@ -20,6 +20,7 @@ from vigil.readers.antigravity_cli_transcripts import (
     read_antigravity_cli_transcripts,
 )
 from vigil.readers.claude_code_modes import default_claude_code_mode_paths, read_claude_code_modes
+from vigil.readers.claude_code_plugins import read_claude_code_plugins_answer
 from vigil.readers.claude_code_transcripts import default_claude_code_transcripts_dir, read_claude_code_transcripts
 from vigil.readers.codex import read_codex
 from vigil.readers.credentials import read_credentials_in_reach
@@ -114,9 +115,17 @@ def product_answers(agent: Agent, machine: Mapping, roots: Roots, readers: dict)
             remote_managed_path=remote,
         )
         transcripts = default_claude_code_transcripts_dir(home)
+        plugins = lambda: read_claude_code_plugins_answer(  # noqa: E731 - one call, named for _call
+            plugins_dir=home / ".claude" / "plugins",
+            user_settings_path=user,
+            managed_settings_path=managed if isinstance(managed, Path) else None,
+            remote_settings_path=remote,
+            project_dirs=machine.get("project_dirs"),
+        )
         return {
             "run.last_active_on": _unknown("cannot-be-known-from-disk"),
             **_call(readers, "agent-settings", _MODE_FIELDS, modes),
+            **_call(readers, "agent-settings", ("connections.plugins",), plugins),
             **_call(
                 readers,
                 "transcripts",

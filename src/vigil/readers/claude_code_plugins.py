@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import stat
 from collections import Counter
-from collections.abc import Collection, Mapping
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -394,3 +394,116 @@ def read_claude_code_plugins(
     return PluginSummary(
         count, known_count, provides, tuple(servers), hooks, frozenset(p_m), frozenset(s_m), frozenset(h_m)
     )
+
+
+_POLICY_KEYS = (
+    "permissions",
+    "hooks",
+    "enabledPlugins",
+    "allowedMcpServers",
+    "deniedMcpServers",
+    "sandbox",
+    "allowManagedPermissionRulesOnly",
+    "allowManagedHooksOnly",
+    "allowManagedMcpServersOnly",
+    "disableBypassPermissionsMode",
+)
+
+
+def _scan_enabled_settings(stream: JsonStream, ids: Collection[str]) -> tuple[dict[str, bool], bool]:
+    enabled: dict[str, bool] = {}
+    has_policy = False
+
+    def on_enabled(pid: str | object, _ln: int) -> None:
+        if isinstance(pid, str):
+            enabled[pid] = stream.read_bool()
+        else:
+            stream.skip_value(2)
+
+    def on_root(k: str | object, _ln: int) -> None:
+        nonlocal has_policy
+        if isinstance(k, str):
+            has_policy = True
+        if k == "enabledPlugins":
+            stream.scan_object(ids, on_enabled)
+        else:
+            stream.skip_value(1)
+
+    stream.scan_object(_POLICY_KEYS, on_root)
+    return enabled, has_policy
+
+
+def read_claude_code_plugins_answer(
+    *,
+    plugins_dir: Path,
+    user_settings_path: Path,
+    managed_settings_path: Path | None = None,
+    remote_settings_path: Path | None = None,
+    project_dirs: Sequence[Path] | None = None,
+    max_bytes: int = MAX_FILE_BYTES,
+) -> dict[str, dict[str, object]]:
+    """Read Claude Code's plugins into a `connections.plugins` record answer without buffering secrets."""
+    if not isinstance(plugins_dir, Path) or not isinstance(user_settings_path, Path):
+        raise TypeError("plugins_dir and user_settings_path must be Path")
+    if managed_settings_path is not None and not isinstance(managed_settings_path, Path):
+        raise TypeError("managed_settings_path must be a Path or None")
+    if remote_settings_path is not None and not isinstance(remote_settings_path, Path):
+        raise TypeError("remote_settings_path must be a Path or None")
+    if project_dirs is not None and (
+        isinstance(project_dirs, (str, bytes))
+        or not isinstance(project_dirs, Sequence)
+        or any(not isinstance(item, Path) for item in project_dirs)
+    ):
+        raise TypeError("project_dirs must be a sequence of Path instances or None")
+
+    index = load_claude_code_plugin_index(plugins_dir, max_bytes=max_bytes)
+    if index.installed_unreadable:
+        return {"connections.plugins": {"value": None, "strength": "unknown", "reason": "unreadable"}}
+
+    gaps: set[str] = set()
+    enabled: dict[str, bool] = {}
+    if index.installed:
+        ids = tuple(pid for pid, _, _ in index.installed)
+
+        def read_into(path: Path) -> tuple[dict[str, bool], bool]:
+            st, res = read_json_file(path, lambda s: _scan_enabled_settings(s, ids), max_bytes=max_bytes)
+            if st == "unreadable":
+                gaps.add("unreadable")
+                return {}, False
+            return res if res is not None else ({}, False)
+
+        enabled.update(read_into(user_settings_path)[0])
+        if project_dirs is None:
+            gaps.add("not-looked-at")
+        else:
+            for proj in dict.fromkeys(project_dirs):
+                for rel in (".claude/settings.json", ".claude/settings.local.json"):
+                    enabled.update(read_into(proj / rel)[0])
+
+        remote_en, remote_policy = read_into(remote_settings_path) if remote_settings_path is not None else ({}, False)
+        if remote_policy:
+            enabled.update(remote_en)
+        elif managed_settings_path is None:
+            gaps.add("not-looked-at")
+        else:
+            enabled.update(read_into(managed_settings_path)[0])
+            dropin_dir = managed_settings_path.parent / "managed-settings.d"
+            for entry, mode in _iter_safe_dir(dropin_dir, gaps):
+                if stat.S_ISREG(mode) and entry.name.endswith(".json") and not entry.name.startswith("."):
+                    enabled.update(read_into(entry)[0])
+
+    summary = read_claude_code_plugins(index, enabled, max_bytes=max_bytes)
+    gaps |= set(summary.plugin_missing)
+    answer: dict[str, object] = {
+        "value": {
+            "count": summary.count,
+            "known_marketplace": summary.known_marketplace,
+            "provides": summary.provides,
+        },
+        "strength": "exact",
+        "basis": ["settings-file"],
+    }
+    if gaps:
+        answer["coverage"] = "partial"
+        answer["missing"] = sorted(gaps)
+    return {"connections.plugins": answer}

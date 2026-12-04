@@ -512,7 +512,7 @@ def test_read_claude_code_plugins_answer_and_scan_wiring(tmp_path: Path, capsys:
 
     # Wired into scan._readers.product_answers for claude-code.
     agent = Agent(id="claude-code", name="Claude Code", known=True, installed=TriValue(Tri.YES))
-    roots = Roots(home=home, applications=tmp_path / "apps", user_applications=tmp_path / "uapps")
+    roots = Roots(home=home, applications=(), brew=tmp_path / "brew")
     readers: dict[str, dict[str, object]] = {}
     ans = product_answers(
         agent,
@@ -592,7 +592,7 @@ def test_read_claude_code_plugins_answer_validates_args_and_records_gaps(
 
     monkeypatch.setattr(_readers, "read_claude_code_plugins_answer", boom)
     agent = Agent(id="claude-code", name="Claude Code", known=True, installed=TriValue(Tri.YES))
-    roots = Roots(home=tmp_path / "h", applications=tmp_path / "a", user_applications=tmp_path / "ua")
+    roots = Roots(home=tmp_path / "h", applications=(), brew=tmp_path / "brew")
     readers: dict[str, dict[str, object]] = {}
     ans = _readers.product_answers(agent, {"now": 0}, roots, readers)
     assert ans["connections.plugins"] == {"value": None, "strength": "unknown", "reason": "unreadable"}
