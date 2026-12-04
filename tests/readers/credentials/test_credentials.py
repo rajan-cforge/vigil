@@ -94,7 +94,7 @@ def test_read_credentials_in_reach_answers_validate_as_record_fields(tmp_path):
     record = example(1)
     record["credentials"]["in_reach"] = _answers(tmp_path)
 
-    assert validate_line(json.dumps(record)) == []
+    assert validate_line(json.dumps(record), known_server_names={"browser-driver"}) == []
 
 
 @pytest.mark.happy
