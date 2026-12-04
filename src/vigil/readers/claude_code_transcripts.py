@@ -333,7 +333,9 @@ def read_claude_code_transcripts(
                         cred_counts[cred] += 1
 
     for path in files:
-        status, skipped = read_jsonl_file_recovering(path, on_record, max_bytes=max_file_bytes)
+        status, skipped = read_jsonl_file_recovering(
+            path, on_record, max_bytes=max_file_bytes, ignore_trailing_eof=True
+        )
         if status == "ok":
             read_ok = True
             if skipped > 0:
@@ -385,7 +387,12 @@ def read_claude_code_transcripts(
         out["run.ever_used"] = _unknown(reason)
         out["run.last_active_on"] = _unknown(reason)
     else:
-        out["run.ever_used"] = {"value": "no", "strength": "exact", "basis": ["transcript"]}
+        # K25: transcripts are kept 30 days by default, so absence proves only no recent record.
+        out["run.ever_used"] = {
+            "value": "no",
+            "strength": "likely",
+            "basis": ["transcript", "vendor-documentation"],
+        }
 
     out["credentials.used"] = _build_credentials_used(cred_counts, missing)
     return out
