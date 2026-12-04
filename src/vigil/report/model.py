@@ -164,7 +164,9 @@ def machine_view(found: RecordFile) -> dict[str, object]:
             "agents": sum(1 for row in agents if row["type"] == "Agent"),
             "ai_apps": sum(1 for row in agents if row["type"] == "AI app"),
             "running": sum(1 for row in agents if row["status"] == "Running"),
-            "act_without_asking": sum(1 for value in widest if value in WIDEST_WORDS and value not in _NARROW),
+            "act_without_asking": sum(
+                1 for v in widest if isinstance(v, str) and v in WIDEST_WORDS and v not in _NARROW
+            ),
             "credentials_in_reach": sum(_count(_dig(item, "credentials.in_reach")) for item in items),
         },
         "agents": agents,
