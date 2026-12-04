@@ -11,6 +11,7 @@ import math
 import re
 from collections.abc import Collection, Iterator, Mapping
 
+from vigil.record.evidence import evidence_problems, omitted_problems
 from vigil.record.rollup import rollup_problems
 from vigil.record.vocab import VOCABULARIES, in_vocabulary
 
@@ -169,6 +170,7 @@ _TABLE_KEYS = {
     if part
 }
 _EXTRA_KEYS = frozenset({"ai_model", "components", "rule_shapes", "list", "tool", "program", "wide"})
+_EXTRA_KEYS |= {"evidence", "file", "line", "shape", "omitted"}
 _SHOWN_KEYS = (
     _FIELD_KEYS | _TABLE_KEYS | _EXTRA_KEYS | set(VOCABULARIES["rule group"]) | set(VOCABULARIES["tool-use kind"])
 )
@@ -420,6 +422,7 @@ def validate_line(line: str, *, known_server_names: Collection[str] = ()) -> lis
         + _item_refused(data)
         + rollup_problems(data, known_server_names=known_server_names)
     )
+    problems += omitted_problems(data) + evidence_problems(data, _shown)
     nodes = list(_walk(data))
     if max(level for _path, _node, level in nodes) > DEPTH_LIMIT:
         problems.append("line: nested deeper than the limit")
