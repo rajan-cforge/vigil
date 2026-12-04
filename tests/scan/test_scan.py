@@ -133,7 +133,7 @@ def test_write_scan_names_the_registry_version_and_the_machine_facts(tmp_path: P
         "arm64",
     )
     readers = {"install-identity", "processes", "agent-settings", "transcripts", "credentials-in-reach"}
-    readers.add("machine-identity")
+    readers |= {"machine-identity", "unlisted-sweep"}
     assert set(first["scan_coverage"]["readers"]) == readers
     states = {name: reader for name, reader in first["scan_coverage"]["readers"].items() if name != "machine-identity"}
     assert all(reader == {"state": "ran"} for reader in states.values())
