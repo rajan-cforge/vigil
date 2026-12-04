@@ -1281,7 +1281,7 @@ def test_validate_line_reports_a_known_widest_in_force_when_the_rule_sets_could_
     agent["rule_sets"] = {"value": None, "strength": "unknown", "reason": "unreadable"}
     agent["widest_configured"] = {"value": None, "strength": "unknown", "reason": "unreadable"}
     instance = line["run"]["instances"]["value"][0]
-    assert instance["widest_in_force"]["strength"] != "unknown"
+    instance["widest_in_force"] = {"value": "no-allow-rules", "strength": "exact", "basis": ["settings-file"]}
     assert "run.instances.value[].widest_in_force: unknown when a rule set it names was not read" in (
         product.validate_line(json.dumps(line))
     )
