@@ -38,7 +38,9 @@ def _file_ok(file: object) -> bool:
         return False
     if not (file.startswith("~/") or file.startswith("/")) or _HOME_IN_FULL.match(file) or _HOME_ENCODED.search(file):
         return False
-    return ".." not in file.split("/")
+    parts = file.split("/")
+    # Canonical form only: no repeated slash, no . or .. part, no trailing slash. A home folder cannot hide.
+    return all(part not in ("", ".", "..") for part in parts[1:])
 
 
 def _shape_ok(shape: object) -> bool:
