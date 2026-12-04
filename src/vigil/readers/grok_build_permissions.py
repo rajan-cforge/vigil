@@ -1,13 +1,15 @@
-"""Reader for Grok Build (formerly Cursor) permissions and sandbox config (C1-C3, C6-C7, R11).
+"""Zero-buffer reader for Grok Build (formerly Cursor) permissions and sandbox config (C1-C3, C6-C7, R11).
 
 Documented locations and keys (docs/claims.md C1-C3, C6-C7, R11):
 - `~/.cursor/permissions.json` and `<workspace>/.cursor/permissions.json` (`terminalAllowlist`,
-  `mcpAllowlist`, `autoRun` `{allow_instructions, block_instructions}`);
-- `~/.cursor/sandbox.json` and `<workspace>/.cursor/sandbox.json` (macOS Seatbelt sandbox);
-- In-app run mode (`Auto-review`, `Allowlist`, `Run Everything`) has no documented store on
-  disk (C2, R11 -> `starting_mode` is `unknown`/`undocumented-by-vendor`);
-- Team dashboard outranks local files (C1, C7 -> `managed_settings` is `unknown`/
-  `held-in-vendor-account`, and local answers record `held-in-vendor-account`).
+  `mcpAllowlist`, `autoRun` `{allow_instructions, block_instructions}`); allowlist rules are
+  classified directly from streaming parser state without materializing rule text (INV-A).
+- Each absent local allowlist key (`terminalAllowlist` or `mcpAllowlist`) falls back independently
+  to undocumented in-app IDE settings (`undocumented-by-vendor` gap recorded when either is absent).
+- `~/.cursor/sandbox.json` and `<workspace>/.cursor/sandbox.json` configure optional sandbox reach
+  boundaries; unless an explicit on/off setting (`enabled` or `type: "insecure_none"`) is present,
+  sandbox on/off state cannot be established from disk (`unknown`/`undocumented-by-vendor`).
+- Team dashboard outranks local files (`managed_settings` is `unknown`/`held-in-vendor-account`).
 """
 
 from __future__ import annotations
@@ -17,14 +19,23 @@ from collections.abc import Sequence
 from pathlib import Path
 
 from vigil.readers._json_stream import MAX_FILE_BYTES, BadJson, JsonStream, read_json_file
-from vigil.readers.rules import compute_widest_configured, group_shell_allow_rule
+from vigil.readers._rule_stream import classify_mcp_rule_stream, classify_shell_rule_stream, stream_json_rule
+from vigil.readers.rules import compute_widest_configured
 
 USER_PERMISSIONS_RELPATH = Path(".cursor/permissions.json")
 PROJECT_PERMISSIONS_RELPATH = Path(".cursor/permissions.json")
 USER_SANDBOX_RELPATH = Path(".cursor/sandbox.json")
 PROJECT_SANDBOX_RELPATH = Path(".cursor/sandbox.json")
-_UNRESTRICTED_TERMINAL = frozenset({"*", "**", ":*"})
-_MAX_RULE_CHARS = 8192
+_UNRESTRICTED_TERMINAL = ("*", "**", ":*")
+_SB_PATH_ARRAYS = (
+    "additionalReadPaths",
+    "additionalReadwritePaths",
+    "additional_readonly_paths",
+    "additional_readwrite_paths",
+)
+_SB_OBJ_KEYS = ("read", "write", "filesystem")
+_SB_BOOL_KEYS = ("disableTmpWrite", "privateTmp")
+_SB_ALL_KEYS = ("enabled", "type", "network", "network_policy", *_SB_PATH_ARRAYS, *_SB_OBJ_KEYS, *_SB_BOOL_KEYS)
 
 
 def default_grok_build_permission_paths(home: Path) -> tuple[Path, Path]:
@@ -38,39 +49,14 @@ def group_grok_build_terminal_rule(rule: str) -> str:
     """Classify a Grok Build `terminalAllowlist` entry into a record rule group."""
     if not isinstance(rule, str):
         raise TypeError("rule must be a string")
-    text = rule.strip()
-    if not text:
-        return "ungrouped"
-    if text in _UNRESTRICTED_TERMINAL:
-        return "unrestricted-shell"
-    return group_shell_allow_rule(f"Bash({text})")
+    return classify_shell_rule_stream(iter(rule), unrestricted=_UNRESTRICTED_TERMINAL)
 
 
 def group_grok_build_mcp_rule(rule: str) -> str:
     """Classify a Grok Build `mcpAllowlist` entry into a record rule group."""
     if not isinstance(rule, str):
         raise TypeError("rule must be a string")
-    text = rule.strip()
-    if not text:
-        return "ungrouped"
-    if text in ("*", "**", "mcp__*") or text.endswith(("/*", ":*", "__*")):
-        return "whole-tool-server"
-    if "/" not in text and ":" not in text and "__" not in text:
-        return "whole-tool-server"
-    return "ungrouped"
-
-
-def _read_rule_for_classification(stream: JsonStream) -> tuple[bytes, str]:
-    if stream.ws() != 34:
-        raise BadJson
-    stream._next()  # noqa: SLF001 - consume opening quote for single allow-rule classification
-    digest = hashlib.sha256()
-    chars: list[str] = []
-    while (ch := stream._next_string_char()) is not None:  # noqa: SLF001
-        digest.update(ch.encode("utf-8"))
-        if len(chars) < _MAX_RULE_CHARS:
-            chars.append(ch)
-    return (digest.digest()[:16], "".join(chars))
+    return classify_mcp_rule_stream(iter(rule), allow_colon_sep=True, allow_dunder=True)
 
 
 def _scan_instruction_field(stream: JsonStream, bucket: set[bytes]) -> None:
@@ -91,24 +77,27 @@ def _scan_instruction_field(stream: JsonStream, bucket: set[bytes]) -> None:
         raise BadJson
 
 
-def _scan_permissions(stream: JsonStream) -> tuple[int, int, dict[str, int]]:
+def _scan_permissions(stream: JsonStream) -> tuple[int, int, dict[str, int], bool, bool]:
     allow_seen: set[bytes] = set()
     deny_seen: set[bytes] = set()
     auto_allow: set[bytes] = set()
     groups: dict[str, int] = {}
+    has_term = has_mcp = False
 
     def on_term() -> None:
-        digest, text = _read_rule_for_classification(stream)
+        digest, grp = stream_json_rule(
+            stream, lambda it: classify_shell_rule_stream(it, unrestricted=_UNRESTRICTED_TERMINAL)
+        )
         if digest not in allow_seen:
             allow_seen.add(digest)
-            grp = group_grok_build_terminal_rule(text)
             groups[grp] = groups.get(grp, 0) + 1
 
     def on_mcp() -> None:
-        digest, text = _read_rule_for_classification(stream)
+        digest, grp = stream_json_rule(
+            stream, lambda it: classify_mcp_rule_stream(it, allow_colon_sep=True, allow_dunder=True)
+        )
         if digest not in allow_seen:
             allow_seen.add(digest)
-            grp = group_grok_build_mcp_rule(text)
             groups[grp] = groups.get(grp, 0) + 1
 
     def on_auto_run(k: str | object, _ln: int) -> None:
@@ -120,9 +109,12 @@ def _scan_permissions(stream: JsonStream) -> tuple[int, int, dict[str, int]]:
             stream.skip_value(2)
 
     def on_root(k: str | object, _ln: int) -> None:
+        nonlocal has_term, has_mcp
         if k == "terminalAllowlist":
+            has_term = True
             stream.scan_array(on_term)
         elif k == "mcpAllowlist":
+            has_mcp = True
             stream.scan_array(on_mcp)
         elif k == "autoRun":
             stream.scan_object(("allow_instructions", "block_instructions"), on_auto_run)
@@ -132,21 +124,48 @@ def _scan_permissions(stream: JsonStream) -> tuple[int, int, dict[str, int]]:
     stream.scan_object(("terminalAllowlist", "mcpAllowlist", "autoRun"), on_root)
     if auto_allow:
         groups["ungrouped"] = groups.get("ungrouped", 0) + len(auto_allow)
-    return (len(allow_seen) + len(auto_allow), len(deny_seen), groups)
+    return (len(allow_seen) + len(auto_allow), len(deny_seen), groups, has_term, has_mcp)
 
 
-def _scan_sandbox(stream: JsonStream) -> bool:
+def _scan_str_item(stream: JsonStream) -> None:
+    stream.ws()
+    stream.match_string(())
+
+
+def _scan_sandbox(stream: JsonStream) -> bool | None:
     enabled: bool | None = None
 
     def on_root(k: str | object, _ln: int) -> None:
         nonlocal enabled
         if k == "enabled":
             enabled = stream.read_bool()
+        elif k == "type":
+            stream.ws()
+            if stream.match_string(("insecure_none",)) == "insecure_none":
+                enabled = False
+        elif k == "network_policy":
+            _scan_str_item(stream)
+        elif k in _SB_BOOL_KEYS:
+            stream.read_bool()
+        elif k in _SB_PATH_ARRAYS:
+            stream.scan_array(lambda: _scan_str_item(stream))
+        elif k in _SB_OBJ_KEYS:
+            stream.scan_object((), lambda _ok, _oln: stream.skip_value(2))
+        elif k == "network":
+            byte = stream.ws()
+            if byte in (116, 102):
+                stream.read_bool()
+            elif byte == 34:
+                stream.match_string(())
+            elif byte == 123:
+                stream.scan_object((), lambda _nk, _nln: stream.skip_value(2))
+            else:
+                raise BadJson
         else:
             stream.skip_value(1)
 
-    stream.scan_object(("enabled",), on_root)
-    return True if enabled is None else enabled
+    stream.scan_object(_SB_ALL_KEYS, on_root)
+    return enabled
 
 
 def _dedup_projects(project_dirs: Sequence[Path] | None) -> tuple[Path, ...] | None:
@@ -180,9 +199,11 @@ def read_grok_build_permissions(
     projects = _dedup_projects(project_dirs)
 
     rule_sets: list[dict[str, object]] = []
+    any_term = any_mcp = False
     u_st, u_perm = read_json_file(user_permissions_path, _scan_permissions, max_bytes=max_bytes)
     perm_unreadable = u_st == "unreadable"
     if u_perm is not None:
+        any_term, any_mcp = u_perm[3], u_perm[4]
         rule_sets.append(
             {
                 "scope": "user",
@@ -196,9 +217,9 @@ def read_grok_build_permissions(
 
     us_st, us_on = read_json_file(user_sandbox_path, _scan_sandbox, max_bytes=max_bytes)
     user_sb_unreadable = us_st == "unreadable"
-    base_sb = bool(us_on)
+    sb_vals: set[bool] = {us_on} if us_on is not None else set()
 
-    proj_perm_unreadable = proj_sb_unreadable = sb_diff = False
+    proj_perm_unreadable = proj_sb_unreadable = False
     if projects is None:
         projects_ans = _unknown("not-looked-at")
     else:
@@ -210,6 +231,8 @@ def read_grok_build_permissions(
             else:
                 read_ok += 1
                 if p_perm is not None:
+                    any_term = any_term or p_perm[3]
+                    any_mcp = any_mcp or p_perm[4]
                     rule_sets.append(
                         {
                             "scope": "project",
@@ -224,8 +247,8 @@ def read_grok_build_permissions(
             ps_st, ps_on = read_json_file(proj / PROJECT_SANDBOX_RELPATH, _scan_sandbox, max_bytes=max_bytes)
             if ps_st == "unreadable":
                 proj_sb_unreadable = True
-            elif ps_on is not None and ps_on != base_sb:
-                sb_diff = True
+            elif ps_on is not None:
+                sb_vals.add(ps_on)
         projects_ans = {
             "value": {"known": len(projects), "read": read_ok},
             "strength": "exact",
@@ -240,11 +263,14 @@ def read_grok_build_permissions(
         rule_sets_ans: dict[str, object] = _unknown("unreadable")
         widest_ans: dict[str, object] = _unknown("unreadable")
     else:
-        r_miss = ["held-in-vendor-account"]
+        r_miss_set = {"held-in-vendor-account"}
         if projects is None:
-            r_miss.append("not-looked-at")
+            r_miss_set.add("not-looked-at")
+        if not (any_term and any_mcp):
+            r_miss_set.add("undocumented-by-vendor")
         if any_perm_unreadable:
-            r_miss.append("unreadable")
+            r_miss_set.add("unreadable")
+        r_miss = sorted(r_miss_set)
         rule_sets_ans = {
             "value": rule_sets,
             "strength": "exact",
@@ -256,21 +282,24 @@ def read_grok_build_permissions(
             rule_sets, strengths=("exact",), basis=("settings-file",), coverage="partial", missing=r_miss
         )
 
-    if user_sb_unreadable or (proj_sb_unreadable and not sb_diff):
-        sandbox_ans: dict[str, object] = _unknown("unreadable")
-    else:
-        sb_miss = ["held-in-vendor-account"]
+    sb_diff = len(sb_vals) > 1
+    if sb_diff or (us_on is not None and not user_sb_unreadable and not proj_sb_unreadable):
+        sb_miss_set = {"held-in-vendor-account"}
         if projects is None:
-            sb_miss.append("not-looked-at")
+            sb_miss_set.add("not-looked-at")
         if proj_sb_unreadable:
-            sb_miss.append("unreadable")
-        sandbox_ans = {
-            "value": "some-sessions" if sb_diff else ("on" if base_sb else "off"),
+            sb_miss_set.add("unreadable")
+        sandbox_ans: dict[str, object] = {
+            "value": "some-sessions" if sb_diff else ("on" if us_on else "off"),
             "strength": "exact",
             "basis": ["settings-file"],
             "coverage": "partial",
-            "missing": sb_miss,
+            "missing": sorted(sb_miss_set),
         }
+    elif user_sb_unreadable or proj_sb_unreadable:
+        sandbox_ans = _unknown("unreadable")
+    else:
+        sandbox_ans = _unknown("undocumented-by-vendor")
 
     return {
         "permissions.agent.managed_settings": _unknown("held-in-vendor-account"),

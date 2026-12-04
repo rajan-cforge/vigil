@@ -192,7 +192,7 @@ def test_read_grok_build_permissions_reads_user_project_sandbox_and_validates(tm
             "ignored": [1, 2],
         },
     )
-    _write_json(user_sbox, {"enabled": False, "network": "off"})
+    _write_json(user_sbox, {"enabled": False, "network": False, "network_policy": "default", "extra": 1})
 
     p1 = tmp_path / "repo-b"
     p2 = tmp_path / "repo-a"
@@ -213,7 +213,7 @@ def test_read_grok_build_permissions_reads_user_project_sandbox_and_validates(tm
             "read": {"allow": ["/synthetic/r"]},
         },
     )
-    _write_json(p2 / ".cursor" / "sandbox.json", {"enabled": True})
+    _write_json(p2 / ".cursor" / "sandbox.json", {"enabled": True, "network": {"allowlist": []}})
 
     result = read_grok_build_permissions(
         user_permissions_path=user_perm,
@@ -261,6 +261,7 @@ def test_read_grok_build_permissions_reads_user_project_sandbox_and_validates(tm
     assert result["permissions.agent.widest_configured"]["value"] == "unrestricted-shell"
 
     record = example(4)
+    record["run"].pop("instances", None)
     record["permissions"]["agent"]["managed_settings"] = result["permissions.agent.managed_settings"]
     record["permissions"]["agent"]["starting_mode"] = result["permissions.agent.starting_mode"]
     record["permissions"]["agent"]["bypass_available"] = result["permissions.agent.bypass_available"]
@@ -277,6 +278,8 @@ def test_read_grok_build_permissions_reads_user_project_sandbox_and_validates(tm
         user_permissions_path=tmp_path / "no-p.json", user_sandbox_path=on_sbox, project_dirs=[p2]
     )
     assert on_res["permissions.agent.sandbox"]["value"] == "on"
+    on_omitted = read_grok_build_permissions(user_permissions_path=tmp_path / "no-p.json", user_sandbox_path=on_sbox)
+    assert on_omitted["permissions.agent.sandbox"]["missing"] == ["held-in-vendor-account", "not-looked-at"]
 
     off_sbox = tmp_path / "off-sbox.json"
     _write_json(off_sbox, {"type": "insecure_none"})
