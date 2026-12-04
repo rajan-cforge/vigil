@@ -17,19 +17,14 @@ _MCP = ("mcp_servers", "*")
 _FIELDS = {
     ("sandbox_mode",): frozenset(_MODES),
     ("default_permissions",): frozenset(_PROFILES),
-    ("approval_policy",): frozenset({"on-request", "never", "on-failure"}),
-    ("sandbox_workspace_write", "network_access"): frozenset({True, False}),
     ("projects",): frozenset(),
     ("projects", "*"): frozenset(),
     ("projects", "*", "trust_level"): frozenset({"trusted", "untrusted"}),
-    ("mcp_oauth_credentials_store",): frozenset({"auto", "file", "keyring"}),
     ("mcp_servers",): frozenset(),
     _MCP: frozenset(),
     (*_MCP, "command"): frozenset(),
     (*_MCP, "url"): frozenset(),
     (*_MCP, "enabled"): frozenset({True, False}),
-    (*_MCP, "default_tools_approval_mode"): frozenset({"auto", "prompt", "writes", "approve"}),
-    (*_MCP, "tools", "*", "approval_mode"): frozenset({"auto", "prompt", "writes", "approve"}),
     (*_MCP, "oauth"): frozenset(),
     (*_MCP, "oauth", "client_secret"): frozenset(),
     (*_MCP, "env"): frozenset(),
@@ -57,11 +52,7 @@ def _answer(
 
 
 def _reason(gaps: set[str]) -> str:
-    return next(
-        reason
-        for reason in ("unreadable", "not-looked-at", "held-in-vendor-account", "cannot-be-known-from-disk")
-        if reason in gaps
-    )
+    return next(reason for reason in ("unreadable", "not-looked-at", "held-in-vendor-account") if reason in gaps)
 
 
 def _read(path: Path | None) -> tuple[str | None, tuple[_Fact, ...]]:
@@ -169,15 +160,12 @@ def _inventory(
                     "enabled": "no" if enabled and enabled.value is False else "yes",
                 }
             )
-    counts = [
-        {
-            "kind": "token-shaped-in-settings",
-            "count": count,
-            "scope": scope,
-            **({"project": project} if project else {}),
-        }
-        for (scope, project), count in credentials.items()
-    ]
+    counts = []
+    for (scope, project), count in credentials.items():
+        entry = {"kind": "token-shaped-in-settings", "count": count, "scope": scope}
+        if project is not None:
+            entry["project"] = project
+        counts.append(entry)
     credential_gaps.update(gaps)
     return (
         _answer(servers, missing=gaps) if servers else _unknown(_reason(gaps)),
