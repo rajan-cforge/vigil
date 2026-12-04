@@ -21,7 +21,7 @@ def test_read_json_file_streams_selected_keys_unbuffered_and_skips_values(
     target = tmp_path / "doc.json"
     target.write_bytes(
         (
-            '{"\\u0066lag": true, "off": false, "mode": "ok", '
+            '{"\\u0066lag": true, "off": false, "mode": "o k", '
             f'"secret": "{marker}", "x": "y", "nums": [-1, 0, 9, 3.5e-1, true, false, null, [], {{}}], '
             f'"maxnum": {"9" * 64}, "{"k" * 65}": "ignored", '
             f'"{"a" * 62}\\nb": "ignored2", "arr": [[1]], "obj": {{"k": {{"v": 1}}}}}}'
@@ -55,7 +55,7 @@ def test_read_json_file_streams_selected_keys_unbuffered_and_skips_values(
                 out[key] = stream.read_bool()
             elif key == "mode":
                 stream.ws()
-                out[key] = stream.scan_string(2)
+                out[key] = stream.scan_string(3)
             else:
                 stream.skip_value(1)
 
@@ -65,7 +65,7 @@ def test_read_json_file_streams_selected_keys_unbuffered_and_skips_values(
     monkeypatch.setattr(_json_stream, "MAX_JSON_DEPTH", 3)
     status, data = read_json_file(target, parse)
     assert status == "ok"
-    assert data == {"flag": True, "off": False, "mode": "ok"}
+    assert data == {"flag": True, "off": False, "mode": "o k"}
     assert bufferings == [0]
 
     captured = capsys.readouterr()
