@@ -299,6 +299,10 @@ cover. A composite answer must carry `coverage`:
   from the list. The list's `strength` is then the weakest stated part.
 - An answer object nested inside an entry, such as an instance's `starting_mode`, is an
   answer in its own right. It does not change the strength of the list that holds it.
+- Where the format says so, a field of a list entry that holds a plain value may instead
+  be an unknown answer with its reason, when that one fact could not be read. The entry
+  and the list keep their own strength. The fields that may: `credentials.in_reach[].protection`
+  and `credentials.in_reach[].loaded_in_agent`.
 - A composite is never `unknown` because something inside it is. What could not be
   read is said in `coverage` and `missing`; `unknown` is for a list that could not be
   produced at all.
@@ -514,10 +518,22 @@ What each `reason` value means. The list itself is the `reason` row above.
 
 ### Rule groups
 
-A shell rule is grouped by the first word of its command after any leading
-assignments. A rule is in the group only in its wide form: the bare program, or the
+A shell rule is grouped by its real command: the first word after any leading
+assignments and any wrapper programs (`sudo`, `env`, `exec`, `command`, `nice`,
+`timeout`, `nohup`), skipping the wrapper's own options and arguments (for example
+`timeout 30`, `nice -n 10`, `env -i`). A program's folder path is left off. A versioned
+interpreter name joins its family: `python3.12` is grouped as `python3`, `node22` as
+`node`. A shell (`bash`, `sh`, `zsh`, `fish`) given a command string, `<shell> -c` followed
+by a wildcard, is `unrestricted-shell`. A rule is in the group only in its wide form: the program, or the
 program followed by a wildcard. Any other rule naming one of these programs counts
-under `narrow`.
+under `narrow`. A wrapper followed only by a wildcard is grouped as the wrapper itself.
+
+| Rule | Group | Why |
+|---|---|---|
+| `Bash(FOO=1 bash -c *)` | `unrestricted-shell` | After the assignment, a shell runs a command string |
+| `Bash(sudo bash *)` | `interpreter-or-shell` | After the wrapper `sudo`, the shell `bash` followed by a wildcard |
+| `Bash(/usr/bin/env python3 *)` | `interpreter-or-shell` | After the wrapper `env`, whose folder path is left off, the interpreter `python3` followed by a wildcard |
+| `Bash(python3.12 *)` | `interpreter-or-shell` | A versioned interpreter name joins its family, `python3` |
 
 Two roll-ups are computed from the groups, and they answer different questions.
 
@@ -668,7 +684,7 @@ Each entry is an answer object unless marked "plain".
 | `permissions.agent.starting_mode` | The mode for the install as a whole. Written only when the agent has no per-session processes the scan can list, so its mode is one setting: a browser extension, a built-in feature, an app with a single mode switch. When `run.instances` has entries, each carries its own `starting_mode` and this field is absent. Same vocabulary and `determined_by` |
 | `permissions.agent.rule_sets[]` | `scope`; `project` (`p1`, absent for user and managed); `allow`, `ask`, `deny` (counts); `groups` (group → count); `default_mode`; `rule_shapes` (only with `--include rule-shapes`) |
 | `permissions.browser` | For a browser extension or an agent built into a browser: `site_access`; `withheld` (count of sites the user has withheld); `powers` (list); `profiles` (`{enabled, total}`; `enabled` is left out, and coverage is `partial`, where the browser does not record it) |
-| `credentials.in_reach` | List of `{kind, count, protection}`; an `ssh-private-key` entry also has `loaded_in_agent`. `signed-in-web-sessions` is the kind for an agent that acts inside the browser: `count` is the number of browser profiles it can act in, never a count of sites or cookies, which are not read |
+| `credentials.in_reach` | List of `{kind, count, protection}`; an `ssh-private-key` entry also has `loaded_in_agent`. `protection` and `loaded_in_agent` may each be an unknown answer, `{"value": null, "strength": "unknown", "reason": ...}` with a reason code, when that fact could not be read; the entry is still written, and `kind` and `count` are always plain. `signed-in-web-sessions` is the kind for an agent that acts inside the browser: `count` is the number of browser profiles it can act in, never a count of sites or cookies, which are not read |
 | `credentials.in_settings` | List of `{kind, count, scope, project}`: a credential written inside a settings file, for example in an allow rule. The kind, the count and where it sits; never the name or the value |
 | `credentials.used` | List of `{kind, count, how}`; `window_days` |
 | `connections.tool_servers[]` | `name`; `scope`; `source`; `transport`; `enabled`; `running` (count); `launched` (kinds of program it has started, for example `browser`); `program` (only with `--include server-programs`) |
@@ -887,7 +903,7 @@ Shown indented here; in the file it is one line.
     "in_reach": {
       "value": [
         {"kind": "aws-long-lived-key", "count": 2, "protection": "plain-file"},
-        {"kind": "ssh-private-key", "count": 1, "protection": "no-passphrase", "loaded_in_agent": "yes"},
+        {"kind": "ssh-private-key", "count": 1, "protection": "no-passphrase", "loaded_in_agent": {"value": null, "strength": "unknown", "reason": "unreadable"}},
         {"kind": "github-cli-login", "count": 1, "protection": "system-keychain"}
       ],
       "strength": "exact", "basis": ["file-metadata"], "coverage": "partial", "missing": ["not-looked-at-needs-consent"]
