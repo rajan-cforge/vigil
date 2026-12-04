@@ -269,9 +269,7 @@ def test_JsonStream_line_ws_scan_string_read_bool_scan_object_scan_array_skip_va
 
 
 @pytest.mark.unhappy
-def test_JsonStream_line_ws_scan_string_read_bool_scan_object_scan_array_skip_value_finish_end_line_BadJson_errors() -> (
-    None
-):
+def test_JsonStream_ws_scan_string_read_bool_scan_object_scan_array_errors() -> None:
     with pytest.raises(BadJson):
         JsonStream(io.BytesIO(b"123")).scan_array(lambda: None)
     with pytest.raises(BadJson):
@@ -280,6 +278,10 @@ def test_JsonStream_line_ws_scan_string_read_bool_scan_object_scan_array_skip_va
         JsonStream(io.BytesIO(b"123")).scan_string(4)
     with pytest.raises(BadJson):
         JsonStream(io.BytesIO(b"123")).read_bool()
+
+
+@pytest.mark.unhappy
+def test_JsonStream_line_skip_value_finish_end_line_BadJson_errors() -> None:
     with pytest.raises(BadJson):
         JsonStream(io.BytesIO(b"?")).skip_value(1)
     with pytest.raises(BadJson):
