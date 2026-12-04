@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import copy
 import json
+import os
 from pathlib import Path
 
 import pytest
@@ -253,3 +254,52 @@ def test_read_record_never_repeats_what_it_read(product: Product, tmp_path: Path
     lines = [json.dumps({"format": marker}), "{" + marker]
     for found in (_read(product, _file(tmp_path, lines)), _read(product, tmp_path / marker)):
         assert marker not in repr((found.refused, found.rejected_lines, found.invalid_values))
+
+
+@pytest.mark.happy
+def test_RecordFile_is_what_read_record_returns_and_starts_empty(product: Product, tmp_path: Path) -> None:
+    """RecordFile holds the scan, the items and the counts; read_record returns one."""
+    record_file = product.function("RecordFile")
+    empty = record_file()
+    assert (empty.scan, empty.items, empty.refused) == (None, (), None)
+    assert isinstance(_read(product, _file(tmp_path, _examples())), record_file)
+
+
+@pytest.mark.happy
+def test_read_record_replaces_only_the_bad_entries_of_a_list(product: Product, tmp_path: Path) -> None:
+    """In a list, only the entry that is bad is replaced: a known name or a well-formed id is kept."""
+    scan = spec.example(7)
+    scan["not_installed"]["value"] = ["example-other-cli", "NOT AN ID"]
+    scan["format"] = "vigil.record/1.3"
+    scan["disclosure"] = {"included": ["future-names", "server-names"], "source": "command-line"}
+    found = _read(product, _file(tmp_path, [scan]))
+    assert found.scan["not_installed"]["value"] == ["example-other-cli", INVALID]
+    assert found.scan["disclosure"]["included"] == [_unrecognised("future-names"), "server-names"]
+    assert (found.invalid_values, found.unrecognised_values) == (1, 1)
+
+
+@pytest.mark.happy
+def test_read_record_replaces_the_whole_answer_when_its_strength_is_out_of_list(
+    product: Product, tmp_path: Path
+) -> None:
+    """A bad strength, reason or coverage makes the answer it belongs to an invalid value."""
+    item = spec.example(1)
+    item["install"]["kind"]["strength"] = "certain"
+    found = _read(product, _file(tmp_path, [spec.example(7), item]))
+    assert found.items[0]["install"]["kind"] == INVALID and found.invalid_values == 1
+
+
+@pytest.mark.unhappy
+@pytest.mark.parametrize("bad", ['{"format": "vigil.record/1.0", "x": NaN}', "[" * 5000 + "]" * 5000])
+def test_read_record_rejects_nan_and_nesting_json_cannot_read(product: Product, tmp_path: Path, bad: str) -> None:
+    """NaN is not JSON; nesting past what the parser can follow is rejected rather than raised."""
+    found = _read(product, _file(tmp_path, [spec.example(7), bad]))
+    assert found.rejected_lines == 1 and found.scan is not None
+
+
+@pytest.mark.unhappy
+def test_read_record_refuses_a_file_that_is_not_a_regular_file(product: Product, tmp_path: Path) -> None:
+    """A named pipe is refused without waiting on it."""
+    pipe = tmp_path / "vigil-example.jsonl"
+    os.mkfifo(pipe)
+    assert _read(product, pipe).refused == "the file cannot be read"
