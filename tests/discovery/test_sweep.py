@@ -104,3 +104,32 @@ def test_sweep_unlisted_rejects_linked_config_and_program_outside_app(tmp_path):
     result = sweep_unlisted((_entry(),), roots, signed_apps={app: _TEAM})
     assert [(hit.name, hit.signal) for hit in result.hits] == [("Different App", "known-vendor-signature")]
     assert result.missing == ("not-looked-at",)
+
+
+@pytest.mark.unhappy
+@pytest.mark.parametrize("scope", ["user", "system"])
+@pytest.mark.parametrize(
+    ("shape", "reason"),
+    [("symlink", "not-looked-at"), ("file", "unreadable")],
+)
+def test_sweep_unlisted_records_a_launchagents_folder_gap(tmp_path, scope, shape, reason):
+    roots = _roots(tmp_path)
+    app, program = _bundle(roots, "Different App", "example.different")
+    if scope == "user":
+        folder = roots.home / "Library" / "LaunchAgents"
+        folder.parent.mkdir()
+    else:
+        folder = roots.system_launch_agents[0]
+        folder.rmdir()
+    if shape == "symlink":
+        target = tmp_path / "skipped-target"
+        target.mkdir()
+        (target / "fixture.plist").write_bytes(plistlib.dumps({"Label": "fixture.skipped", "Program": str(program)}))
+        folder.symlink_to(target, target_is_directory=True)
+    else:
+        folder.write_bytes(b"fixture non-directory")
+
+    result = sweep_unlisted((_entry(),), roots, signed_apps={app: _TEAM})
+
+    assert [(hit.name, hit.signal) for hit in result.hits] == [("Different App", "known-vendor-signature")]
+    assert result.missing == (reason,)
