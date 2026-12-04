@@ -107,4 +107,4 @@ def evidence_problems(line: dict, shown: Callable[[str], str]) -> list[str]:
         credential = path.startswith("credentials.")
         for entry in evidence:
             problems.extend(_entry(f"{path}.evidence[]", entry, credential, servers))
-    return sorted(set(problems), key=problems.index)
+    return list(dict.fromkeys(problems))
