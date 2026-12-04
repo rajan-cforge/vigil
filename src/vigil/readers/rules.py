@@ -23,7 +23,7 @@ _LEADING_ASSIGN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=(?:'[^']*'|\"[^\"]*\"|
 _FIRST_WORD_RE = re.compile(r"^([^\s:*]+)")
 _WIDE_SUFFIX_RE = re.compile(r"^(?:\s+\*+|\*+|:\*)?$")
 _FILE_TOOL_PREFIXES: tuple[str, ...] = ("Read(", "Edit(", "Write(")
-_HOME_WIDE_PATTERNS: frozenset[str] = frozenset({"~", "~/", "~/*", "~/**"})
+_HOME_WIDE_PATTERNS: frozenset[str] = frozenset({"~", "~/", "~/*", "~/**", "//", "//*", "//**"})
 _CREDENTIAL_MARKERS: tuple[str, ...] = (
     ".ssh",
     ".aws",
@@ -48,7 +48,7 @@ def group_shell_allow_rule(rule: str) -> str:
     if text in _UNRESTRICTED_SHELL:
         return "unrestricted-shell"
     if not (text.startswith("Bash(") and text.endswith(")")):
-        raise ValueError("rule is not a Bash allow rule")
+        return "ungrouped"
 
     inner = text[5:-1].strip()
     if f"Bash({inner})" in _UNRESTRICTED_SHELL:
@@ -92,12 +92,11 @@ def group_allow_rule(rule: str, *, home: Path | None = None) -> str:
         parts = text.split("__")
         if (len(parts) == 2 and parts[1] not in ("", "*")) or (len(parts) >= 3 and parts[1] != "" and parts[-1] == "*"):
             return "whole-tool-server"
-        return "narrow"
+        return "ungrouped"
     if text.endswith(")") and text.startswith(_FILE_TOOL_PREFIXES):
         target = text[text.index("(") + 1 : -1].strip()
         if _is_home_or_credential_target(target, home=home):
             return "file-rule-on-home-or-credential-location"
-        return "narrow"
     return "ungrouped"
 
 
