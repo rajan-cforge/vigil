@@ -55,16 +55,11 @@ class TestVocabularies:
         )
 
     @pytest.mark.happy
-    def test_features_are_the_seven_registry_feature_keys(self):
-        assert registry.FEATURES == (
-            "signed-program",
-            "last-opened",
-            "child-processes",
-            "network-connections",
-            "macos-program",
-            "app-declarations",
-            "single-mode",
-        )
+    def test_features_are_the_record_formats_registry_feature_keys(self):
+        """The registry may declare every key of the record format's "Registry features" table, in its order."""
+        from tests.record import spec
+
+        assert registry.FEATURES == tuple(spec.registry_features())
 
 
 class TestRegistryEntry:
