@@ -34,6 +34,11 @@ _ITEM_OWNED = frozenset({"format", "record_type", "observed_at", "scan", "machin
 _ITEM_OWNED |= {"tier_reason", "flags", "ai_agent.name", "ai_agent.uid", "ai_agent.type_id", "ai_agent.type"}
 _SCAN_OWNED = frozenset({"format", "record_type", "observed_at", "scan.uid", "machine.uid", "disclosure", "context"})
 _SCAN_OWNED |= {"scan.registry_version", "item_count", "item_refused"}
+_SCAN_OWNED |= {"machine.hardware_uuid", "machine.serial_number", "machine.host_name", "scan.account_name"}
+_SERIAL = re.compile(r"[A-Za-z0-9]{1,32}")
+_CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f]")
+NAME_LIMIT = 120
+"""A name read from the machine loses its control characters and is then capped ('Names read from the machine')."""
 
 
 class RecordError(Exception):
@@ -123,6 +128,20 @@ def _omitted(omit: object) -> list[str]:
     if not names or not all(in_vocabulary("disclosure.omitted", name) for name in omit):
         raise RecordError("an omit list is not a list of names the record format lists")
     return sorted(set(omit))
+
+
+def _identity(machine: Mapping[str, object], hardware_uuid: str) -> dict[str, str]:
+    """Machine identity for the scan record (owner, 2026-12-04); a value that cannot be written is left out."""
+    found = {"machine.hardware_uuid": hardware_uuid}
+    serial = machine.get("serial_number")
+    if isinstance(serial, str) and _SERIAL.fullmatch(serial):
+        found["machine.serial_number"] = serial
+    for key, path in (("host_name", "machine.host_name"), ("account_name", "scan.account_name")):
+        name = machine.get(key)
+        name = _CONTROL.sub("", name)[:NAME_LIMIT] if isinstance(name, str) else ""
+        if name:
+            found[path] = name
+    return found
 
 
 def _disclosure(include: object, managed_include: object, omitted: list[str]) -> dict[str, object]:
@@ -227,6 +246,8 @@ def write_record(
 
     scan_line = _common("scan", *parts)
     scan_line["scan"]["registry_version"] = registry_version
+    for path, value in _identity(machine, hardware_uuid).items():
+        _place(scan_line, path, value)
     for path, value in scan_fields.items():
         if not _place(scan_line, path, value):
             raise RecordError("the scan fields cannot be placed in the scan record")
