@@ -1381,7 +1381,7 @@ that were looked for and not found: absence that was checked.
 
 ## Still open
 
-1. **What the derived ids expose.** Closed by ruling (owner, 2026-12-04): the scan record
+1. **What the derived ids expose.** Accepted (owner, 2026-12-04): the scan record
    carries the hardware UUID, so the ids are not pseudonymous, and the record now carries
    times of day itself (`run.last_active_at`, `credentials.used`).
 2. **Open writer decisions.** Found during verification; each needs a ruling before
