@@ -238,6 +238,7 @@ REFUSED_LINES = [
     ("a field under a plain value", "install.kind.value.deeper", "x"),
     ("a path with an empty part", "install..kind", "x"),
     ("a path that is not text", 7, "x"),
+    ("a field given twice", "run", {"value": "x", "strength": "exact", "basis": ["registry"]}),
 ]
 
 
@@ -466,3 +467,40 @@ def test_instance_uid_refuses_inputs_outside_the_formula(
     """A hardware UUID not as macOS prints it, a pid or start that is not a whole non-negative number: ValueError."""
     with pytest.raises(ValueError, match="instance_uid"):
         product.function("instance_uid")(hardware_uuid, pid, start)
+
+
+@pytest.mark.unhappy
+@pytest.mark.parametrize("which", ["answers", "registry entry"])
+def test_write_record_refuses_an_agent_whose_answers_or_entry_are_not_a_mapping(
+    product: Product, tmp_path: Path, which: str
+) -> None:
+    """An agent given as anything but a mapping of answers, or with a registry entry that is not one, is named."""
+    uid, entry, fields = _agent(1)
+    machine = _machine(_agent(2), (uid, entry, fields))
+    agents = {_agent(2)[0]: _agent(2)[2], uid: fields}
+    if which == "answers":
+        agents[uid] = ["not", "a", "mapping"]
+    else:
+        machine["registry"]["entries"][uid] = ["not", "a", "mapping"]
+    path = product.function("write_record")(machine, _scan_fields(), agents, tmp_path)
+    assert _lines(path)[0]["item_refused"] == [uid]
+
+
+@pytest.mark.unhappy
+@pytest.mark.parametrize("machine", [[], "machine", None])
+def test_write_record_refuses_a_machine_that_is_not_a_mapping(
+    product: Product, tmp_path: Path, machine: object
+) -> None:
+    """The machine mapping must be a mapping; anything else refuses the file."""
+    with pytest.raises(product.error):
+        product.function("write_record")(machine, _scan_fields(), {}, tmp_path)
+    assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.unhappy
+def test_write_record_refuses_scan_fields_that_cannot_be_placed(product: Product, tmp_path: Path) -> None:
+    """A scan field under a plain value cannot be placed; the scan record cannot be refused alone, so no file."""
+    fields = {**_scan_fields(), "machine.os.deeper": "x"}
+    with pytest.raises(product.error):
+        product.function("write_record")(_machine(), fields, {}, tmp_path)
+    assert list(tmp_path.iterdir()) == []
