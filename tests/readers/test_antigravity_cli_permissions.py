@@ -1,0 +1,297 @@
+"""Tests for vigil.readers.antigravity_cli_permissions (AG2-AG6, AG10)."""
+
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+
+import pytest
+
+from tests.record.spec import example
+from vigil.readers.antigravity_cli_permissions import (
+    SETTINGS_RELPATH,
+    default_antigravity_cli_settings_path,
+    group_antigravity_allow_rule,
+    read_antigravity_cli_permissions,
+)
+from vigil.record import validate_line
+
+
+def _write_json(path: Path, payload: object) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(payload), encoding="utf-8")
+
+
+@pytest.mark.happy
+def test_default_antigravity_cli_settings_path_returns_documented_path(tmp_path: Path) -> None:
+    assert SETTINGS_RELPATH == Path(".gemini/antigravity-cli/settings.json")
+    assert default_antigravity_cli_settings_path(tmp_path) == tmp_path / ".gemini" / "antigravity-cli" / "settings.json"
+
+
+@pytest.mark.unhappy
+def test_default_antigravity_cli_settings_path_rejects_non_path() -> None:
+    with pytest.raises(TypeError, match=r"^home must be a Path$"):
+        default_antigravity_cli_settings_path("home")  # type: ignore[arg-type]
+
+
+@pytest.mark.happy
+@pytest.mark.parametrize(
+    ("rule", "expected"),
+    [
+        ("command(*)", "unrestricted-shell"),
+        ("command(**)", "unrestricted-shell"),
+        ("command(:*)", "unrestricted-shell"),
+        ("command(regex:.*)", "unrestricted-shell"),
+        ("command(regex:.+)", "unrestricted-shell"),
+        ("command(regex:^git status$)", "ungrouped"),
+        ("command(python3 *)", "interpreter-or-shell"),
+        ("command(git status)", "narrow"),
+        ("unsandboxed(*)", "unrestricted-shell"),
+        ("unsandboxed(node *)", "interpreter-or-shell"),
+        ("read_file(~/.ssh/*)", "file-rule-on-home-or-credential-location"),
+        ("write_file(/synthetic/home/*)", "file-rule-on-home-or-credential-location"),
+        ("write_file(/**)", "file-rule-on-home-or-credential-location"),
+        ("read_file(/synthetic/work/app.py)", "ungrouped"),
+        ("mcp(*)", "whole-tool-server"),
+        ("mcp(github)", "whole-tool-server"),
+        ("mcp(github/*)", "whole-tool-server"),
+        ("mcp(github:*)", "whole-tool-server"),
+        ("mcp(github/list_prs)", "ungrouped"),
+        ("read_url(https://example.invalid/*)", "ungrouped"),
+        ("execute_url(https://example.invalid/*)", "ungrouped"),
+    ],
+)
+def test_group_antigravity_allow_rule_classifies_ag4_actions(rule: str, expected: str) -> None:
+    assert group_antigravity_allow_rule(rule, home=Path("/synthetic/home")) == expected
+
+
+@pytest.mark.unhappy
+def test_group_antigravity_allow_rule_handles_malformed_and_bad_types() -> None:
+    for malformed in ("", "command(", "unknown(foo)", "mcp()", "read_file()", "unsandboxed(regex:^ls$)"):
+        assert group_antigravity_allow_rule(malformed) == "ungrouped"
+    with pytest.raises(TypeError, match=r"^rule must be a string$"):
+        group_antigravity_allow_rule(123)  # type: ignore[arg-type]
+    with pytest.raises(TypeError, match=r"^home must be a Path or None$"):
+        group_antigravity_allow_rule("command(*)", home="/synthetic/home")  # type: ignore[arg-type]
+
+
+@pytest.mark.happy
+def test_read_antigravity_cli_permissions_absent_file_gives_sparse_defaults(tmp_path: Path) -> None:
+    result = read_antigravity_cli_permissions(settings_path=tmp_path / "absent.json")
+    assert result == {
+        "permissions.agent.managed_settings": {
+            "value": None,
+            "strength": "unknown",
+            "reason": "held-in-vendor-account",
+        },
+        "permissions.agent.sandbox": {
+            "value": "off",
+            "strength": "exact",
+            "basis": ["settings-file"],
+            "coverage": "partial",
+            "missing": ["held-in-vendor-account"],
+        },
+        "permissions.agent.bypass_available": {
+            "value": "yes",
+            "strength": "exact",
+            "basis": ["settings-file", "vendor-documentation"],
+            "coverage": "partial",
+            "missing": ["held-in-vendor-account"],
+        },
+        "permissions.agent.trusted_projects": {"value": 0, "strength": "exact", "basis": ["settings-file"]},
+        "permissions.agent.rule_sets": {
+            "value": [],
+            "strength": "exact",
+            "basis": ["settings-file"],
+            "coverage": "partial",
+            "missing": ["undocumented-by-vendor"],
+        },
+        "permissions.agent.widest_configured": {
+            "value": "no-allow-rules",
+            "strength": "exact",
+            "basis": ["settings-file"],
+            "coverage": "partial",
+            "missing": ["undocumented-by-vendor"],
+        },
+        "credentials.in_settings": {
+            "value": [],
+            "strength": "exact",
+            "basis": ["settings-file"],
+            "coverage": "complete",
+        },
+    }
+
+
+@pytest.mark.happy
+def test_read_antigravity_cli_permissions_parses_settings_rules_modes_proxy_and_validates(tmp_path: Path) -> None:
+    settings = tmp_path / "settings.json"
+    _write_json(
+        settings,
+        {
+            "agentMode": "accept-edits",
+            "toolPermission": "always-proceed",
+            "enableTerminalSandbox": True,
+            "allowNonWorkspaceAccess": "off",
+            "trustedWorkspaces": ["/synthetic/ws1", "/synthetic/ws2"],
+            "sandboxProxy": {"host": "proxy.invalid", "username": "u", "password": "p"},
+            "permissions": {
+                "allow": ["command(python3 *)", "command(python3 *)", "mcp(docs)", "write_file(~/.aws/*)"],
+                "ask": ["command(rm *)"],
+                "deny": ["command(sudo *)", "command(sudo *)"],
+            },
+            "ignored": {"nested": [1, True, None, "x"]},
+        },
+    )
+    result = read_antigravity_cli_permissions(settings_path=settings, home=Path("/synthetic/home"))
+    assert result["permissions.agent.sandbox"]["value"] == "on"
+    assert result["permissions.agent.trusted_projects"] == {"value": 2, "strength": "exact", "basis": ["settings-file"]}
+    assert result["permissions.agent.rule_sets"] == {
+        "value": [
+            {
+                "scope": "user",
+                "allow": 3,
+                "ask": 1,
+                "deny": 1,
+                "groups": {
+                    "interpreter-or-shell": 1,
+                    "whole-tool-server": 1,
+                    "file-rule-on-home-or-credential-location": 1,
+                },
+                "default_mode": "bypass",
+            }
+        ],
+        "strength": "exact",
+        "basis": ["settings-file"],
+        "coverage": "partial",
+        "missing": ["undocumented-by-vendor"],
+    }
+    assert result["permissions.agent.widest_configured"]["value"] == "interpreter-or-shell"
+    assert result["credentials.in_settings"] == {
+        "value": [{"kind": "password-like-in-settings", "count": 1, "scope": "user"}],
+        "strength": "exact",
+        "basis": ["settings-file"],
+        "coverage": "complete",
+    }
+
+    record = example(1)
+    record["permissions"]["agent"]["managed_settings"] = result["permissions.agent.managed_settings"]
+    record["permissions"]["agent"]["sandbox"] = result["permissions.agent.sandbox"]
+    record["permissions"]["agent"]["bypass_available"] = result["permissions.agent.bypass_available"]
+    record["permissions"]["agent"]["trusted_projects"] = result["permissions.agent.trusted_projects"]
+    record["permissions"]["agent"]["rule_sets"] = result["permissions.agent.rule_sets"]
+    record["permissions"]["agent"]["widest_configured"] = result["permissions.agent.widest_configured"]
+    record["credentials"]["in_settings"] = result["credentials.in_settings"]
+    assert validate_line(json.dumps(record)) == []
+
+    # Check mode precedence & allowNonWorkspaceAccess widening
+    for tp, am, exp_mode in (
+        ("strict", "auto", "manual"),
+        ("request-review", "auto", "auto"),
+        ("proceed-in-sandbox", "plan", "plan"),
+        ("request-review", "default", "manual"),
+        ("request-review", "future-mode", "other"),
+        (None, None, "not-set"),
+    ):
+        p = tmp_path / f"mode-{tp}-{am}.json"
+        doc: dict[str, object] = {}
+        if tp is not None:
+            doc["toolPermission"] = tp
+        if am is not None:
+            doc["agentMode"] = am
+        _write_json(p, doc)
+        r = read_antigravity_cli_permissions(settings_path=p)
+        assert r["permissions.agent.rule_sets"]["value"][0]["default_mode"] == exp_mode  # type: ignore[index]
+
+    non_ws = tmp_path / "non-ws.json"
+    _write_json(non_ws, {"allowNonWorkspaceAccess": "on"})
+    r_nws = read_antigravity_cli_permissions(settings_path=non_ws)
+    assert r_nws["permissions.agent.widest_configured"]["value"] == "file-rule-on-home-or-credential-location"
+
+
+@pytest.mark.happy
+def test_read_antigravity_cli_permissions_never_buffers_proxy_secrets_or_repeats_text(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    marker = "INVENTED_AG_SECRET_555"
+    settings = tmp_path / "settings.json"
+    _write_json(
+        settings,
+        {
+            "sandboxProxy": {"username": marker, "password": f"pw-{marker}"},
+            "trustedWorkspaces": [f"/synthetic/ws-{marker}"],
+            "permissions": {"allow": [f"command(git status --{marker})"]},
+        },
+    )
+    real_fdopen = os.fdopen
+    bufferings: list[int] = []
+
+    def spy_fdopen(fd: int, mode: str = "r", buffering: int = -1, *args: object, **kwargs: object) -> object:
+        bufferings.append(buffering)
+        return real_fdopen(fd, mode, buffering, *args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(os, "fdopen", spy_fdopen)
+    result = read_antigravity_cli_permissions(settings_path=settings)
+    assert bufferings == [0]
+    captured = capsys.readouterr()
+    assert marker not in (json.dumps(result) + captured.out + captured.err)
+    assert str(tmp_path) not in (json.dumps(result) + captured.out + captured.err)
+
+
+@pytest.mark.unhappy
+@pytest.mark.parametrize(
+    "raw",
+    [
+        b"",
+        b"\xff\xfe",
+        b"{broken",
+        b"[]",
+        b'{"agentMode": 1}',
+        b'{"toolPermission": true}',
+        b'{"enableTerminalSandbox": "yes"}',
+        b'{"allowNonWorkspaceAccess": 1}',
+        b'{"trustedWorkspaces": "nope"}',
+        b'{"trustedWorkspaces": [1]}',
+        b'{"sandboxProxy": []}',
+        b'{"sandboxProxy": {"password": 1}}',
+        b'{"permissions": []}',
+        b'{"permissions": {"allow": 1}}',
+        b'{"permissions": {"allow": [1]}}',
+        b'{"a": ' + b"[" * 80 + b"]" * 80 + b"}",
+    ],
+)
+def test_read_antigravity_cli_permissions_bad_inputs_never_raise(tmp_path: Path, raw: bytes) -> None:
+    bad = tmp_path / "bad.json"
+    bad.write_bytes(raw)
+    result = read_antigravity_cli_permissions(settings_path=bad)
+    unr = {"value": None, "strength": "unknown", "reason": "unreadable"}
+    assert result["permissions.agent.sandbox"] == unr
+    assert result["permissions.agent.bypass_available"] == unr
+    assert result["permissions.agent.trusted_projects"] == unr
+    assert result["permissions.agent.rule_sets"] == unr
+    assert result["permissions.agent.widest_configured"] == unr
+    assert result["credentials.in_settings"] == unr
+
+
+@pytest.mark.unhappy
+def test_read_antigravity_cli_permissions_fifo_oversize_and_bad_args(tmp_path: Path) -> None:
+    with pytest.raises(TypeError, match=r"^settings_path must be a Path$"):
+        read_antigravity_cli_permissions(settings_path="x")  # type: ignore[arg-type]
+    with pytest.raises(TypeError, match=r"^home must be a Path or None$"):
+        read_antigravity_cli_permissions(settings_path=tmp_path / "s.json", home="x")  # type: ignore[arg-type]
+
+    fifo = tmp_path / "s.fifo"
+    os.mkfifo(fifo)
+    assert read_antigravity_cli_permissions(settings_path=fifo)["permissions.agent.sandbox"] == {
+        "value": None,
+        "strength": "unknown",
+        "reason": "unreadable",
+    }
+
+    big = tmp_path / "big.json"
+    big.write_text('{"enableTerminalSandbox": true}', encoding="utf-8")
+    assert read_antigravity_cli_permissions(settings_path=big, max_bytes=5)["permissions.agent.sandbox"] == {
+        "value": None,
+        "strength": "unknown",
+        "reason": "unreadable",
+    }
