@@ -227,6 +227,8 @@ def _answer(path: str, answer: dict) -> list[str]:
             problems.append(f"{path}: an unknown answer has a null value")
         if not in_vocabulary("reason", answer.get("reason")):
             problems.append(f"{path}: an unknown answer needs a reason from the vocabulary")
+        if "coverage" in answer or "missing" in answer:
+            problems.append(f"{path}: an unknown answer carries no coverage")
     else:
         if value is None:
             problems.append(f"{path}: a null value is allowed only when strength is unknown")
