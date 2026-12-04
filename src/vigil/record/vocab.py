@@ -46,6 +46,7 @@ _VOCABULARY_WORDS = {
         "host-name user-name project-paths server-names variable-names profile-names account-names "
         "unrecognised-names rule-shapes server-programs"
     ),
+    "disclosure.omitted": ("evidence"),
     "install.kind": ("app native-program package browser-extension editor-extension built-in-feature"),
     "install.state": ("ok cannot-start incomplete"),
     "install.source": ("vendor-download app-store package-manager browser-store loaded-unpacked built-in"),
