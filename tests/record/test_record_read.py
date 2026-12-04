@@ -67,12 +67,12 @@ def test_read_record_keeps_an_out_of_list_value_at_a_newer_minor_version(product
     scan, item = spec.example(7), spec.example(1)
     for line in (scan, item):
         line["format"] = "vigil.record/1.3"
-        line["disclosure"] = {"included": ["future-names"], "source": "command-line"}
+        line["disclosure"] = {"omitted": ["future-names"], "source": "command-line"}
     item["install"]["kind"]["value"] = "teleporter"
     found = _read(product, _file(tmp_path, [scan, item]))
     assert found.rejected_lines == 0 and found.invalid_values == 0
     assert found.items[0]["install"]["kind"]["value"] == _unrecognised("teleporter")
-    assert found.items[0]["disclosure"]["included"] == [_unrecognised("future-names")]
+    assert found.items[0]["disclosure"]["omitted"] == [_unrecognised("future-names")]
     assert found.unrecognised_values == 3
 
 
@@ -271,10 +271,10 @@ def test_read_record_replaces_only_the_bad_entries_of_a_list(product: Product, t
     scan = spec.example(7)
     scan["not_installed"]["value"] = ["example-other-cli", "NOT AN ID"]
     scan["format"] = "vigil.record/1.3"
-    scan["disclosure"] = {"included": ["future-names", "server-names"], "source": "command-line"}
+    scan["disclosure"] = {"omitted": ["future-names", "server-names"], "source": "command-line"}
     found = _read(product, _file(tmp_path, [scan]))
     assert found.scan["not_installed"]["value"] == ["example-other-cli", INVALID]
-    assert found.scan["disclosure"]["included"] == [_unrecognised("future-names"), "server-names"]
+    assert found.scan["disclosure"]["omitted"] == [_unrecognised("future-names"), "server-names"]
     assert (found.invalid_values, found.unrecognised_values) == (1, 1)
 
 
