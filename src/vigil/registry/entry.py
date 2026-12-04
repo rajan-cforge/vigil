@@ -21,7 +21,7 @@ from vigil.registry.vocab import (
 )
 
 _ID = re.compile(r"[a-z0-9][a-z0-9-]{1,63}")
-_CLAIM = re.compile(r"[A-Z][0-9]{1,2}")
+_CLAIM = re.compile(r"[A-Z]{1,2}[0-9]{1,2}")
 _RULING = re.compile(r"[a-z_ ]{5,60}, \d{4}-\d{2}-\d{2}")
 _TEAM_ID = re.compile(r"[A-Z0-9]{10}")
 _HTTPS_URL = re.compile(r"https://[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+(/\S*)?")
@@ -117,7 +117,9 @@ class RegistryEntry:
             _require(not any(q in self.tier_reason for q in _QUOTES), "only vendor documentation may be in quotes")
         claims = self.tier_claims
         _require(isinstance(claims, tuple), "tier_claims must be a tuple of claim ids")
-        _require(all(_CLAIM.fullmatch(c) for c in claims), "a claim id is a capital letter and one or two digits")
+        _require(
+            all(_CLAIM.fullmatch(c) for c in claims), "a claim id is one or two capital letters and one or two digits"
+        )
         _require(len(claims) == len(set(claims)), "a claim must not be cited twice")
         if not claims:
             _require(self.tier_provisional, "a tier that cites no claims row is provisional")
