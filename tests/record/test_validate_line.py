@@ -579,3 +579,35 @@ def test_validate_line_keeps_the_other_in_reach_fields_plain(product: Product, f
         "reason": "unreadable",
     }
     assert product.validate_line(json.dumps(line)) != []
+
+
+# --- Codex's P2 on 7b9e84a.
+@pytest.mark.unhappy
+@pytest.mark.parametrize("count", ["1", -1, 1.5, True, None])
+def test_validate_line_reports_an_in_reach_count_that_is_not_a_whole_number(product: Product, count: object) -> None:
+    """credentials.in_reach[].count is a whole number of zero or more; a string, a negative or a fraction is reported."""
+    line = spec.example(1)
+    line["credentials"]["in_reach"]["value"][_SSH]["count"] = count
+    assert "credentials.in_reach.value[].count: a whole number, 0 or more" in product.validate_line(json.dumps(line))
+
+
+@pytest.mark.happy
+@pytest.mark.parametrize("count", [0, 1, 40])
+def test_validate_line_accepts_an_in_reach_count_of_zero_or_more(product: Product, count: int) -> None:
+    """Zero is a count: a kind looked for and none found."""
+    line = spec.example(1)
+    line["credentials"]["in_reach"]["value"][_SSH]["count"] = count
+    assert product.validate_line(json.dumps(line)) == []
+
+
+@pytest.mark.unhappy
+@pytest.mark.parametrize("loaded", ["yes", {"value": None, "strength": "unknown", "reason": "unreadable"}])
+def test_validate_line_reports_loaded_in_agent_on_an_entry_that_is_not_an_ssh_key(
+    product: Product, loaded: object
+) -> None:
+    """loaded_in_agent is present only on an ssh-private-key entry, in its plain or its unknown form."""
+    line = spec.example(1)
+    line["credentials"]["in_reach"]["value"][0]["loaded_in_agent"] = loaded
+    assert "credentials.in_reach.value[].loaded_in_agent: only on an ssh-private-key entry" in (
+        product.validate_line(json.dumps(line))
+    )
