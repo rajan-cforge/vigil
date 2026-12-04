@@ -92,7 +92,7 @@ def test_read_antigravity_cli_transcripts_counts_window_tools_creds_and_validate
                     {"name": "write_file", "args": {"Path": "/synthetic/out.txt"}},
                     {"name": "edit_file", "args": {"TargetFile": ".env"}},
                     {"name": "read_url_content", "args": {"Url": "https://example.invalid"}},
-                    {"name": "search_web", "args": {"query": "q"}},
+                    {"name": "search_web", "args": {"query": "q"}, "status": "ok"},
                     {"name": "invoke_subagent", "args": {}},
                     {"name": "mcp_my_srv_tool", "args": {}},
                     {"name": "custom_tool", "args": "not-an-object"},
