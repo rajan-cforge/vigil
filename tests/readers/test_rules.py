@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 
+from tests.readers.test_rule_stream import SHARED_SHELL_RULE_CASES
 from vigil.readers.rules import compute_widest_configured, group_allow_rule, group_shell_allow_rule
 from vigil.record.vocab import RULE_GROUP_PROGRAMS, VOCABULARIES
 
@@ -43,6 +44,14 @@ def test_group_shell_allow_rule_strips_leading_assignments_and_path() -> None:
     assert group_shell_allow_rule('Bash(A=1 B="two words" git:*)') == "runs-other-commands"
     assert group_shell_allow_rule("Bash(MODE='x y' /usr/bin/bash *)") == "interpreter-or-shell"
     assert group_shell_allow_rule("Bash(FLAG=on curl **)") == "destructive-privileged-or-network"
+
+
+@pytest.mark.happy
+@pytest.mark.parametrize(("inner", "expected"), SHARED_SHELL_RULE_CASES)
+def test_group_shell_allow_rule_and_group_allow_rule_match_shared_stream_table(inner: str, expected: str) -> None:
+    rule = f"Bash({inner})"
+    assert group_shell_allow_rule(rule) == expected
+    assert group_allow_rule(rule) == expected
 
 
 @pytest.mark.happy
