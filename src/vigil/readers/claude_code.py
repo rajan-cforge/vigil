@@ -17,11 +17,12 @@ and file values are never returned or logged (INV-A).
 
 from __future__ import annotations
 
-import json
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 
-from vigil.readers.rules import compute_widest_configured, group_allow_rule
+from vigil.readers._json_stream import MAX_FILE_BYTES, JsonStream, read_json_file
+from vigil.readers._rule_stream import classify_claude_allow_rule_stream, stream_json_rule
+from vigil.readers.rules import compute_widest_configured
 
 MANAGED_SETTINGS_PATH = Path("/Library/Application Support/ClaudeCode/managed-settings.json")
 USER_SETTINGS_RELPATH = Path(".claude") / "settings.json"
@@ -29,8 +30,10 @@ PROJECT_SETTINGS_RELPATH = Path(".claude") / "settings.json"
 LOCAL_SETTINGS_RELPATH = Path(".claude") / "settings.local.json"
 
 _MANAGED_DROPIN_DIRNAME = "managed-settings.d"
-_MAX_SETTINGS_BYTES = 16 * 1024 * 1024
+_MAX_SETTINGS_BYTES = MAX_FILE_BYTES
 _UNLOOKED_REASON = "not-looked-at"
+_ROOT_KEYS = ("permissions",)
+_PERMISSION_KEYS = ("allow", "ask", "deny", "defaultMode")
 _DEFAULT_MODE_MAP: Mapping[str, str] = {
     "default": "manual",
     "manual": "manual",
@@ -40,6 +43,7 @@ _DEFAULT_MODE_MAP: Mapping[str, str] = {
     "dontAsk": "dont-ask",
     "bypassPermissions": "bypass",
 }
+_SettingsPayload = tuple[dict[bytes, str], set[bytes], set[bytes], str | None]
 
 
 def default_claude_code_paths(home: Path) -> tuple[Path, Path]:
@@ -49,50 +53,63 @@ def default_claude_code_paths(home: Path) -> tuple[Path, Path]:
     return (MANAGED_SETTINGS_PATH, home / USER_SETTINGS_RELPATH)
 
 
-def _parse_rule_list(permissions: Mapping[str, object], key: str) -> list[str] | None:
-    if key not in permissions:
-        return []
-    raw = permissions[key]
-    if not isinstance(raw, list) or any(not isinstance(item, str) for item in raw):
-        return None
-    return raw
+def _scan_permissions(stream: JsonStream, home: Path | None) -> _SettingsPayload:
+    allow: dict[bytes, str] = {}
+    ask: set[bytes] = set()
+    deny: set[bytes] = set()
+    mode: str | None = None
+
+    def _on_allow() -> None:
+        digest, group = stream_json_rule(stream, lambda chars: classify_claude_allow_rule_stream(chars, home=home))
+        allow[digest] = group
+
+    def _on_hash(target: set[bytes]) -> None:
+        stream.ws()
+        target.add(stream.hash_string())
+
+    def _on_key(key: str | object, _line: int) -> None:
+        nonlocal allow, ask, deny, mode
+        if key == "allow":
+            allow = {}
+            stream.scan_array(_on_allow)
+        elif key == "ask":
+            ask = set()
+            stream.scan_array(lambda: _on_hash(ask))
+        elif key == "deny":
+            deny = set()
+            stream.scan_array(lambda: _on_hash(deny))
+        elif key == "defaultMode":
+            stream.ws()
+            raw_mode = stream.match_string(_DEFAULT_MODE_MAP)
+            mode = _DEFAULT_MODE_MAP[raw_mode] if isinstance(raw_mode, str) else "other"
+        else:
+            stream.skip_value(2)
+
+    stream.scan_object(_PERMISSION_KEYS, _on_key)
+    return (allow, ask, deny, mode)
 
 
-def _read_settings_payload(path: Path) -> tuple[bool, tuple[list[str], list[str], list[str], str | None] | None]:
-    try:
-        if path.stat().st_size > _MAX_SETTINGS_BYTES:
-            return (True, None)
-        text = path.read_text(encoding="utf-8")
-    except FileNotFoundError:
+def _scan_settings(stream: JsonStream, home: Path | None) -> _SettingsPayload:
+    payload: _SettingsPayload = ({}, set(), set(), None)
+
+    def _on_root_key(key: str | object, _line: int) -> None:
+        nonlocal payload
+        if key == "permissions":
+            payload = _scan_permissions(stream, home)
+        else:
+            stream.skip_value(1)
+
+    stream.scan_object(_ROOT_KEYS, _on_root_key)
+    return payload
+
+
+def _read_settings_payload(path: Path, home: Path | None) -> tuple[bool, _SettingsPayload | None]:
+    status, payload = read_json_file(path, lambda stream: _scan_settings(stream, home), max_bytes=_MAX_SETTINGS_BYTES)
+    if status == "missing":
         return (False, None)
-    except (OSError, UnicodeDecodeError):
+    if status != "ok":
         return (True, None)
-
-    try:
-        data = json.loads(text)
-    except (ValueError, RecursionError):
-        return (True, None)
-    if not isinstance(data, dict):
-        return (True, None)
-
-    permissions = data.get("permissions", {})
-    if not isinstance(permissions, dict):
-        return (True, None)
-
-    allow = _parse_rule_list(permissions, "allow")
-    ask = _parse_rule_list(permissions, "ask")
-    deny = _parse_rule_list(permissions, "deny")
-    if allow is None or ask is None or deny is None:
-        return (True, None)
-
-    if "defaultMode" not in permissions:
-        mode: str | None = None
-    else:
-        raw_mode = permissions["defaultMode"]
-        if not isinstance(raw_mode, str):
-            return (True, None)
-        mode = _DEFAULT_MODE_MAP.get(raw_mode, "other")
-    return (False, (allow, ask, deny, mode))
+    return (False, payload)
 
 
 def _list_managed_dropins(dropin_dir: Path) -> tuple[bool, list[Path]]:
@@ -115,43 +132,39 @@ def _build_rule_set(
     home: Path | None,
     project: str | None = None,
 ) -> tuple[bool, dict[str, object] | None]:
-    allow: list[str] = []
-    ask: list[str] = []
-    deny: list[str] = []
+    allow: dict[bytes, str] = {}
+    ask: set[bytes] = set()
+    deny: set[bytes] = set()
     default_mode = "not-set"
     read_any = False
     unreadable = False
 
     for path in paths:
-        failed, payload = _read_settings_payload(path)
+        failed, payload = _read_settings_payload(path, home)
         if payload is None:
             if failed:
                 unreadable = True
             continue
         read_any = True
         file_allow, file_ask, file_deny, file_mode = payload
-        allow.extend(file_allow)
-        ask.extend(file_ask)
-        deny.extend(file_deny)
+        allow.update(file_allow)
+        ask.update(file_ask)
+        deny.update(file_deny)
         if file_mode is not None:
             default_mode = file_mode
 
     if not read_any:
         return (unreadable, None)
 
-    dedup_allow = list(dict.fromkeys(allow))
-    dedup_ask = list(dict.fromkeys(ask))
-    dedup_deny = list(dict.fromkeys(deny))
     groups: dict[str, int] = {}
-    for rule in dedup_allow:
-        group = group_allow_rule(rule, home=home)
+    for group in allow.values():
         groups[group] = groups.get(group, 0) + 1
 
     entry: dict[str, object] = {
         "scope": scope,
-        "allow": len(dedup_allow),
-        "ask": len(dedup_ask),
-        "deny": len(dedup_deny),
+        "allow": len(allow),
+        "ask": len(ask),
+        "deny": len(deny),
         "groups": groups,
         "default_mode": default_mode,
     }

@@ -833,6 +833,7 @@ def test_read_claude_code_rules_repeats_nothing_read_from_machine(
             "extraKeySentinel": "extraValSentinel",
             "permissions": {
                 "defaultMode": "modeSentinelValue",
+                "additionalDirectories": ["/synthetic/extraPermSentinel"],
                 "allow": ["Bash(git status --ruleSentinel)", "Bash(brokenSentinel", "mcp__serverSentinel__tool"],
                 "ask": ["Bash(askSentinel)"],
                 "deny": ["Bash(denySentinel)"],
@@ -850,6 +851,7 @@ def test_read_claude_code_rules_repeats_nothing_read_from_machine(
         "sentinel-project-dir",
         "extraKeySentinel",
         "extraValSentinel",
+        "extraPermSentinel",
         "modeSentinelValue",
         "ruleSentinel",
         "brokenSentinel",
@@ -945,7 +947,8 @@ def test_read_claude_code_rules_streams_past_env_token_and_classifies_rules_with
 def test_read_claude_code_rules_deeply_nested_unknown_key_and_trailing_tokens_are_unreadable(tmp_path: Path) -> None:
     nested = tmp_path / "nested_env.json"
     depth = 100
-    nested.write_text('{"env": ' + "[" * depth + "]" * depth + ', "permissions": {"allow": ["Read"]}}', encoding="utf-8")
+    body = '{"env": ' + "[" * depth + "]" * depth + ', "permissions": {"allow": ["Read"]}}'
+    nested.write_text(body, encoding="utf-8")
     res_nested = read_claude_code_rules(managed_path=None, user_path=nested, project_dirs=[])
     expected = {"value": None, "strength": "unknown", "reason": "unreadable"}
     assert res_nested["permissions.agent.rule_sets"] == expected
