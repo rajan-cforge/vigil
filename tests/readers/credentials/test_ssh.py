@@ -18,7 +18,7 @@ def _unknown(reason: str) -> dict[str, object]:
     return {"value": None, "strength": "unknown", "reason": reason}
 
 
-def _key(path: Path, cipher: bytes, *, wrap: int = 19) -> int:
+def _key(path: Path, cipher: bytes, *, wrap: int = 19, newline: bytes = b"\n") -> int:
     header = _MAGIC + len(cipher).to_bytes(4, "big") + cipher
     # Construct the fixture body at runtime. It contains no key material.
     kdf = b"none" if cipher == b"none" else b"bcrypt"
@@ -26,8 +26,8 @@ def _key(path: Path, cipher: bytes, *, wrap: int = 19) -> int:
     data = base64.b64encode(header + body)
     protected = (len(header) * 8 + 5) // 6
     wraps_before = (protected - 1) // wrap
-    path.write_bytes(_BEGIN + b"\n".join(data[i : i + wrap] for i in range(0, len(data), wrap)))
-    return len(_BEGIN) + protected + wraps_before
+    path.write_bytes(_BEGIN + newline.join(data[i : i + wrap] for i in range(0, len(data), wrap)))
+    return len(_BEGIN) + protected + wraps_before * len(newline)
 
 
 def _guard_reads(monkeypatch: pytest.MonkeyPatch, limit: int) -> None:
@@ -85,11 +85,13 @@ def test_read_ssh_credentials_in_reach_deduplicates_by_inode_and_reports_absence
     _key(path, b"none")
     alias = tmp_path / "invented-alias"
     alias.hardlink_to(path)
+    other_key = tmp_path / "invented-separate-key"
+    _key(other_key, b"none", newline=b"\r\n")
 
-    answer = read_ssh_credentials_in_reach((path, alias, tmp_path / "absent"))[_FIELD]
+    answer = read_ssh_credentials_in_reach((path, alias, other_key, tmp_path / "absent"))[_FIELD]
 
     assert len(answer["value"]) == 1
-    assert answer["value"][0]["count"] == 1
+    assert answer["value"][0]["count"] == 2
     assert answer["missing"] == ["no-reader"]
 
 
@@ -136,6 +138,16 @@ def test_read_ssh_credentials_in_reach_leaves_symlink_only_inventory_unknown(tmp
     path.symlink_to(tmp_path / "invented-target")
 
     assert read_ssh_credentials_in_reach((path,)) == {_FIELD: _unknown("not-looked-at")}
+
+
+@pytest.mark.unhappy
+@pytest.mark.parametrize("cipher", [b"nonx", b"aes256-ctx"])
+def test_read_ssh_credentials_in_reach_rejects_near_matches_at_the_boundary(tmp_path, monkeypatch, cipher):
+    path = tmp_path / "invented-key"
+    limit = _key(path, cipher)
+    _guard_reads(monkeypatch, limit)
+
+    assert read_ssh_credentials_in_reach((path,)) == {_FIELD: _unknown("unreadable")}
 
 
 @pytest.mark.unhappy
