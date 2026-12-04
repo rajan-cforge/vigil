@@ -349,7 +349,8 @@ def read_antigravity_cli_transcripts(
         out["run.ever_used"] = _unknown(reason)
         out["run.last_active_on"] = _unknown(reason)
     else:
-        out["run.ever_used"] = {"value": "no", "strength": "exact", "basis": ["transcript"]}
+        # Absence of transcripts is not proof of non-use (conversation folders can be deleted).
+        out["run.ever_used"] = {"value": "no", "strength": "likely", "basis": ["transcript"]}
 
     out["credentials.used"] = _build_credentials_used(cred_counts, missing)
     return out
