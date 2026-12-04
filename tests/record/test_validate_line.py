@@ -585,7 +585,7 @@ def test_validate_line_keeps_the_other_in_reach_fields_plain(product: Product, f
 @pytest.mark.unhappy
 @pytest.mark.parametrize("count", ["1", -1, 1.5, True, None])
 def test_validate_line_reports_an_in_reach_count_that_is_not_a_whole_number(product: Product, count: object) -> None:
-    """credentials.in_reach[].count is a whole number of zero or more; a string, a negative or a fraction is reported."""
+    """An in-reach count is a whole number of zero or more; a string, a negative or a fraction is reported."""
     line = spec.example(1)
     line["credentials"]["in_reach"]["value"][_SSH]["count"] = count
     assert "credentials.in_reach.value[].count: a whole number, 0 or more" in product.validate_line(json.dumps(line))
