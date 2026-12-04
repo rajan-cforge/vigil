@@ -1288,7 +1288,7 @@ def test_validate_line_reports_a_known_widest_in_force_when_the_rule_sets_could_
 
 
 @pytest.mark.unhappy
-@pytest.mark.parametrize("name", ["/Users/someone/servers/notes", "My Notes Server", "notes server", "Notes", ""])
+@pytest.mark.parametrize("name", ["/opt/servers/notes", "My Notes Server", "notes server", "Notes", ""])
 def test_validate_line_reports_a_server_name_no_registry_could_give_under_default_disclosure(
     product: Product, name: str
 ) -> None:
@@ -1311,4 +1311,14 @@ def test_validate_line_accepts_server_names_the_disclosure_allows(product: Produ
     line = spec.example(1)
     line["disclosure"]["included"] = included
     line["connections"]["tool_servers"]["value"][0]["name"] = name
+    assert product.validate_line(json.dumps(line)) == []
+
+
+@pytest.mark.happy
+def test_validate_line_accepts_an_unknown_dropped_range_over_a_rule_set_that_was_not_read(product: Product) -> None:
+    """With a named rule set unread, the dropped range cannot be counted: it is unknown, as widest_in_force is."""
+    line = _managed_unread(spec.example(1))
+    instance = line["run"]["instances"]["value"][0]
+    instance["widest_in_force"] = {"value": None, "strength": "unknown", "reason": "unreadable"}
+    instance["dropped_in_starting_mode"] = {"value": None, "strength": "unknown", "reason": "unreadable"}
     assert product.validate_line(json.dumps(line)) == []
