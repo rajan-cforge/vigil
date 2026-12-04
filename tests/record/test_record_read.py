@@ -303,3 +303,122 @@ def test_read_record_refuses_a_file_that_is_not_a_regular_file(product: Product,
     pipe = tmp_path / "vigil-example.jsonl"
     os.mkfifo(pipe)
     assert _read(product, pipe).refused == "the file cannot be read"
+
+
+# --- Each bound and count, exactly.
+@pytest.mark.happy
+def test_read_record_reads_a_file_of_exactly_the_size_limit(product: Product, tmp_path: Path) -> None:
+    """16 MiB is allowed; the last line, with no line end, is read whole."""
+    lines = [json.dumps(spec.example(7)), json.dumps(spec.example(2))]
+    head = "\n".join(lines) + "\n"
+    item = spec.example(2)
+    item["padding"] = ""
+    tail_base = len(json.dumps(item).encode("utf-8"))
+    rest = 16 * 1024 * 1024 - len(head.encode("utf-8")) - tail_base
+    fillers = []
+    while rest > 1024 * 1024:
+        filler = spec.example(2)
+        filler["padding"] = ""
+        size = 1000 * 1000 - len(json.dumps(filler).encode("utf-8")) - 1
+        filler["padding"] = "x" * size
+        fillers.append(json.dumps(filler))
+        rest -= size + len(json.dumps({**filler, "padding": ""}).encode("utf-8")) + 1
+    item["padding"] = "x" * rest
+    text = head + "".join(f"{line}\n" for line in fillers) + json.dumps(item)
+    path = tmp_path / "vigil-example.jsonl"
+    path.write_bytes(text.encode("utf-8"))
+    assert path.stat().st_size == 16 * 1024 * 1024
+    found = _read(product, path)
+    assert found.refused is None and found.rejected_lines == 0
+    assert len(found.items) == 2 + len(fillers)
+
+
+@pytest.mark.happy
+def test_read_record_reads_a_line_of_exactly_the_line_size_limit(product: Product, tmp_path: Path) -> None:
+    """A line of exactly 1 MiB of UTF-8 is read; its over-long padding is one invalid value."""
+    item = spec.example(2)
+    item["padding"] = ""
+    item["padding"] = "x" * (1024 * 1024 - len(json.dumps(item).encode("utf-8")))
+    assert len(json.dumps(item).encode("utf-8")) == 1024 * 1024
+    found = _read(product, _file(tmp_path, [spec.example(7), item]))
+    assert found.rejected_lines == 0 and found.items[0]["padding"] == INVALID
+
+
+@pytest.mark.happy
+def test_read_record_counts_every_bad_entry_and_every_bad_line(product: Product, tmp_path: Path) -> None:
+    """Counts add up across entries, lines and items: none is counted once for many."""
+    first, second = spec.example(1), spec.example(1)
+    for item in (first, second):
+        for entry in item["credentials"]["in_reach"]["value"]:
+            entry["count"] = -1
+    scan = spec.example(7)
+    scan["not_installed"]["value"] = ["BAD ONE", "BAD TWO"]
+    lines = [scan, first, "{bad", second, "{bad", spec.example(7), spec.example(2)]
+    found = _read(product, _file(tmp_path, lines))
+    entries = len(first["credentials"]["in_reach"]["value"])
+    assert found.invalid_values == 2 + 2 * entries
+    assert found.rejected_lines == 3
+    assert [item["record_type"] for item in found.items] == ["agent", "agent", "ai_app"]
+
+
+@pytest.mark.happy
+def test_read_record_counts_a_value_with_two_problems_once(product: Product, tmp_path: Path) -> None:
+    """A name with a control character that is also too long is one invalid value."""
+    item = spec.example(1)
+    item["ai_agent"]["name"] = "\u0007" + "x" * 200
+    found = _read(product, _file(tmp_path, [spec.example(7), item]))
+    assert found.items[0]["ai_agent"]["name"] == INVALID and found.invalid_values == 1
+
+
+@pytest.mark.happy
+@pytest.mark.parametrize("minor", ["1", "12"])
+def test_read_record_keeps_a_well_formed_value_only_as_unrecognised(
+    product: Product, tmp_path: Path, minor: str
+) -> None:
+    """At any newer minor version an out-of-list value is unrecognised only if well formed; else it is invalid."""
+    item = spec.example(1)
+    item["format"] = f"vigil.record/1.{minor}"
+    servers = item["connections"]["tool_servers"]["value"]
+    servers[0]["transport"], servers[1]["transport"] = "future-transport", "bad\u0007"
+    found = _read(product, _file(tmp_path, [spec.example(7), item]))
+    shown = found.items[0]["connections"]["tool_servers"]["value"]
+    assert [server["transport"] for server in shown] == [_unrecognised("future-transport"), INVALID]
+    assert (found.unrecognised_values, found.invalid_values) == (1, 1)
+
+
+@pytest.mark.happy
+def test_read_record_replaces_a_bad_value_under_a_key_the_format_does_not_define(
+    product: Product, tmp_path: Path
+) -> None:
+    """A field this reader does not know is still checked as text."""
+    item = spec.example(1)
+    item["future_field"] = "ok"
+    item["future_bad"] = "bad\u0007"
+    found = _read(product, _file(tmp_path, [spec.example(7), item]))
+    assert found.items[0]["future_field"] == "ok" and found.items[0]["future_bad"] == INVALID
+
+
+@pytest.mark.happy
+def test_read_record_keeps_project_paths_a_record_includes(product: Product, tmp_path: Path) -> None:
+    """With project-paths included a path is a well-formed project; only the bad one beside it is replaced."""
+    item = spec.example(1)
+    item["disclosure"] = {"included": ["project-paths"], "source": "command-line"}
+    projects = [entry for entry in item["permissions"]["agent"]["rule_sets"]["value"] if "project" in entry]
+    projects[0]["project"] = "~/work/acme"
+    projects[1]["project"] = "~/work/b\u0007"
+    scan = spec.example(7)
+    scan["disclosure"] = item["disclosure"]
+    found = _read(product, _file(tmp_path, [scan, item]))
+    kept = [
+        entry["project"] for entry in found.items[0]["permissions"]["agent"]["rule_sets"]["value"] if "project" in entry
+    ]
+    assert kept[:2] == ["~/work/acme", INVALID]
+
+
+@pytest.mark.unhappy
+def test_read_record_replaces_a_list_and_then_reaches_nothing_inside_it(product: Product, tmp_path: Path) -> None:
+    """When a whole list is replaced, a problem with one of its entries reaches nothing and nothing raises."""
+    scan = spec.example(7)
+    scan["item_refused"] = ["B-ID", "A-ID"]
+    found = _read(product, _file(tmp_path, [scan]))
+    assert found.scan["item_refused"] == INVALID and found.invalid_values == 1
