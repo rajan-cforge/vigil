@@ -37,6 +37,7 @@ IDS = [
     "sculptor",
     "cluely",
     "codexbar",
+    "antigravity-cli",
 ]
 
 # Every claims row a tier here cites, with the verdict docs/claims.md gives it.
@@ -57,9 +58,11 @@ CLAIM_VERDICTS = {
     "R18": "DIRECT",
     "R19": "PARTLY",
     "R20": "PARTLY",
+    "AG3": "CONFIRMED",
+    "AG4": "CONFIRMED",
 }
 WEAK_VERDICTS = ("PARTLY", "NOT READ", "not reproduced here", "lead")
-ANCHORS = 21
+ANCHORS = 22
 
 TEAM_IDS = {
     "claude-code": "Q6L2SF6YDW",
@@ -220,3 +223,14 @@ def test_known_agents_ocsf_and_default_bind():
 @pytest.mark.happy
 def test_known_agents_interpreter_hosted():
     assert {e.slug for e in KNOWN_AGENTS if e.interpreter_hosted} == {"codex-cli", "openclaw", "gemini-cli"}
+
+
+@pytest.mark.happy
+def test_known_agents_register_the_antigravity_cli_on_its_documented_binary_only():
+    """AG1: the installer's default binary. ~/.gemini is shared with Gemini CLI and anchors nothing; the app and
+    the IDE stay out of version 1 until a signature is read."""
+    entry = by_slug()["antigravity-cli"]
+    assert entry.paths == ("{home}/.local/bin/agy",) and not entry.bundle_ids and not entry.team_id
+    assert entry.tier_claims == ("AG3", "AG4") and not entry.tier_provisional
+    assert not any(".gemini" in p for e in KNOWN_AGENTS for p in (*e.paths, *e.helper_paths))
+    assert not {"antigravity-app", "antigravity-ide"} & set(by_slug())
