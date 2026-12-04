@@ -9,7 +9,17 @@ from pathlib import Path
 import pytest
 
 from vigil.readers import _json_stream
-from vigil.readers._json_stream import UNKNOWN_KEY, BadJson, JsonStream, read_json_file, read_jsonl_file
+from vigil.readers._json_stream import (
+    CHUNK_BYTES,
+    MAX_FILE_BYTES,
+    MAX_TRANSCRIPT_BYTES,
+    UNKNOWN_KEY,
+    BadJson,
+    JsonStream,
+    read_json_file,
+    read_jsonl_file,
+    read_jsonl_file_recovering,
+)
 
 
 @pytest.mark.happy
@@ -381,3 +391,173 @@ def test_JsonStream_line_skip_value_finish_end_line_BadJson_errors() -> None:
     s_empty = JsonStream(io.BytesIO(b""))
     assert s_empty.ws() == -1
     assert s_empty.line == 1
+
+
+@pytest.mark.happy
+def test_JsonStream_chunked_reads_and_transcript_cap() -> None:
+    assert CHUNK_BYTES >= 4096
+    assert MAX_TRANSCRIPT_BYTES > MAX_FILE_BYTES
+
+    sizes: list[int] = []
+
+    class SpyBytesIO(io.BytesIO):
+        def read(self, size: int | None = -1) -> bytes:
+            sizes.append(-1 if size is None else size)
+            return super().read(size)
+
+    payload = b'{"a": "' + b"x" * 200 + b'", "b": true}'
+    stream = JsonStream(SpyBytesIO(payload), max_bytes=len(payload) + 10, chunk_size=64)
+    seen: list[tuple[object, bool | None]] = []
+
+    def on_entry(k: str | object, _ln: int) -> None:
+        if k == "b":
+            seen.append((k, stream.read_bool()))
+        else:
+            seen.append((k, None))
+            stream.skip_value(1)
+
+    stream.scan_object(("a", "b"), on_entry)
+    stream.finish()
+    assert seen == [("a", None), ("b", True)]
+    assert sizes and all(1 <= n <= 64 for n in sizes) and max(sizes) == 64
+
+
+@pytest.mark.happy
+def test_read_jsonl_file_recovering_and_skip_to_newline_recover_bad_and_truncated_lines(tmp_path: Path) -> None:
+    log = tmp_path / "live.jsonl"
+    log.write_bytes(
+        b'{"id": "ok1"}\n'
+        b"{broken json line\n"
+        b'{"id": "ok2"}\r\n'
+        b'{"id": "unterminated\n'
+        b'{"id": "ok3"}\n'
+        b'{"id": "ok4"} {"extra": 1}\n'
+        b'{"id": "ok5"}\r{"bad": 1}\n'
+        b'{"id": "ok6"}\n'
+        b'{"id": "truncated-live'
+    )
+    seen: list[tuple[object, int]] = []
+
+    def on_rec(stream: JsonStream) -> None:
+        stream.scan_object(
+            ("id",),
+            lambda k, ln: (
+                (seen.append((stream.match_string(("ok1", "ok2", "ok3", "ok4", "ok5", "ok6")), ln)))
+                if k == "id"
+                else stream.skip_value(1)
+            ),
+        )
+
+    assert read_jsonl_file_recovering(log, on_rec) == ("ok", 5)
+    assert seen == [("ok1", 1), ("ok2", 3), ("ok3", 5), ("ok4", 6), ("ok5", 7), ("ok6", 8)]
+    assert read_jsonl_file_recovering(tmp_path / "absent.jsonl", on_rec) == ("missing", 0)
+
+    clean = tmp_path / "clean.jsonl"
+    clean.write_bytes(b'{"id": "ok1"}\n')
+    assert read_jsonl_file_recovering(clean, lambda s: s.scan_object((), lambda _k, _l: s.skip_value(1))) == ("ok", 0)
+
+    # Direct skip_to_newline when already at newline vs mid-line
+    s_mid = JsonStream(io.BytesIO(b"abc\ndef"))
+    assert s_mid.ws() == ord("a")
+    s_mid.skip_to_newline()
+    assert s_mid.ws() == ord("d")
+    s_nl = JsonStream(io.BytesIO(b"\ndef"))
+    s_nl.ws()
+    s_nl.skip_to_newline()
+    assert s_nl.ws() == ord("d")
+
+
+@pytest.mark.unhappy
+def test_read_jsonl_file_recovering_and_skip_to_newline_enforce_cap_and_types(tmp_path: Path) -> None:
+    with pytest.raises(TypeError, match=r"^path must be a Path$"):
+        read_jsonl_file_recovering("x", lambda _s: None)  # type: ignore[arg-type]
+
+    folder = tmp_path / "dir.jsonl"
+    folder.mkdir()
+    assert read_jsonl_file_recovering(folder, lambda _s: None) == ("unreadable", 0)
+
+    over = tmp_path / "over.jsonl"
+    over.write_bytes(b'{"a": 1}\n')
+    assert read_jsonl_file_recovering(over, lambda _s: None, max_bytes=3) == ("unreadable", 0)
+
+    # File grows beyond max_bytes mid-stream during recovery -> must return unreadable, never swallow cap.
+    growing = tmp_path / "grow.jsonl"
+    growing.write_bytes(b'{"a": 1}\n{bad')
+    grew = False
+
+    def on_rec(stream: JsonStream) -> None:
+        nonlocal grew
+        if not grew:
+            grew = True
+            with growing.open("ab") as fh:
+                fh.write(b"x" * 100 + b"\n")
+        stream.scan_object((), lambda _k, _l: stream.skip_value(1))
+
+    assert read_jsonl_file_recovering(growing, on_rec, max_bytes=20) == ("unreadable", 0)
+
+    s_cap = JsonStream(io.BytesIO(b"x" * 20), max_bytes=5)
+    with pytest.raises(BadJson):
+        s_cap.skip_to_newline()
+
+
+@pytest.mark.happy
+def test_JsonStream_match_string_prefixes_hash_string_and_read_iso_date() -> None:
+    prefixes = ("mcp__",)
+    exact = ("Bash", "mcp__exact")
+    s1 = JsonStream(io.BytesIO(b'"mcp__secret_srv__secret_tool"'))
+    matched = s1.match_string(exact, prefixes=prefixes)
+    assert matched is prefixes[0]
+    s2 = JsonStream(io.BytesIO(b'"mcp__exact"'))
+    assert s2.match_string(exact, prefixes=prefixes) is exact[1]
+    s3 = JsonStream(io.BytesIO(b'"OtherTool"'))
+    assert s3.match_string(exact, prefixes=prefixes) is UNKNOWN_KEY
+
+    d1 = JsonStream(io.BytesIO(b'"toolu_01ABC"')).hash_string()
+    d2 = JsonStream(io.BytesIO(b'"toolu_01\\u0041BC"')).hash_string()
+    d3 = JsonStream(io.BytesIO(b'"toolu_01XYZ"')).hash_string()
+    assert len(d1) == 16 and d1 == d2 and d1 != d3
+
+    cases = [
+        (b'"2026-12-03T18:10:00Z"', "2026-12-03"),
+        (b'"2026-12-03T18:10:00.123456Z"', "2026-12-03"),
+        (b'"2026-12-03t23:30:00-08:00"', "2026-12-04"),
+        (b'"2026-12-03 01:00:00+09:00"', "2026-12-02"),
+        (b'"2026-12-03T00:00:00z"', "2026-12-03"),
+        (b'"2026-12-03T00:00:00.5+00:00"', "2026-12-03"),
+    ]
+    for raw, expected in cases:
+        s = JsonStream(io.BytesIO(raw))
+        assert s.read_iso_date() == expected
+        s.finish()
+
+
+@pytest.mark.unhappy
+def test_JsonStream_hash_string_and_read_iso_date_errors() -> None:
+    with pytest.raises(BadJson):
+        JsonStream(io.BytesIO(b"123")).hash_string()
+    with pytest.raises(BadJson):
+        JsonStream(io.BytesIO(b"123")).read_iso_date()
+    with pytest.raises(BadJson):
+        JsonStream(io.BytesIO(b'"mcp__\xff"')).match_string((), prefixes=("mcp__",))
+
+    bad_dates = [
+        b'""',
+        b'"not-a-date"',
+        b'"2026-12-03"',
+        b'"2026/12/03T00:00:00Z"',
+        b'"2026-12-03X00:00:00Z"',
+        b'"2026-12-03T00:00:00"',
+        b'"2026-12-03T00:00:00.Z"',
+        b'"2026-12-03T00:00:00Zextra"',
+        b'"2026-12-03T00:00:00+25:00"',
+        b'"2026-12-03T00:00:00+01:60"',
+        b'"2026-12-03T00:00:00+01-00"',
+        b'"2026-12-03T00:00:00+01:00x"',
+        b'"2026-02-30T00:00:00Z"',
+        b'"2026-13-01T00:00:00Z"',
+        b'"2026-12-03T25:00:00Z"',
+    ]
+    for raw in bad_dates:
+        s = JsonStream(io.BytesIO(raw))
+        assert s.read_iso_date() is None
+        s.finish()
