@@ -101,6 +101,14 @@ def test_read_antigravity_cli_connections_reads_global_workspace_plugins_and_val
                     "serverUrl": "https://api.example.invalid/mcp",
                     "headers": {"Authorization": "Bearer fake-token"},
                 },
+                "oauth-api": {
+                    "serverUrl": "https://oauth.example.invalid/mcp",
+                    "oauth": {"clientId": "pub-id", "clientSecret": "fake-secret"},
+                },
+                "oauth-public": {
+                    "serverUrl": "https://pub.example.invalid/mcp",
+                    "oauth": {"clientId": "pub-id-only"},
+                },
                 "sse-srv": {"type": "sse", "url": "https://sse.example.invalid", "disabled": True},
                 "mystery": {"extra": 1},
             },
@@ -125,9 +133,9 @@ def test_read_antigravity_cli_connections_reads_global_workspace_plugins_and_val
         g_hooks,
         {
             "hooks": {
-                "SessionStart": [{"hooks": [{"type": "command", "command": "true"}]}],
-                "PreToolUse": [{"type": "command"}],
-                "CustomHook": [{"hooks": [{"type": "http"}]}],
+                "SessionStart": [{"matcher": "*", "hooks": [{"type": "command", "command": "true"}]}],
+                "PreToolUse": [{"type": "command", "command": "true"}],
+                "CustomHook": [{"hooks": [{"type": "http", "url": "https://hook.invalid"}]}],
                 "Notification": [],
             },
             "meta": "x",
@@ -135,7 +143,7 @@ def test_read_antigravity_cli_connections_reads_global_workspace_plugins_and_val
     )
     _write_json(
         ws / ".agents" / "hooks.json",
-        {"Stop": [{"hooks": [{"type": "command"}]}], "Empty": [], "meta": 1},
+        {"Stop": [{"hooks": [{"type": "command", "command": "true"}]}], "Empty": [], "meta": 1},
     )
 
     g_plugins = tmp_path / ".gemini" / "config" / "plugins"
@@ -149,7 +157,7 @@ def test_read_antigravity_cli_connections_reads_global_workspace_plugins_and_val
     (p1 / "commands").mkdir(parents=True)
     (p1 / "commands" / "c1.md").write_text("# c", encoding="utf-8")
     _write_json(p1 / "mcp_config.json", {"mcpServers": {"plug-srv": {"command": "node"}}})
-    _write_json(p1 / "hooks.json", {"PostToolUse": [{"hooks": [{"type": "command"}]}]})
+    _write_json(p1 / "hooks.json", {"PostToolUse": [{"hooks": [{"type": "command", "command": "true"}]}]})
     (g_plugins / "plain-file.txt").write_text("ignored", encoding="utf-8")
 
     p2 = ws / ".agents" / "plugins" / "ws-plug"
@@ -181,18 +189,32 @@ def test_read_antigravity_cli_connections_reads_global_workspace_plugins_and_val
                 "name": "user-defined-3",
                 "scope": "user",
                 "source": "user-config",
+                "transport": "streamable-http",
+                "enabled": "yes",
+            },
+            {
+                "name": "user-defined-4",
+                "scope": "user",
+                "source": "user-config",
+                "transport": "streamable-http",
+                "enabled": "yes",
+            },
+            {
+                "name": "user-defined-5",
+                "scope": "user",
+                "source": "user-config",
                 "transport": "http-sse",
                 "enabled": "no",
             },
             {
-                "name": "user-defined-4",
+                "name": "user-defined-6",
                 "scope": "user",
                 "source": "user-config",
                 "transport": "other",
                 "enabled": "yes",
             },
             {
-                "name": "user-defined-5",
+                "name": "user-defined-7",
                 "scope": "project",
                 "source": "project-config",
                 "transport": "streamable-http",
@@ -234,7 +256,7 @@ def test_read_antigravity_cli_connections_reads_global_workspace_plugins_and_val
     }
     assert result["credentials.in_settings"] == {
         "value": [
-            {"kind": "token-shaped-in-settings", "count": 1, "scope": "user"},
+            {"kind": "token-shaped-in-settings", "count": 2, "scope": "user"},
             {"kind": "token-shaped-in-settings", "count": 1, "scope": "project", "project": "p1"},
         ],
         "strength": "exact",
@@ -242,7 +264,7 @@ def test_read_antigravity_cli_connections_reads_global_workspace_plugins_and_val
         "coverage": "complete",
     }
 
-    record = example(1)
+    record = example(4)
     record["connections"]["tool_servers"] = result["connections.tool_servers"]
     record["connections"]["hooks"] = result["connections.hooks"]
     record["connections"]["plugins"] = result["connections.plugins"]
@@ -327,14 +349,20 @@ def test_read_antigravity_cli_connections_bad_inputs_symlinks_fifo_permissions_a
     assert all_bad["connections.plugins"] == unr
     assert all_bad["credentials.in_settings"] == unr
 
-    # Malformed MCP & hooks structures
+    # Malformed MCP & hooks structures (including wrong transport/oauth/hook field types)
     for raw in (
         b"[]",
         b'{"mcpServers": []}',
         b'{"mcpServers": {"s": 1}}',
         b'{"mcpServers": {"s": {"type": 1}}}',
         b'{"mcpServers": {"s": {"disabled": "yes"}}}',
+        b'{"mcpServers": {"s": {"command": ["npx"]}}}',
+        b'{"mcpServers": {"s": {"serverUrl": true}}}',
+        b'{"mcpServers": {"s": {"url": 123}}}',
         b'{"mcpServers": {"s": {"headers": []}}}',
+        b'{"mcpServers": {"s": {"headers": {"Authorization": 1}}}}',
+        b'{"mcpServers": {"s": {"oauth": []}}}',
+        b'{"mcpServers": {"s": {"oauth": {"clientSecret": 1}}}}',
     ):
         bm = tmp_path / "bm.json"
         bm.write_bytes(raw)
@@ -346,7 +374,19 @@ def test_read_antigravity_cli_connections_bad_inputs_symlinks_fifo_permissions_a
         )
         assert r["connections.tool_servers"] == unr
 
-    for raw in (b"[]", b'{"hooks": []}', b'{"Stop": 1}', b'{"Stop": [1]}', b'{"Stop": [{"hooks": 1}]}'):
+    for raw in (
+        b"[]",
+        b'{"hooks": []}',
+        b'{"Stop": 1}',
+        b'{"Stop": [1]}',
+        b'{"Stop": [{"hooks": 1}]}',
+        b'{"Stop": [{}]}',
+        b'{"Stop": [{"type": "command"}]}',
+        b'{"Stop": [{"command": ["echo"]}]}',
+        b'{"Stop": [{"hooks": [{"type": "command", "command": ["echo"]}]}]}',
+        b'{"Stop": [{"hooks": [{"type": "command"}]}]}',
+        b'{"Stop": [{"matcher": 1, "hooks": [{"command": "true"}]}]}',
+    ):
         bh = tmp_path / "bh.json"
         bh.write_bytes(raw)
         r = read_antigravity_cli_connections(
