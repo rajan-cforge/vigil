@@ -952,3 +952,29 @@ def test_validate_line_checks_every_rule_set_after_a_malformed_shapes_list(produ
     assert (
         "permissions.agent.rule_sets.value[].rule_shapes: the allow shapes do not add up to the allow count" in problems
     )
+
+
+@pytest.mark.unhappy
+@pytest.mark.parametrize(
+    ("changes", "expected"),
+    [
+        (
+            {"allow": -5, "groups": {"narrow": -5}},
+            "permissions.agent.rule_sets.value[]: allow is a whole number, 0 or more",
+        ),
+        ({"deny": -1}, "permissions.agent.rule_sets.value[]: deny is a whole number, 0 or more"),
+        ({"ask": 1.5}, "permissions.agent.rule_sets.value[]: ask is a whole number, 0 or more"),
+        (
+            {"allow": 2, "groups": {"narrow": 3, "ungrouped": -1}},
+            "permissions.agent.rule_sets.value[].groups: each count is a whole number, 0 or more",
+        ),
+    ],
+    ids=["negative-allow", "negative-deny", "fractional-ask", "negative-group"],
+)
+def test_validate_line_reports_a_rule_count_below_zero_or_not_whole(
+    product: Product, changes: dict, expected: str
+) -> None:
+    """Rule-set counts are whole numbers of zero or more, even when they add up."""
+    line = spec.example(1)
+    line["permissions"]["agent"]["rule_sets"]["value"][0].update(changes)
+    assert expected in product.validate_line(json.dumps(line))
