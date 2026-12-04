@@ -249,3 +249,36 @@ def test_evidence_problems_names_keys_only_through_the_shown_function() -> None:
         "disclosure.omitted: a sorted list of names from the vocabulary",
         "permissions.*.evidence: only on an answer or a credential entry",
     ]
+
+
+@pytest.mark.unhappy
+def test_evidence_reports_every_holder_after_a_misplaced_or_malformed_one(product: Product) -> None:
+    """One misplaced and one malformed evidence field do not hide the problems of the others."""
+    line = _with_evidence(rule={"file": "~/x"}, key=[{"file": "~/.ssh/id_example", "line": 1}])
+    line["permissions"]["agent"]["evidence"] = [{"file": "~/x"}]
+    line["permissions"]["agent"]["managed_settings"]["evidence"] = "~/x"
+    line["run"]["running"]["evidence"] = [{"file": "relative"}]
+    problems = _problems(product, line)
+    assert {
+        "permissions.agent.evidence: only on an answer or a credential entry",
+        "permissions.agent.rule_sets.evidence: a list of {file, line, shape} objects",
+        "permissions.agent.managed_settings.evidence: a list of {file, line, shape} objects",
+        f"{_KEY}: a credential entry carries file only",
+        "run.running.evidence[].file: a path, the home folder written as ~",
+    } <= set(problems)
+
+
+@pytest.mark.unhappy
+def test_evidence_reports_every_misplaced_holder(product: Product) -> None:
+    """Two evidence fields outside any answer are each reported, and so is a bad one after them."""
+    line = _with_evidence(key=[{"file": "~/.ssh/id_example", "shape": {"tool": "file"}}])
+    line["permissions"]["agent"]["evidence"] = [{"file": "~/x"}]
+    line["run"]["evidence"] = [{"file": "~/x"}]
+    line["permissions"]["agent"]["managed_settings"]["evidence"] = [{"file": "relative"}]
+    problems = _problems(product, line)
+    assert {
+        "permissions.agent.evidence: only on an answer or a credential entry",
+        "run.evidence: only on an answer or a credential entry",
+        "permissions.agent.managed_settings.evidence[].file: a path, the home folder written as ~",
+        f"{_KEY}: a credential entry carries file only",
+    } <= set(problems)
