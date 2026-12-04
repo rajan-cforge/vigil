@@ -60,7 +60,7 @@ def test_machine_view_describes_example_1_in_words(tmp_path: Path) -> None:
     """Example 1: running, runs any interpreter without asking, its credential kinds, last active."""
     row = _view(tmp_path, [spec.example(7), spec.example(1)])["agents"][0]
     assert row["type"] == "Agent" and row["status"] == "Running"
-    assert row["without_asking"] == "Any interpreter (partial: not looked at, it needs the user's consent)"
+    assert row["without_asking"] == "Any interpreter"
     assert row["credentials"].startswith("AWS long-lived key")
     assert row["last_active"] == spec.example(1)["run"]["last_active_on"]["value"]
 
@@ -88,7 +88,8 @@ def test_machine_view_shows_every_unknown_with_its_reason(tmp_path: Path) -> Non
     """An unknown answer reads 'Unknown: <reason>'; no cell is empty or None."""
     item = spec.example(1)
     item["run"]["running"] = {"value": None, "strength": "unknown", "reason": "no-reader"}
-    item["permissions"]["agent"]["widest_configured"] = {"value": None, "strength": "unknown", "reason": "unreadable"}
+    for instance in item["run"]["instances"]["value"]:
+        instance["widest_in_force"] = {"value": None, "strength": "unknown", "reason": "unreadable"}
     item["credentials"]["in_reach"] = {"value": None, "strength": "unknown", "reason": "not-looked-at"}
     row = _view(tmp_path, [spec.example(7), item])["agents"][0]
     assert row["status"] == "Unknown: no reader yet"
@@ -184,11 +185,8 @@ def test_machine_view_counts_no_unrecognised_widest_group_as_acting_without_aski
     scan, item = spec.example(7), spec.example(1)
     for line in (scan, item):
         line["format"] = "vigil.record/1.2"
-    item["permissions"]["agent"]["widest_configured"] = {
-        "value": "teleporter",
-        "strength": "exact",
-        "basis": ["settings-file"],
-    }
+    for instance in item["run"]["instances"]["value"]:
+        instance["widest_in_force"]["value"] = "teleporter"
     view = _view(tmp_path, [scan, item])
     assert view["counts"]["act_without_asking"]["known"] == 0
     assert isinstance(view["agents"][0]["without_asking"], str)
@@ -201,7 +199,8 @@ def test_machine_view_takes_any_record_file_without_raising(value: object) -> No
     from vigil.record import RecordFile
 
     item = spec.example(1)
-    item["permissions"]["agent"]["widest_configured"]["value"] = value
+    for instance in item["run"]["instances"]["value"]:
+        instance["widest_in_force"]["value"] = value
     view = model.machine_view(RecordFile(scan=spec.example(7), items=(item,)))
     assert view["counts"]["act_without_asking"]["known"] == 0
 
@@ -281,3 +280,13 @@ def test_machine_view_counts_a_partial_credential_list_as_part_unknown() -> None
     counts = _agent_view(spec.example(1))["counts"]["credentials_in_reach"]
     assert counts["unknown"] == 1 and counts["text"].endswith(", and 1 unknown")
     assert counts["reasons"] == ["not looked at, it needs the user's consent"]
+
+
+@pytest.mark.unhappy
+@pytest.mark.parametrize("answer", [{"strength": "exact"}, "text", [1], {"value": [1], "strength": "exact"}, None])
+def test_machine_view_counts_a_session_answer_of_any_shape_as_unknown(answer: object) -> None:
+    """A widest_in_force that is not an answer with a group is counted as unknown, never raised on."""
+    item = spec.example(1)
+    for instance in item["run"]["instances"]["value"]:
+        instance["widest_in_force"] = answer
+    assert _agent_view(item)["counts"]["act_without_asking"]["text"] == "0, and 1 unknown"
