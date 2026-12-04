@@ -243,3 +243,18 @@ def test_known_agents_count_observed_and_partly_confirmed_rows_as_weak():
     for verdict in ("OBSERVED on disk; UNDOCUMENTED by the vendor", "CONFIRMED, in part"):
         assert any(word in verdict for word in WEAK_VERDICTS)
     assert not any(word in "CONFIRMED" for word in WEAK_VERDICTS)
+
+
+@pytest.mark.happy
+def test_known_agents_known_server_names_are_every_bundled_server_name():
+    """KNOWN_SERVER_NAMES is the union of the entries' bundled server names: none read from a signed app yet."""
+    from vigil.registry import KNOWN_SERVER_NAMES
+
+    assert frozenset(n for e in KNOWN_AGENTS for n in e.bundled_servers) == KNOWN_SERVER_NAMES == frozenset()
+
+
+@pytest.mark.happy
+def test_known_agents_claude_code_declares_the_features_its_landed_readers_fill():
+    """The rules and modes readers fill agent-settings, bypass-mode and projects for Claude Code."""
+    assert by_slug()["claude-code"].features == ("agent-settings", "bypass-mode", "projects")
+    assert all(not e.features for e in KNOWN_AGENTS if e.slug != "claude-code")
