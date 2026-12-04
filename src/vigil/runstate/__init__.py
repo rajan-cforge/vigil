@@ -72,6 +72,8 @@ class RunState:
     reason: str | None = None
     processes: tuple[MatchedProcess, ...] | None = None
     detail: str | None = None
+    service_reason: str | None = None
+    service_confirmed: bool = False
 
     def __post_init__(self) -> None:
         if self.state not in ("running", "not-running", "unknown"):
@@ -89,6 +91,40 @@ class RunState:
             self.state == "unknown" and isinstance(self.detail, str) and self.detail.strip()
         ):
             raise ValueError("a detail must be non-blank text on an unknown run-state")
+
+
+def run_state_answers(state: RunState) -> dict[str, dict[str, object]]:
+    """Project an agent's run-state evidence into record field answers."""
+    if state.state == "unknown":
+        return {"run.running": {"value": None, "strength": "unknown", "reason": state.reason}}
+
+    answers: dict[str, dict[str, object]] = {
+        "run.running": {
+            "value": "yes" if state.state == "running" else "no",
+            "strength": state.strength,
+            "basis": list(_PROCESS_TABLE),
+        },
+    }
+    if state.processes:
+        # Descendants have their own record field and do not count as direct matches.
+        answers["run.process_count"] = {
+            "value": sum(process.via != "parent" for process in state.processes),
+            "strength": state.strength,
+            "basis": list(_PROCESS_TABLE),
+        }
+        if state.service_reason is None:
+            answers["run.as_background_service"] = {
+                "value": "yes" if state.service_confirmed or state.basis == _LAUNCHD else "no",
+                "strength": "exact",
+                "basis": ["service-registration"],
+            }
+        else:
+            answers["run.as_background_service"] = {
+                "value": None,
+                "strength": "unknown",
+                "reason": state.service_reason,
+            }
+    return answers
 
 
 def _read_output(argv: list[str], *, env: dict[str, str] | None = None) -> bytes | None:
@@ -335,15 +371,19 @@ def compute_run_states(
         agent.id: tuple(path for anchor in agent.anchors if (path := anchor.rstrip("/"))) for agent in agents
     }
     paths = _path_owners(candidates, anchors_by_agent)
-    services, doubts = _launchd_owners(agents, launchd_pids, by_pid, excluded, uid, paths)
+    services, service_doubts = _launchd_owners(agents, launchd_pids, by_pid, excluded, uid, paths)
+    doubts = service_doubts.copy()
     direct, ambiguous = _direct_matches(paths, services, doubts, candidates)
     descended = _descendant_matches(direct, children, (by_pid.keys() - candidates.keys()) | ambiguous)
 
     found: dict[str, list[MatchedProcess]] = defaultdict(list)
-    service_matches = set()
+    service_matches: set[str] = set()
+    service_reasons = {agent_id: reason for agent_id, (reason, _) in service_doubts.items()}
+    for pid in ambiguous:
+        service_reasons.update(dict.fromkeys(services.get(pid, ()), "shared-with-another-agent"))
     for owner, process in direct.values():
         found[owner].append(process)
-        if process.via == "launchd":
+        if process.pid not in ambiguous and owner in services.get(process.pid, ()):
             service_matches.add(owner)
     # A Node agent started by another agent is attributed to its parent as likely.
     # Ancestry identifies the parent, while the child's script identity stays unknown.
@@ -363,8 +403,16 @@ def compute_run_states(
     for agent in agents:
         matches = tuple(sorted(found[agent.id], key=lambda process: process.pid))
         if matches:
-            basis = _LAUNCHD if agent.id in service_matches else _PROCESS_TABLE
-            states[agent.id] = RunState("running", "exact", basis, processes=matches)
+            basis = _LAUNCHD if any(process.via == "launchd" for process in matches) else _PROCESS_TABLE
+            service_confirmed = agent.id in service_matches
+            states[agent.id] = RunState(
+                "running",
+                "exact",
+                basis,
+                processes=matches,
+                service_reason=None if service_confirmed else service_reasons.get(agent.id),
+                service_confirmed=service_confirmed,
+            )
             continue
 
         basis = _LAUNCHD if agent.launchd_programs else _PROCESS_TABLE
