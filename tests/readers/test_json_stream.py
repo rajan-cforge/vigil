@@ -22,7 +22,7 @@ def test_read_json_file_matches_declared_keys_only_and_never_buffers_values(
         (
             '{"\\u0066lag": true, "off": false, "mode": "o k", "caf\\u00e9": true, "\\uD83D\\uDE00": true, '
             f'"secret": "{marker}", "x": "y", "utf8": "é€😀\\uD83D\\uDE00\\b\\f\\n\\r\\t\\/\\"\\\\", '
-            f'"nums": [-0, 0, -1, 9, 3.5e-1, 12.34E+5, {"9" * 200}, true, false, null, [], {{}}], '
+            f'"nums": [-0, 0, -1, 9, 3.5e-1, 12.34E+15, 1e20, {"9" * 200}, true, false, null, [], {{}}], '
             '"arr": [[1]], "obj": {"k": {"v": 1}}}'
         ).encode()
     )
