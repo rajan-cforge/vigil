@@ -40,20 +40,29 @@ def test_read_claude_code_rules_both_files_missing(tmp_path: Path) -> None:
         managed_path=tmp_path / "managed-settings.json",
         user_path=tmp_path / ".claude" / "settings.json",
     )
-    assert set(result) == {"permissions.agent.rule_sets", "permissions.agent.widest_configured"}
+    assert set(result) == {
+        "permissions.agent.projects",
+        "permissions.agent.rule_sets",
+        "permissions.agent.widest_configured",
+    }
+    assert result["permissions.agent.projects"] == {
+        "value": None,
+        "strength": "unknown",
+        "reason": "not-looked-at",
+    }
     assert result["permissions.agent.rule_sets"] == {
         "value": [],
         "strength": "exact",
         "basis": ["settings-file"],
         "coverage": "partial",
-        "missing": ["no-reader"],
+        "missing": ["not-looked-at"],
     }
     assert result["permissions.agent.widest_configured"] == {
         "value": "no-allow-rules",
         "strength": "exact",
         "basis": ["settings-file"],
         "coverage": "partial",
-        "missing": ["no-reader"],
+        "missing": ["not-looked-at"],
     }
 
 
@@ -110,14 +119,14 @@ def test_read_claude_code_rules_reads_managed_and_user_without_leaking_text(tmp_
         "strength": "exact",
         "basis": ["settings-file"],
         "coverage": "partial",
-        "missing": ["no-reader"],
+        "missing": ["not-looked-at"],
     }
     assert widest == {
         "value": "interpreter-or-shell",
         "strength": "exact",
         "basis": ["settings-file"],
         "coverage": "partial",
-        "missing": ["no-reader"],
+        "missing": ["not-looked-at"],
     }
     for entry in rule_sets["value"]:
         assert "project" not in entry
@@ -294,14 +303,14 @@ def test_read_claude_code_rules_merges_managed_dropins_in_alphabetical_order(tmp
         "strength": "exact",
         "basis": ["settings-file"],
         "coverage": "partial",
-        "missing": ["no-reader"],
+        "missing": ["not-looked-at"],
     }
     assert result["permissions.agent.widest_configured"] == {
         "value": "interpreter-or-shell",
         "strength": "exact",
         "basis": ["settings-file"],
         "coverage": "partial",
-        "missing": ["no-reader"],
+        "missing": ["not-looked-at"],
     }
 
 
@@ -383,13 +392,13 @@ def test_read_claude_code_rules_unreadable_dropin_file_marks_partial_unreadable(
             "default_mode": "not-set",
         }
     ]
-    assert result["permissions.agent.rule_sets"]["missing"] == ["no-reader", "unreadable"]
+    assert result["permissions.agent.rule_sets"]["missing"] == ["not-looked-at", "unreadable"]
     assert result["permissions.agent.widest_configured"] == {
         "value": "runs-other-commands",
         "strength": "exact",
         "basis": ["settings-file"],
         "coverage": "partial",
-        "missing": ["no-reader", "unreadable"],
+        "missing": ["not-looked-at", "unreadable"],
     }
 
 
@@ -415,14 +424,260 @@ def test_read_claude_code_rules_one_readable_one_unreadable(tmp_path: Path) -> N
         "strength": "exact",
         "basis": ["settings-file"],
         "coverage": "partial",
-        "missing": ["no-reader", "unreadable"],
+        "missing": ["not-looked-at", "unreadable"],
     }
     assert result["permissions.agent.widest_configured"] == {
         "value": "bare-tool-name",
         "strength": "exact",
         "basis": ["settings-file"],
         "coverage": "partial",
-        "missing": ["no-reader", "unreadable"],
+        "missing": ["not-looked-at", "unreadable"],
+    }
+
+
+@pytest.mark.happy
+def test_read_claude_code_rules_reads_projects_and_locals_in_stable_order(tmp_path: Path) -> None:
+    user = tmp_path / ".claude" / "settings.json"
+    _write_json(user, {"permissions": {"allow": ["Read"]}})
+    proj_alpha = tmp_path / "repos" / "alpha-secret-name"
+    proj_beta = tmp_path / "repos" / "beta-secret-name"
+    proj_empty = tmp_path / "repos" / "gamma-empty"
+    proj_empty.mkdir(parents=True)
+
+    _write_json(
+        proj_alpha / ".claude" / "settings.json",
+        {
+            "permissions": {
+                "defaultMode": "acceptEdits",
+                "allow": ["Bash(git *)", "Bash(find . -name x)"],
+                "deny": ["Bash(rm *)"],
+            }
+        },
+    )
+    _write_json(
+        proj_alpha / ".claude" / "settings.local.json",
+        {
+            "permissions": {
+                "allow": ["Bash(python3 *)", "Read(//synthetic/dev/**)"],
+                "ask": ["Bash(curl *)"],
+            }
+        },
+    )
+    _write_json(
+        proj_beta / ".claude" / "settings.local.json",
+        {"permissions": {"allow": ["Bash(*)"], "defaultMode": "plan"}},
+    )
+
+    # Caller passes projects unsorted and with a duplicate; order and p1/p2/p3 labels must be stable.
+    result = read_claude_code_rules(
+        managed_path=tmp_path / "managed-settings.json",
+        user_path=user,
+        home=Path("/synthetic/dev"),
+        project_dirs=[proj_empty, proj_beta, proj_alpha, proj_beta],
+    )
+    reversed_result = read_claude_code_rules(
+        managed_path=tmp_path / "managed-settings.json",
+        user_path=user,
+        home=Path("/synthetic/dev"),
+        project_dirs=[proj_alpha, proj_beta, proj_empty],
+    )
+    assert result == reversed_result
+    assert result["permissions.agent.projects"] == {
+        "value": {"known": 3, "read": 3},
+        "strength": "exact",
+        "basis": ["settings-file"],
+        "coverage": "complete",
+    }
+    assert result["permissions.agent.rule_sets"] == {
+        "value": [
+            {
+                "scope": "user",
+                "allow": 1,
+                "ask": 0,
+                "deny": 0,
+                "groups": {"bare-tool-name": 1},
+                "default_mode": "not-set",
+            },
+            {
+                "scope": "project",
+                "project": "p1",
+                "allow": 2,
+                "ask": 0,
+                "deny": 1,
+                "groups": {"runs-other-commands": 1, "ungrouped": 1},
+                "default_mode": "accept-edits",
+            },
+            {
+                "scope": "local",
+                "project": "p1",
+                "allow": 2,
+                "ask": 1,
+                "deny": 0,
+                "groups": {
+                    "interpreter-or-shell": 1,
+                    "file-rule-on-home-or-credential-location": 1,
+                },
+                "default_mode": "not-set",
+            },
+            {
+                "scope": "local",
+                "project": "p2",
+                "allow": 1,
+                "ask": 0,
+                "deny": 0,
+                "groups": {"unrestricted-shell": 1},
+                "default_mode": "plan",
+            },
+        ],
+        "strength": "exact",
+        "basis": ["settings-file"],
+        "coverage": "complete",
+    }
+    assert result["permissions.agent.widest_configured"] == {
+        "value": "unrestricted-shell",
+        "strength": "exact",
+        "basis": ["settings-file"],
+        "coverage": "complete",
+    }
+    # INV-A: no project path or rule text leaks into serialized output.
+    dumped = json.dumps(result)
+    assert "alpha-secret-name" not in dumped
+    assert "beta-secret-name" not in dumped
+    assert "gamma-empty" not in dumped
+    assert str(tmp_path) not in dumped
+
+
+@pytest.mark.happy
+def test_read_claude_code_rules_empty_project_list_is_complete(tmp_path: Path) -> None:
+    result = read_claude_code_rules(
+        managed_path=tmp_path / "managed-settings.json",
+        user_path=tmp_path / ".claude" / "settings.json",
+        project_dirs=[],
+    )
+    assert result["permissions.agent.projects"] == {
+        "value": {"known": 0, "read": 0},
+        "strength": "exact",
+        "basis": ["settings-file"],
+        "coverage": "complete",
+    }
+    assert result["permissions.agent.rule_sets"] == {
+        "value": [],
+        "strength": "exact",
+        "basis": ["settings-file"],
+        "coverage": "complete",
+    }
+    assert result["permissions.agent.widest_configured"] == {
+        "value": "no-allow-rules",
+        "strength": "exact",
+        "basis": ["settings-file"],
+        "coverage": "complete",
+    }
+
+
+@pytest.mark.unhappy
+def test_read_claude_code_rules_partial_project_unreadable_updates_counts_and_missing(tmp_path: Path) -> None:
+    proj_a = tmp_path / "repos" / "a-proj"
+    proj_b = tmp_path / "repos" / "b-proj"
+    _write_json(proj_a / ".claude" / "settings.json", {"permissions": {"allow": ["Bash(git *)"]}})
+    (proj_a / ".claude" / "settings.local.json").write_text("{broken", encoding="utf-8")
+    _write_json(proj_b / ".claude" / "settings.json", {"permissions": {"allow": ["Bash(python3 *)"]}})
+
+    result = read_claude_code_rules(
+        managed_path=tmp_path / "managed-settings.json",
+        user_path=tmp_path / ".claude" / "settings.json",
+        project_dirs=[proj_a, proj_b],
+    )
+    assert result["permissions.agent.projects"] == {
+        "value": {"known": 2, "read": 1},
+        "strength": "exact",
+        "basis": ["settings-file"],
+        "coverage": "partial",
+        "missing": ["unreadable"],
+    }
+    assert result["permissions.agent.rule_sets"] == {
+        "value": [
+            {
+                "scope": "project",
+                "project": "p1",
+                "allow": 1,
+                "ask": 0,
+                "deny": 0,
+                "groups": {"runs-other-commands": 1},
+                "default_mode": "not-set",
+            },
+            {
+                "scope": "project",
+                "project": "p2",
+                "allow": 1,
+                "ask": 0,
+                "deny": 0,
+                "groups": {"interpreter-or-shell": 1},
+                "default_mode": "not-set",
+            },
+        ],
+        "strength": "exact",
+        "basis": ["settings-file"],
+        "coverage": "partial",
+        "missing": ["unreadable"],
+    }
+    assert result["permissions.agent.widest_configured"] == {
+        "value": "interpreter-or-shell",
+        "strength": "exact",
+        "basis": ["settings-file"],
+        "coverage": "partial",
+        "missing": ["unreadable"],
+    }
+
+
+@pytest.mark.unhappy
+def test_read_claude_code_rules_all_projects_unreadable_and_no_other_sets(tmp_path: Path) -> None:
+    proj_bad = tmp_path / "repos" / "bad-proj"
+    proj_bad.parent.mkdir(parents=True)
+    proj_bad.write_text("not a directory", encoding="utf-8")
+
+    result = read_claude_code_rules(
+        managed_path=tmp_path / "managed-settings.json",
+        user_path=tmp_path / ".claude" / "settings.json",
+        project_dirs=[proj_bad],
+    )
+    assert result["permissions.agent.projects"] == {
+        "value": {"known": 1, "read": 0},
+        "strength": "exact",
+        "basis": ["settings-file"],
+        "coverage": "partial",
+        "missing": ["unreadable"],
+    }
+    expected_unknown = {"value": None, "strength": "unknown", "reason": "unreadable"}
+    assert result["permissions.agent.rule_sets"] == expected_unknown
+    assert result["permissions.agent.widest_configured"] == expected_unknown
+
+
+@pytest.mark.unhappy
+def test_read_claude_code_rules_managed_unreadable_keeps_projects_complete(tmp_path: Path) -> None:
+    managed = tmp_path / "managed-settings.json"
+    managed.write_text("{broken", encoding="utf-8")
+    proj = tmp_path / "repos" / "good-proj"
+    _write_json(proj / ".claude" / "settings.json", {"permissions": {"allow": ["Read"]}})
+
+    result = read_claude_code_rules(
+        managed_path=managed,
+        user_path=tmp_path / ".claude" / "settings.json",
+        project_dirs=[proj],
+    )
+    assert result["permissions.agent.projects"] == {
+        "value": {"known": 1, "read": 1},
+        "strength": "exact",
+        "basis": ["settings-file"],
+        "coverage": "complete",
+    }
+    assert result["permissions.agent.rule_sets"]["coverage"] == "partial"
+    assert result["permissions.agent.rule_sets"]["missing"] == ["unreadable"]
+    assert result["permissions.agent.widest_configured"] == {
+        "value": "bare-tool-name",
+        "strength": "exact",
+        "basis": ["settings-file"],
+        "coverage": "partial",
+        "missing": ["unreadable"],
     }
 
 
@@ -437,4 +692,22 @@ def test_read_claude_code_rules_rejects_non_path_arguments(tmp_path: Path) -> No
             managed_path=tmp_path / "m.json",
             user_path=tmp_path / "u.json",
             home="/synthetic/dev",  # type: ignore[arg-type]
+        )
+    with pytest.raises(TypeError, match=r"^project_dirs must be a sequence of Path instances or None$"):
+        read_claude_code_rules(
+            managed_path=tmp_path / "m.json",
+            user_path=tmp_path / "u.json",
+            project_dirs="/synthetic/project",  # type: ignore[arg-type]
+        )
+    with pytest.raises(TypeError, match=r"^project_dirs must be a sequence of Path instances or None$"):
+        read_claude_code_rules(
+            managed_path=tmp_path / "m.json",
+            user_path=tmp_path / "u.json",
+            project_dirs=[tmp_path, "not-a-path"],  # type: ignore[list-item]
+        )
+    with pytest.raises(TypeError, match=r"^project_dirs must be a sequence of Path instances or None$"):
+        read_claude_code_rules(
+            managed_path=tmp_path / "m.json",
+            user_path=tmp_path / "u.json",
+            project_dirs=123,  # type: ignore[arg-type]
         )
