@@ -8,11 +8,12 @@ import plistlib
 import re
 import stat
 from collections import defaultdict
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from fnmatch import fnmatchcase
 from pathlib import Path
+from typing import Literal
 
 from vigil.discovery._launchd import _metadata, _MetadataNotRead
 from vigil.discovery._manifest import _manifest_fields
@@ -157,16 +158,20 @@ class _LaunchJobs:
     ambiguous: set[str] = field(default_factory=set)
 
 
+def _job_fields(parent: int, name: str, labels: set[str] | None) -> tuple[str, str | None]:
+    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+    fd = os.open(name, flags, dir_fd=parent)
+    with os.fdopen(fd, "rb", buffering=0) as source:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise ValueError("launchd property list must be a regular file")
+        return _metadata(source, labels)
+
+
 def _read_job(folder: Path, parent: int, name: str, labels: set[str], jobs: _LaunchJobs) -> None:
     # A filename is useful when reporting uncertainty, never as proof of the label.
     candidates = labels & {Path(name).stem} or labels
     try:
-        flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
-        fd = os.open(name, flags, dir_fd=parent)
-        with os.fdopen(fd, "rb", buffering=0) as source:
-            if not stat.S_ISREG(os.fstat(fd).st_mode):
-                raise ValueError("launchd property list must be a regular file")
-            label, program = _metadata(source, labels)
+        label, program = _job_fields(parent, name, labels)
     except _MetadataNotRead:
         jobs.unsearched.update(candidates)
         return
@@ -526,3 +531,152 @@ def discover(entries: Iterable[RegistryEntry], roots: Roots) -> tuple[Agent, ...
     labels = {label for entry in entries for label in entry.launchd_labels}
     jobs = _scan_launchd(roots, labels) if labels else _LaunchJobs()
     return tuple(_discover_entry(entry, roots, bundles, app_search, jobs) for entry in entries)
+
+
+_Signal = Literal["tool-server-config", "known-vendor-signature", "background-service"]
+_MCP_FILENAMES = {"mcp.json", "mcp_config.json"}
+_MAX_SWEEP_ENTRIES = 4096
+_MAX_CONFIG_DEPTH = 2
+
+
+@dataclass(frozen=True, order=True)
+class PossibleTool:
+    """An unassessed candidate for the report's opt-in unrecognised names."""
+
+    name: str
+    signal: _Signal
+    assessment: Literal["possible AI tool, not assessed"] = field(default="possible AI tool, not assessed", init=False)
+
+
+@dataclass(frozen=True)
+class UnlistedSweep:
+    """Unassessed candidates and reasons for gaps in the sweep."""
+
+    hits: tuple[PossibleTool, ...]
+    missing: tuple[str, ...]
+
+
+def _possible(name: str, signal: _Signal) -> PossibleTool:
+    # Findings are text. Suppress control characters and bound the display name.
+    display = "".join(char for char in name if char.isprintable()).strip()[:120]
+    return PossibleTool(display or "Unnamed tool", signal)
+
+
+def _config_signals(home: Path, known: set[Path], search: _Search) -> Iterator[PossibleTool]:
+    remaining = _MAX_SWEEP_ENTRIES
+
+    def scan(fd: int, folder: str, depth: int) -> Iterator[PossibleTool]:
+        nonlocal remaining
+        with os.scandir(fd) as entries:
+            for entry in entries:
+                if remaining == 0:
+                    search.unsearched = True
+                    return
+                remaining -= 1
+                if not folder:
+                    if not entry.name.startswith(".") or home / entry.name in known:
+                        continue
+                    top = entry.name
+                else:
+                    top = folder
+                    if entry.name in _MCP_FILENAMES and entry.is_file(follow_symlinks=False):
+                        yield _possible(folder.removeprefix("."), "tool-server-config")
+                if entry.is_symlink():
+                    search.unsearched = True
+                elif entry.is_dir(follow_symlinks=False):
+                    if depth == _MAX_CONFIG_DEPTH:
+                        search.unsearched = True
+                    else:
+                        try:
+                            with _directory_fd(entry.name, fd) as child:
+                                yield from scan(child, top, depth + 1)
+                        except FileNotFoundError:
+                            continue
+                        except OSError:
+                            search.unreadable = True
+
+    try:
+        with _directory_fd(home) as fd:
+            yield from scan(fd, "", -1)
+    except FileNotFoundError:
+        return
+    except OSError:
+        search.unreadable = True
+
+
+def _signed_signals(
+    entries: tuple[RegistryEntry, ...],
+    roots: Roots,
+    signed_apps: Mapping[Path, str | None] | None,
+    search: _Search,
+) -> set[Path]:
+    if signed_apps is None or not roots.applications:
+        search.unsearched = True
+        return set()
+    teams = {entry.team_id for entry in entries if entry.team_id}
+    listed = {identifier.casefold() for entry in entries for identifier in entry.bundle_ids}
+    apps = set()
+    for identifier, bundles in _scan_bundles(roots, search).items():
+        if identifier.casefold() in listed:
+            continue
+        for bundle in bundles:
+            if bundle.path not in signed_apps:
+                search.unsearched = True
+            elif signed_apps[bundle.path] in teams:
+                apps.add(bundle.path)
+    return apps
+
+
+def _service_signals(
+    entries: tuple[RegistryEntry, ...], roots: Roots, apps: set[Path], search: _Search
+) -> Iterator[PossibleTool]:
+    if not roots.system_launch_agents:
+        search.unsearched = True
+    listed = {label for entry in entries for label in entry.launchd_labels}
+    for folder in (roots.home / "Library" / "LaunchAgents", *roots.system_launch_agents):
+        try:
+            with _directory_fd(folder) as fd:
+                for name in sorted(os.listdir(fd)):
+                    if not name.endswith(".plist"):
+                        continue
+                    try:
+                        label, program = _job_fields(fd, name, None)
+                        if label in listed:
+                            continue
+                        if program is None or not Path(program).is_absolute():
+                            search.unsearched = True
+                            continue
+                        location = search.location(Path(program))
+                        if location is not None and stat.S_ISREG(location[1]):
+                            if any(location[0].is_relative_to(app) for app in apps):
+                                yield _possible(label, "background-service")
+                    except _MetadataNotRead:
+                        search.unsearched = True
+                    except (OSError, ValueError):
+                        search.unreadable = True
+        except (FileNotFoundError, NotADirectoryError):
+            continue
+        except OSError:
+            search.unreadable = True
+
+
+def sweep_unlisted(
+    entries: Iterable[RegistryEntry],
+    roots: Roots,
+    *,
+    signed_apps: Mapping[Path, str | None] | None = None,
+    known_config_dirs: Iterable[Path] = (),
+) -> UnlistedSweep:
+    """Find unassessed tool signals using filenames and caller-verified app signatures."""
+    entries = tuple(entries)
+    search = _Search()
+    hits = set(_config_signals(roots.home, set(known_config_dirs), search))
+    apps = _signed_signals(entries, roots, signed_apps, search)
+    hits.update(_possible(app.stem, "known-vendor-signature") for app in apps)
+    hits.update(_service_signals(entries, roots, apps, search))
+    missing = []
+    if search.unsearched:
+        missing.append("not-looked-at")
+    if search.unreadable:
+        missing.append("unreadable")
+    return UnlistedSweep(tuple(sorted(hits)), tuple(missing))

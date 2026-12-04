@@ -91,7 +91,7 @@ class _BinaryPlist:
             return _read_at(self.source, start, size, self.table).decode("utf-16be")
         raise ValueError("expected a plist string")
 
-    def metadata(self, labels: set[str]) -> tuple[str, str | None]:
+    def metadata(self, labels: set[str] | None) -> tuple[str, str | None]:
         kind, count, start = self._object(self.root)
         if kind != 0xD or count > 4096 or count * self.ref_width * 2 > self.table - start:
             raise ValueError("expected a bounded plist dictionary")
@@ -110,7 +110,11 @@ class _BinaryPlist:
         label = self._string(references["Label"])
         if not label.strip():
             raise ValueError("missing launchd label")
-        program = self._string(references["Program"]) if label in labels and "Program" in references else None
+        program = (
+            self._string(references["Program"])
+            if (labels is None or label in labels) and "Program" in references
+            else None
+        )
         return label, program
 
 
@@ -154,7 +158,7 @@ def _xml_string(source: BinaryIO, closing: bytes) -> str:
     raise _MetadataNotRead("XML metadata exceeds the string limit")
 
 
-def _xml_metadata(source: BinaryIO, labels: set[str]) -> tuple[str, str | None]:
+def _xml_metadata(source: BinaryIO, labels: set[str] | None) -> tuple[str, str | None]:
     if source.seek(0, 2) > _PLIST_MAX_BYTES:
         raise _MetadataNotRead("XML plist exceeds the metadata read limit")
     source.seek(0)
@@ -179,10 +183,10 @@ def _xml_metadata(source: BinaryIO, labels: set[str]) -> tuple[str, str | None]:
     label = fields.get("Label", "")
     if not label.strip():
         raise ValueError("missing launchd label")
-    return label, fields.get("Program") if label in labels else None
+    return label, fields.get("Program") if labels is None or label in labels else None
 
 
-def _metadata(source: BinaryIO, labels: set[str]) -> tuple[str, str | None]:
+def _metadata(source: BinaryIO, labels: set[str] | None) -> tuple[str, str | None]:
     first = source.read(1)
     if first == b"b" and first + source.read(7) == b"bplist00":
         return _BinaryPlist(source).metadata(labels)
