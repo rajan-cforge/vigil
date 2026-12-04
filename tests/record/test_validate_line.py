@@ -912,7 +912,7 @@ ONE_RULE = [
         spec.example(1),
         "permissions.agent.rule_sets.value.1.groups.narrow",
         "1",
-        "permissions.agent.rule_sets.value[].groups: each count is a whole number",
+        "permissions.agent.rule_sets.value[].groups: each count is a whole number, 0 or more",
     ),
 ]
 

@@ -43,6 +43,10 @@ def _list(node: object) -> list:
     return node if isinstance(node, list) else []
 
 
+def _whole(node: object) -> bool:
+    return type(node) is int and node >= 0
+
+
 def _count(node: object) -> int:
     return node if type(node) is int else 0
 
@@ -115,8 +119,11 @@ def _rule_sets(line: dict) -> list[str]:
     sets = _maps(_dig(line, "permissions.agent.rule_sets.value"))
     for rule_set in sets:
         groups = rule_set.get("groups")
-        if isinstance(groups, dict) and any(type(n) is not int for n in groups.values()):
-            problems.append("permissions.agent.rule_sets.value[].groups: each count is a whole number")
+        if isinstance(groups, dict) and not all(_whole(n) for n in groups.values()):
+            problems.append("permissions.agent.rule_sets.value[].groups: each count is a whole number, 0 or more")
+        for name in ("allow", "ask", "deny"):
+            if name in rule_set and not _whole(rule_set[name]):
+                problems.append(f"permissions.agent.rule_sets.value[]: {name} is a whole number, 0 or more")
         if sum(_count(n) for n in (groups if isinstance(groups, dict) else {}).values()) != rule_set.get("allow"):
             problems.append("permissions.agent.rule_sets.value[].groups: counts do not add up to the allow count")
     known = {_set_name(rule_set) for rule_set in sets}
