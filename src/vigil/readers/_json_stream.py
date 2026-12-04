@@ -35,6 +35,12 @@ class JsonStream:
     def __init__(self, source: BinaryIO) -> None:
         self._source = source
         self._peeked: int | None = None
+        self._line: int = 1
+
+    @property
+    def line(self) -> int:
+        """Return the 1-based line number of the next unread byte in the stream."""
+        return self._line
 
     def _peek(self) -> int:
         if self._peeked is None:
@@ -45,6 +51,8 @@ class JsonStream:
     def _next(self) -> int:
         byte = self._peek()
         self._peeked = None
+        if byte == 10:
+            self._line += 1
         return byte
 
     def ws(self) -> int:
@@ -100,8 +108,8 @@ class JsonStream:
             return byte == 116
         raise BadJson
 
-    def scan_object(self, key_limit: int, on_entry: Callable[[str | None], None]) -> None:
-        """Scan a JSON object, invoking on_entry with each key (or None when > key_limit)."""
+    def scan_object(self, key_limit: int, on_entry: Callable[[str | None, int], None]) -> None:
+        """Scan a JSON object, invoking on_entry with each key (or None) and its 1-based line number."""
         if self.ws() != 123:
             raise BadJson
         self._next()
@@ -109,11 +117,12 @@ class JsonStream:
             self._next()
             return
         while True:
+            key_line = self._line
             key = self.scan_string(key_limit)
             if self.ws() != 58:
                 raise BadJson
             self._next()
-            on_entry(key)
+            on_entry(key, key_line)
             sep = self.ws()
             if sep == 44:
                 self._next()
@@ -151,7 +160,7 @@ class JsonStream:
         if byte == 34:
             self.scan_string(0)
         elif byte == 123:
-            self.scan_object(0, lambda _k: self.skip_value(depth + 1))
+            self.scan_object(0, lambda _k, _ln: self.skip_value(depth + 1))
         elif byte == 91:
             self.scan_array(lambda: self.skip_value(depth + 1))
         elif byte in (116, 102, 110):
