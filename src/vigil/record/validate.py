@@ -9,7 +9,7 @@ from __future__ import annotations
 import json
 import math
 import re
-from collections.abc import Iterator, Mapping
+from collections.abc import Collection, Iterator, Mapping
 
 from vigil.record.rollup import rollup_problems
 from vigil.record.vocab import VOCABULARIES, in_vocabulary
@@ -393,8 +393,11 @@ def _finite_float(text: str) -> float:
     return number
 
 
-def validate_line(line: str) -> list[str]:
-    """Return the problems found in one record line; an empty list means the line is valid."""
+def validate_line(line: str, *, known_server_names: Collection[str] = ()) -> list[str]:
+    """Return the problems found in one record line; an empty list means the line is valid.
+
+    ``known_server_names`` are the real tool-server names the registry knows (rollup_problems).
+    """
     if len(line) > LINE_BYTES:
         return ["line: longer than the line-size limit"]
     try:
@@ -411,7 +414,12 @@ def validate_line(line: str) -> list[str]:
         return ["line: not one complete json object"]
     if not isinstance(data, dict):
         return ["line: not one json object"]
-    problems = _common(data) + _agent_type(data) + _item_refused(data) + rollup_problems(data)
+    problems = (
+        _common(data)
+        + _agent_type(data)
+        + _item_refused(data)
+        + rollup_problems(data, known_server_names=known_server_names)
+    )
     nodes = list(_walk(data))
     if max(level for _path, _node, level in nodes) > DEPTH_LIMIT:
         problems.append("line: nested deeper than the limit")
