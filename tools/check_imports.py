@@ -10,7 +10,7 @@ SRC_STDLIB_ALLOWLIST = frozenset(
         "__future__ abc argparse base64 bisect calendar collections collections.abc configparser "
         "contextlib copy csv dataclasses datetime decimal difflib enum errno fnmatch functools glob "
         "hashlib heapq hmac html io ipaddress itertools json logging math operator os os.path pathlib "
-        "platform plistlib posixpath pprint re secrets stat string struct sys tempfile textwrap time "
+        "platform plistlib posixpath pprint pwd re secrets stat string struct sys tempfile textwrap time "
         "tomllib types typing unicodedata uuid"
     ).split()
 )
