@@ -595,24 +595,40 @@ def test_JsonStream_hash_string_and_read_iso_date_errors() -> None:
 
 
 @pytest.mark.happy
-def test_JsonStream_match_command_program_and_match_path_markers() -> None:
+def test_JsonStream_match_command_programs_and_match_path_markers() -> None:
     programs = ("aws", "gh", "ssh", "security", "gcloud", "az", "op", "kubectl")
     cmd_cases = [
-        (b'"aws s3 ls --secret INVENTED"', "aws"),
-        (b'"  \\t/opt/homebrew/bin/gh pr list"', "gh"),
-        (b'"ssh"', "ssh"),
-        (b'"kubectl;echo done"', "kubectl"),
-        (b'"echo aws"', None),
-        (b'"awsome --flag"', None),
-        (b'"   "', None),
-        (b'""', None),
+        (b'"aws s3 ls --secret INVENTED"', ("aws",)),
+        (b'"  \\t/opt/homebrew/bin/gh pr list"', ("gh",)),
+        (b'"ssh"', ("ssh",)),
+        (b'"kubectl;echo done"', ("kubectl",)),
+        (b'"cd /synthetic/repo && gh pr list"', ("gh",)),
+        (b'"false || gcloud auth list"', ("gcloud",)),
+        (b'"cat f | az account show | head"', ("az",)),
+        (b'"aws s3 ls\\ngh pr list"', ("aws", "gh")),
+        (b'"(op whoami) && echo $(ssh host)"', ("op", "ssh")),
+        (b'"FOO=1 BAR=\\"a; gh\\" aws s3 ls"', ("aws",)),
+        (b'"FOO=\'a b\' /usr/bin/env -i -u X AWS_PROFILE=x aws s3 ls"', ("aws",)),
+        (b'"sudo -u root -E kubectl get pods"', ("kubectl",)),
+        (b'"sudo -- gh auth status"', ("gh",)),
+        (b'"exec -a custom ssh host"', ("ssh",)),
+        (b'"command -p security find-generic-password"', ("security",)),
+        (b'"nice -n 10 nohup timeout -s KILL 30 gh pr list"', ("gh",)),
+        (b'"nice -n10 timeout -- 15 aws sts get-caller-identity"', ("aws",)),
+        (b'"aws s3 ls && aws sts get-caller-identity"', ("aws", "aws")),
+        (b'"echo \\"a\\\\\\"b; aws\\" && echo \'bar; gh\' && echo a\\\\;ssh"', ()),
+        (b'"=aws && sudo && env FOO=1"', ()),
+        (b'"echo aws"', ()),
+        (b'"awsome --flag"', ()),
+        (b'"   "', ()),
+        (b'""', ()),
     ]
     for raw, expected in cmd_cases:
         s = JsonStream(io.BytesIO(raw))
-        got = s.match_command_program(programs)
+        got = s.match_command_programs(programs)
         assert got == expected
-        if expected is not None:
-            assert any(got is p for p in programs)
+        for item in got:
+            assert any(item is p for p in programs)
         s.finish()
 
     markers = (".ssh", ".aws", ".config/gh", ".env", "keychains")
@@ -638,11 +654,11 @@ def test_JsonStream_match_command_program_and_match_path_markers() -> None:
 
 
 @pytest.mark.unhappy
-def test_JsonStream_match_command_program_and_match_path_markers_errors() -> None:
+def test_JsonStream_match_command_programs_and_match_path_markers_errors() -> None:
     with pytest.raises(BadJson):
-        JsonStream(io.BytesIO(b"123")).match_command_program(("aws",))
+        JsonStream(io.BytesIO(b"123")).match_command_programs(("aws",))
     with pytest.raises(BadJson):
-        JsonStream(io.BytesIO(b'"aws \xff"')).match_command_program(("aws",))
+        JsonStream(io.BytesIO(b'"aws \xff"')).match_command_programs(("aws",))
     with pytest.raises(BadJson):
         JsonStream(io.BytesIO(b"123")).match_path_markers((".aws",))
     with pytest.raises(BadJson):
