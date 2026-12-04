@@ -1428,3 +1428,68 @@ def test_validate_line_reports_a_project_path_written_although_project_paths_are
         node = node[int(part)] if part.isdigit() else node[part]
     node[int(key) if key.isdigit() else key] = "local:~/work/payments-api" if "rule_sets" in path else "~/work/x"
     assert any("when project-paths is omitted" in problem for problem in product.validate_line(json.dumps(line)))
+
+
+# --- LEGACY_FORMS: accepted only until the readers and the writer move (owner, 2026-12-04).
+@pytest.mark.happy
+@pytest.mark.parametrize("included", [[], ["profile-names", "server-names"]])
+def test_validate_line_accepts_a_former_included_list_in_place_of_omitted(product: Product, included: list) -> None:
+    """A sorted list of former include names stands in for disclosure.omitted until the writer moves."""
+    line = spec.example(2)
+    line["disclosure"] = {"included": included, "source": "command-line" if included else "default"}
+    assert product.validate_line(json.dumps(line)) == []
+
+
+@pytest.mark.unhappy
+@pytest.mark.parametrize(
+    "included", [["server-names", "profile-names"], ["evidence"], ["host-name"], [1], ["a", "a"], "profile-names"]
+)
+def test_validate_line_reports_a_former_included_list_out_of_its_form(product: Product, included: object) -> None:
+    """A former list must be sorted former include names without repeats; the problem is named once."""
+    line = spec.example(2)
+    line["disclosure"] = {"included": included, "source": "command-line"}
+    problems = product.validate_line(json.dumps(line))
+    assert "disclosure.included: a sorted list of the former include names (LEGACY_FORMS)" in problems
+
+
+@pytest.mark.unhappy
+def test_validate_line_reports_a_line_with_neither_omitted_nor_a_former_included_list(product: Product) -> None:
+    """Every line carries disclosure.omitted."""
+    line = spec.example(2)
+    line["disclosure"] = {"source": "default"}
+    assert "disclosure.omitted: missing; every line carries it" in product.validate_line(json.dumps(line))
+
+
+@pytest.mark.happy
+@pytest.mark.parametrize("length", [121, 1024])
+def test_validate_line_accepts_a_path_up_to_the_path_cap(product: Product, length: int) -> None:
+    """A project path, a rule-set reference and an evidence file may run to 1,024 characters."""
+    line = spec.example(1)
+    project = "~/" + "p" * (length - 2)
+    for instance in line["run"]["instances"]["value"]:
+        instance["project"] = project
+    line["permissions"]["agent"]["rule_sets"]["evidence"] = [{"file": "~/" + "e" * (length - 2), "line": 1}]
+    problems = product.validate_line(json.dumps(line))
+    assert not [problem for problem in problems if "longer than its cap" in problem]
+
+
+@pytest.mark.unhappy
+def test_validate_line_reports_a_path_past_the_path_cap(product: Product) -> None:
+    """Past 1,024 characters a path is over its cap."""
+    line = spec.example(1)
+    line["run"]["instances"]["value"][0]["project"] = "~/" + "p" * 1023
+    line["permissions"]["agent"]["rule_sets"]["evidence"] = [{"file": "~/" + "e" * 1023, "line": 1}]
+    problems = product.validate_line(json.dumps(line))
+    assert "run.instances.value[].project: longer than its cap" in problems
+    assert "permissions.agent.rule_sets.evidence[].file: longer than its cap" in problems
+
+
+@pytest.mark.happy
+def test_validate_line_accepts_scope_references_when_project_paths_are_omitted(product: Product) -> None:
+    """managed, user and user-local name no project, so they stand as written when project-paths is omitted."""
+    line = spec.example(1)
+    line["disclosure"]["omitted"] = ["evidence", "project-paths"]
+    for instance in line["run"]["instances"]["value"]:
+        instance["rule_sets"] = ["managed", "user", "user-local", "local:[omitted]"]
+    problems = product.validate_line(json.dumps(line))
+    assert not [problem for problem in problems if problem.startswith("run.instances.value[].rule_sets[]: [omitted]")]
