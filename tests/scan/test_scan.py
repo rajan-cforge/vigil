@@ -493,3 +493,17 @@ def test_write_scan_writes_no_activity_window_on_an_ai_app_record(
     machine, _program = _plant(tmp_path)
     item = _item(_scan(tmp_path, machine), "ollama")
     assert item["record_type"] == "ai_app" and "activity" not in item
+
+
+@pytest.mark.unhappy
+def test_write_scan_opens_no_managed_file_when_no_managed_path_is_supplied(tmp_path: Path) -> None:
+    """Codex's P2 on 09a8a5c: with no managed path, a managed file planted where a fallback path would point changes
+    nothing. A user with no rules stays without unrestricted-shell, and no managed rule set is written."""
+    machine, _program = _plant(tmp_path)
+    del machine["claude_code_managed_settings"]
+    planted = machine["roots"].home / ".vigil-managed-settings-not-supplied" / "managed-settings.json"
+    planted.parent.mkdir(parents=True)
+    planted.write_text(json.dumps({"permissions": {"allow": ["Bash(*)"]}}), encoding="utf-8")
+    agent = _item(_scan(tmp_path, machine), "claude-code")["permissions"]["agent"]
+    assert agent["widest_configured"]["value"] != "unrestricted-shell"
+    assert all(rule_set["scope"] != "managed" for rule_set in agent["rule_sets"]["value"])
