@@ -20,6 +20,8 @@ WITHOUT_RANGE = ("bypass",)
 """Starting modes whose row says the dropped range does not arise."""
 
 _REPLACEMENT = re.compile(r"(user|plugin)-defined-[1-9][0-9]*")
+_REGISTRY_NAME = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}")
+"""A tool-server name the registry can give: plain lower-case, as the worked examples show."""
 _PROGRAM = re.compile(r"[A-Za-z0-9._+-]{1,40}")
 _SHAPE_REQUIRED = frozenset({"list", "tool", "wide", "count"})
 _SHAPE_ALLOWED = _SHAPE_REQUIRED | {"program"}
@@ -103,7 +105,7 @@ def _instance(line: dict, instance: dict) -> list[str]:
             f"{_I}.dropped_in_starting_mode: written exactly when the starting mode is known and not bypass"
         )
     dropped_answer = instance.get("dropped_in_starting_mode")
-    if isinstance(dropped_answer, dict) and dropped_answer.get("strength") != "likely":
+    if isinstance(dropped_answer, dict) and dropped_answer.get("strength") not in ("likely", "unknown"):
         problems.append(f"{_I}.dropped_in_starting_mode: always likely")
     dropped = _dig(instance, "dropped_in_starting_mode.value")
     if without_range or not isinstance(dropped, dict):
@@ -135,7 +137,9 @@ def _rule_sets(line: dict) -> list[str]:
         if sum(_count(n) for n in (groups if isinstance(groups, dict) else {}).values()) != rule_set.get("allow"):
             problems.append("permissions.agent.rule_sets.value[].groups: counts do not add up to the allow count")
     known = {_set_name(rule_set) for rule_set in sets}
-    sets_partial = _dig(line, "permissions.agent.rule_sets.coverage") == "partial"
+    sets_answer = _dig(line, "permissions.agent.rule_sets")
+    sets_answer = sets_answer if isinstance(sets_answer, dict) else {}
+    sets_partial = sets_answer.get("coverage") == "partial" or sets_answer.get("strength") == "unknown"
     for instance in _maps(_dig(line, "run.instances.value")):
         references = instance.get("rule_sets")
         if not isinstance(references, list) or any(not isinstance(n, str) for n in references):
@@ -144,7 +148,11 @@ def _rule_sets(line: dict) -> list[str]:
         unread = [name for name in references if name not in known]
         if unread and not sets_partial:
             problems.append(f"{_I}.rule_sets: names a rule set the record does not carry")
-        elif unread and _dig(instance, "widest_in_force.strength") != "unknown":
+        elif (
+            unread
+            and _dig(instance, "starting_mode.value") != "bypass"
+            and _dig(instance, "widest_in_force.strength") != "unknown"
+        ):
             problems.append(f"{_I}.widest_in_force: unknown when a rule set it names was not read")
     configured = _dig(line, "permissions.agent.widest_configured")
     if isinstance(configured, dict) and configured.get("strength") != "unknown":
@@ -201,6 +209,11 @@ def _servers(line: dict, included: list) -> list[str]:
             problems.append("connections.tool_servers.value[].name: a name is text")
         elif replaced and (replaced.group(1) == "plugin") != (server.get("source") == "plugin"):
             problems.append("connections.tool_servers.value[].name: plugin-defined names are for plugin servers only")
+        elif not replaced and "server-names" not in included and not _REGISTRY_NAME.fullmatch(name):
+            problems.append(
+                "connections.tool_servers.value[].name: "
+                "a replacement name or a registry name, unless server-names is included"
+            )
         if "program" in server and "server-programs" not in included:
             problems.append(
                 "connections.tool_servers.value[].program: present although server-programs is not included"
