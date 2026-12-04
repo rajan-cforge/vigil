@@ -9,6 +9,7 @@ from pathlib import Path
 
 import pytest
 
+from tests.record import checks
 from tests.record.spec import example
 from vigil.readers.claude_code_transcripts import (
     TRANSCRIPTS_DIR_RELPATH,
@@ -70,17 +71,17 @@ def test_read_claude_code_transcripts_absent_dir_gives_honest_absence(tmp_path: 
 
 @pytest.mark.happy
 def test_read_claude_code_transcripts_counts_window_dedups_ids_and_validates(tmp_path: Path) -> None:
-    proj = tmp_path / "projects" / "-Users-dev-secret-repo"
+    proj = tmp_path / "projects" / "-synthetic-dev-secret-repo"
     # Window for 2026-12-03 is 2026-11-27 .. 2026-12-03 (inclusive, 7 UTC dates).
     _write_jsonl(
         proj / "sess-1.jsonl",
         [
-            # Outside 7-day window (Nov 26) -> counts for ever_used/last_active_on, NOT active_days/tool_uses.
+            # Outside 7-day window (Nov 26) -> counts for ever_used/last_active_on, NOT active_days/tool_uses/used.
             {
                 "type": "assistant",
                 "timestamp": "2026-11-26T23:59:59Z",
                 "message": {
-                    "content": [{"type": "tool_use", "id": "old-1", "name": "Bash", "input": {"command": "ls"}}]
+                    "content": [{"type": "tool_use", "id": "old-1", "name": "Bash", "input": {"command": "aws s3 ls"}}]
                 },
             },
             # Boundary inside window (Nov 27) via timezone offset: 2026-11-26T23:30:00-02:00 == 2026-11-27T01:30:00Z!
@@ -97,9 +98,14 @@ def test_read_claude_code_transcripts_counts_window_dedups_ids_and_validates(tmp
                     "role": "assistant",
                     "content": [
                         {"type": "text", "text": "ignored text"},
-                        {"type": "tool_use", "id": "t-bash", "name": "Bash", "input": {"command": "echo hi"}},
-                        {"type": "tool_use", "id": "t-read", "name": "Read", "input": {"file_path": "/a"}},
-                        {"type": "tool_use", "id": "t-write", "name": "Write", "input": {"file_path": "/b"}},
+                        {"type": "tool_use", "id": "t-bash", "name": "Bash", "input": {"command": "gh pr list"}},
+                        {
+                            "type": "tool_use",
+                            "id": "t-read",
+                            "name": "Read",
+                            "input": {"file_path": "/a/.aws/credentials"},
+                        },
+                        {"type": "tool_use", "id": "t-write", "name": "Write", "input": {"file_path": "/b/out.txt"}},
                         {"type": "tool_use", "id": "t-edit", "name": "MultiEdit", "input": {}},
                         {"type": "tool_use", "id": "t-fetch", "name": "WebFetch", "input": {"url": "https://x"}},
                         {"type": "tool_use", "id": "t-search", "name": "WebSearch", "input": {"query": "q"}},
@@ -110,13 +116,13 @@ def test_read_claude_code_transcripts_counts_window_dedups_ids_and_validates(tmp
                     ],
                 },
             },
-            # Repeated streaming line with duplicate t-bash id -> must NOT double-count!
+            # Repeated streaming line with duplicate t-bash id -> must NOT double-count tool_uses or credentials.used!
             {
                 "type": "assistant",
                 "timestamp": "2026-12-02T10:00:05Z",
                 "message": {
                     "content": [
-                        {"type": "tool_use", "id": "t-bash", "name": "Bash", "input": {"command": "echo hi"}},
+                        {"type": "tool_use", "id": "t-bash", "name": "Bash", "input": {"command": "gh pr list"}},
                         "plain-item-in-content-array",
                     ]
                 },
@@ -168,8 +174,32 @@ def test_read_claude_code_transcripts_counts_window_dedups_ids_and_validates(tmp
         },
         "run.ever_used": {"value": "yes", "strength": "exact", "basis": ["transcript"]},
         "run.last_active_on": {"value": "2026-12-04", "strength": "exact", "basis": ["transcript"]},
-        "credentials.used": {"value": None, "strength": "unknown", "reason": "not-looked-at"},
+        "credentials.used": {
+            "value": [
+                {
+                    "kind": "aws-long-lived-key",
+                    "count": 1,
+                    "how": "named-in-command",
+                    "strength": "exact",
+                    "basis": ["transcript"],
+                },
+                {
+                    "kind": "github-cli-login",
+                    "count": 1,
+                    "how": "default-use",
+                    "strength": "likely",
+                    "basis": ["transcript"],
+                },
+            ],
+            "strength": "likely",
+            "basis": ["transcript"],
+            "coverage": "complete",
+            "window_days": 7,
+        },
     }
+    for key, val in result.items():
+        if isinstance(val, dict):
+            assert "evidence" not in val, f"{key} must not carry evidence"
 
     record = example(1)
     record["activity"]["window_days"] = result["activity.window_days"]
@@ -179,6 +209,104 @@ def test_read_claude_code_transcripts_counts_window_dedups_ids_and_validates(tmp
     record["run"]["last_active_on"] = result["run.last_active_on"]
     record["credentials"]["used"] = result["credentials.used"]
     assert validate_line(json.dumps(record)) == []
+    assert checks.schema_problems(record) == []
+
+
+@pytest.mark.happy
+def test_read_claude_code_transcripts_counts_all_shell_programs_and_file_credential_paths(tmp_path: Path) -> None:
+    proj = tmp_path / "projects" / "creds"
+    _write_jsonl(
+        proj / "shell-only.jsonl",
+        [
+            {
+                "type": "assistant",
+                "timestamp": "2026-12-03T10:00:00Z",
+                "message": {
+                    "content": [
+                        {"type": "tool_use", "id": "s1", "name": "Bash", "input": {"command": "aws s3 ls"}},
+                        {
+                            "type": "tool_use",
+                            "id": "s2",
+                            "name": "Bash",
+                            "input": {"command": "/usr/bin/gh auth status"},
+                        },
+                        {"type": "tool_use", "id": "s3", "name": "Bash", "input": {"command": "ssh host"}},
+                        {
+                            "type": "tool_use",
+                            "id": "s4",
+                            "name": "Bash",
+                            "input": {"command": "security find-generic-password"},
+                        },
+                        {"type": "tool_use", "id": "s5", "name": "Bash", "input": {"command": "gcloud auth list"}},
+                        {"type": "tool_use", "id": "s6", "name": "Bash", "input": {"command": "az account show"}},
+                        {"type": "tool_use", "id": "s7", "name": "Bash", "input": {"command": "op whoami"}},
+                        {"type": "tool_use", "id": "s8", "name": "Bash", "input": {"command": "kubectl get pods"}},
+                        {"type": "tool_use", "id": "s9", "name": "Bash", "input": {"command": "echo aws"}},
+                        {"type": "tool_use", "id": "s10", "name": "Bash", "input": {"command": 123}},
+                        {"type": "tool_use", "id": "s11", "name": "Bash", "input": "not-an-object"},
+                    ]
+                },
+            }
+        ],
+    )
+    shell_res = read_claude_code_transcripts(transcripts_dir=tmp_path / "projects", observed_at=NOW)
+    assert shell_res["credentials.used"] == {
+        "value": [
+            {"kind": "aws-long-lived-key", "count": 1, "how": "default-use"},
+            {"kind": "gcloud-config", "count": 1, "how": "default-use"},
+            {"kind": "github-cli-login", "count": 1, "how": "default-use"},
+            {"kind": "kube-context", "count": 1, "how": "default-use"},
+            {"kind": "other", "count": 3, "how": "default-use"},
+            {"kind": "ssh-private-key", "count": 1, "how": "default-use"},
+        ],
+        "strength": "likely",
+        "basis": ["transcript"],
+        "coverage": "complete",
+        "window_days": 7,
+    }
+
+    # Exact-only file-tool credential paths (including input before name & non-string path skipped cleanly)
+    fproj = tmp_path / "file-projects" / "p1"
+    _write_jsonl(
+        fproj / "files.jsonl",
+        [
+            {
+                "type": "assistant",
+                "timestamp": "2026-12-03T11:00:00Z",
+                "message": {
+                    "content": [
+                        {
+                            "input": {"file_path": "~/.ssh/id_ed25519", "other": 1},
+                            "type": "tool_use",
+                            "id": "f1",
+                            "name": "Read",
+                        },
+                        {"type": "tool_use", "id": "f2", "name": "Edit", "input": {"path": ".env"}},
+                        {
+                            "type": "tool_use",
+                            "id": "f3",
+                            "name": "NotebookRead",
+                            "input": {"notebook_path": "/x/.docker/config.json"},
+                        },
+                        {"type": "tool_use", "id": "f4", "name": "Read", "input": {"file_path": 999}},
+                        {"type": "tool_use", "id": "f5", "name": "Read", "input": {"file_path": "/x/app.py"}},
+                    ]
+                },
+            }
+        ],
+    )
+    file_res = read_claude_code_transcripts(transcripts_dir=tmp_path / "file-projects", observed_at=NOW)
+    assert file_res["credentials.used"] == {
+        "value": [
+            {"kind": "docker-login", "count": 1, "how": "named-in-command"},
+            {"kind": "project-env-file", "count": 1, "how": "named-in-command"},
+            {"kind": "ssh-private-key", "count": 1, "how": "named-in-command"},
+        ],
+        "strength": "exact",
+        "basis": ["transcript"],
+        "coverage": "complete",
+        "window_days": 7,
+    }
 
 
 @pytest.mark.happy
@@ -310,7 +438,14 @@ def test_read_claude_code_transcripts_recovers_bad_and_truncated_lines_and_recor
         "coverage": "partial",
         "missing": ["unreadable"],
     }
-    assert result["credentials.used"] == {"value": None, "strength": "unknown", "reason": "not-looked-at"}
+    assert result["credentials.used"] == {
+        "value": [],
+        "strength": "exact",
+        "basis": ["transcript"],
+        "coverage": "partial",
+        "missing": ["unreadable"],
+        "window_days": 7,
+    }
 
 
 @pytest.mark.unhappy
@@ -381,7 +516,14 @@ def test_read_claude_code_transcripts_handles_symlinks_fifo_oversize_permissions
     assert part_res["run.last_active_on"] == unknown_nla
     assert part_res["activity.active_days"]["missing"] == ["not-looked-at"]  # type: ignore[index]
     assert part_res["activity.tool_uses"]["missing"] == ["not-looked-at"]  # type: ignore[index]
-    assert part_res["credentials.used"] == unknown_nla
+    assert part_res["credentials.used"] == {
+        "value": [],
+        "strength": "exact",
+        "basis": ["transcript"],
+        "coverage": "partial",
+        "missing": ["not-looked-at"],
+        "window_days": 7,
+    }
 
     # PermissionError on lstat / iterdir
     perm = tmp_path / "perm-projects"
