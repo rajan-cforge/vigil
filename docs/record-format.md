@@ -439,7 +439,7 @@ the reader knows, is a defect in the writer and is an invalid value. The four co
 | `coverage` | `complete`, `partial` |
 | registry `features` | The keys in the table "Registry features" |
 | yes/no answers | `yes`, `no`. The fields: `enabled`, `install.publisher_confirmed`, `run.running`, `run.as_background_service`, `run.ever_used`, `permissions.agent.managed_settings`, `permissions.agent.bypass_available`, `permissions.agent.bypass_previously_accepted`, `connections.browser_link`, `connections.remote_relay`, `connections.tool_servers[].enabled`, `connections.remote_control[].enabled`, `connections.remote_control[].credential_present`, `machine.management` `managed_preferences_present`, `scan_coverage.full_disk_access`, `rule_shapes[].wide` |
-| registry id | Not a list: the shape `^[a-z0-9][a-z0-9-]{1,63}$`. Used by `ai_agent.uid`, `native_hosts[].peer`, `shared_settings_with` and `not_installed` |
+| registry id | Not a list: the shape `^[a-z0-9][a-z0-9-]{1,63}$`. Used by `ai_agent.uid`, `native_hosts[].peer`, `shared_settings_with`, `not_installed` and `item_refused` |
 | version string | Not a list: the shape `^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$`. Used by `ai_agent.version`, an instance's `version`, `install.versions_on_disk`, `scan.tool_version`, `scan.registry_version` and `machine.os_version` |
 | `install.team_id` | Not a list: the shape `^[A-Z0-9]{10}$` |
 | `port` | A whole number from 1 to 65535 |
@@ -649,6 +649,7 @@ the scan did not observe.
 | `unrecognised` | Answer whose value is `{apps, browser_extensions, editor_extensions, packages}`: counts of installed items the registry does not know |
 | `not_installed` | Answer: registry ids looked for and not found. Absence is a checked fact, so it is written |
 | `item_count` | Plain count of the item records that follow |
+| `item_refused` | Plain sorted list of the registry ids whose item records were built but refused by the writer's line validator, `[]` when none. A refused item is a Vigil defect, and the report names it rather than leaving it absent |
 
 ### Agent record
 
@@ -1308,7 +1309,8 @@ found" from "not looked at".
   "unattributed_runtime_processes": {"value": 2, "strength": "exact", "basis": ["process-table"]},
   "unrecognised": {"value": {"apps": 14, "browser_extensions": 5, "editor_extensions": 4, "packages": 31}, "strength": "exact", "basis": ["file-metadata", "browser-profile", "package-metadata"], "coverage": "partial", "missing": ["unreadable"]},
   "not_installed": {"value": ["example-meeting-assistant", "example-other-cli"], "strength": "exact", "basis": ["file-metadata", "process-table"], "coverage": "complete"},
-  "item_count": 7
+  "item_count": 7,
+  "item_refused": []
 }
 ```
 
