@@ -407,16 +407,20 @@ that broke INV-A and is withdrawn. Evidence never carries text read from a file.
 
 | Key | What it holds |
 |---|---|
-| `file` | The path read. A path inside the home folder starts with `~/`; a path outside it, such as the managed settings file, is written in full. Never a home folder written out, never `..` |
+| `file` | The path read. A path inside the home folder starts with `~/`; a path outside it, such as the managed settings file, is written in full. Never a home folder written out, never one encoded in a folder name (`-Users-<name>-…`, as some agents name per-project folders), never `..` |
 | `line` | The line the fact is on, a whole number of 1 or more. Absent when the fact has no line |
 | `shape` | For a rule: `{tool, program}` under the "Reduced shapes" rules. `tool` is from the `rule_shapes[].tool` vocabulary; `program` is present only for `shell` and `tool-server`, and for `tool-server` it is the server's name in `connections.tool_servers`. Never the rule's text or arguments |
 
-- A credential entry's evidence (`credentials.*`) carries `file` only. A key in the
-  macOS keychain is evidenced by the keychain file, never by the item's name.
-- Activity evidence names the transcript file only. Transcript text never appears.
+- A credential entry's evidence (`credentials.*`) carries `file` only. An SSH key's file
+  name is allowed. A key in the macOS keychain is evidenced by the keychain file, never by
+  the item's name.
+- Activity answers carry no evidence: a transcript's path is never written, and its text
+  never appears (owner, 2026-12-04).
 - `evidence` is on an answer object or on an entry of `credentials.in_reach`, nowhere else.
+  Credentials found in settings carry it on the whole `credentials.in_settings` answer.
 
-The validator reports a home folder not written as `~`, a relative path, a line that is
+The validator reports a home folder not written as `~` or encoded in a folder name, a
+relative path, evidence on an activity answer, a line that is
 not a whole number of 1 or more, a key other than these three, a shape key other than
 `tool` and `program`, a program outside the reduced form, a `tool-server` program that is
 not a server named in the record, a `line` or `shape` on a credential, and any `evidence`
@@ -467,7 +471,10 @@ source for hosts contacted.
 - Every line records the names in force and where they came from:
   `disclosure.source` is `default`, `command-line` or `managed-preferences`.
 - `--omit evidence` is the one omission. A line written with it carries
-  `disclosure.omitted: ["evidence"]`; a line without `omitted` left nothing out.
+  `disclosure.omitted: ["evidence"]`; a line without `omitted` left nothing out. An
+  omission alone makes `disclosure.source` `command-line`; beside a managed include list
+  the source stays `managed-preferences`. Whether the managed key can also set omissions
+  is still open.
 
 ## Vocabularies
 

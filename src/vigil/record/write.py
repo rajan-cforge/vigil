@@ -109,7 +109,23 @@ def _check_machine(machine: object) -> tuple[str, int, float, str, Mapping[str, 
     return hardware_uuid, user_id, now, version, entries, frozenset(servers)
 
 
-def _disclosure(include: object, managed_include: object) -> dict[str, object]:
+def _without_evidence(node: object) -> object:
+    """Return a copy with every evidence key left out (--omit evidence)."""
+    if isinstance(node, dict):
+        return {key: _without_evidence(value) for key, value in node.items() if key != "evidence"}
+    if isinstance(node, list):
+        return [_without_evidence(value) for value in node]
+    return node
+
+
+def _omitted(omit: object) -> list[str]:
+    names = not isinstance(omit, str) and isinstance(omit, Sequence)
+    if not names or not all(in_vocabulary("disclosure.omitted", name) for name in omit):
+        raise RecordError("an omit list is not a list of names the record format lists")
+    return sorted(set(omit))
+
+
+def _disclosure(include: object, managed_include: object, omitted: list[str]) -> dict[str, object]:
     names, source = (
         (managed_include, "managed-preferences") if managed_include is not None else (include, "command-line")
     )
@@ -117,9 +133,12 @@ def _disclosure(include: object, managed_include: object) -> dict[str, object]:
         raise RecordError("an include list is not a list of names")
     if not all(in_vocabulary("disclosure.included", name) for name in names):
         raise RecordError("an include name is not one the record format lists")
-    if source == "command-line" and not names:
+    if source == "command-line" and not names and not omitted:
         source = "default"
-    return {"included": sorted(set(names)), "source": source}
+    disclosure: dict[str, object] = {"included": sorted(set(names)), "source": source}
+    if omitted:
+        disclosure["omitted"] = omitted
+    return disclosure
 
 
 def _common(record_type: object, observed_at: str, scan_uid: str, machine_uid: str, shared: dict) -> dict:
@@ -164,6 +183,7 @@ def write_record(
     include: Sequence[str] = (),
     managed_include: Sequence[str] | None = None,
     machine_id: str | None = None,
+    omit: Sequence[str] = (),
 ) -> Path:
     """Write one record file: the scan record, then one checked line per agent; return its path."""
     hardware_uuid, user_id, now, registry_version, entries, servers = _check_machine(machine)
@@ -175,10 +195,11 @@ def write_record(
         not isinstance(p, str) or _owns(p, _SCAN_OWNED) for p in scan_fields
     ):
         raise RecordError("the scan fields set a field the writer owns")
+    omitted = _omitted(omit)
     machine_uid = machine_id if machine_id is not None else _hex16(hardware_uuid)
     scan_uid = str(uuid.uuid4())
     shared = {
-        "disclosure": _disclosure(include, managed_include),
+        "disclosure": _disclosure(include, managed_include, omitted),
         "context": {"run_as": "user", "user_uid": _hex16(f"{hardware_uuid}:{user_id}")},
     }
     observed_at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(math.floor(now)))
@@ -188,7 +209,11 @@ def write_record(
     refused: list[str] = []
     size = 0
     for uid in sorted(agents):
-        text = _item_line(parts, uid, entries[uid], agents[uid], servers)
+        try:
+            fields = _without_evidence(agents[uid]) if "evidence" in omitted else agents[uid]
+        except RecursionError:
+            fields = None
+        text = _item_line(parts, uid, entries[uid], fields, servers)
         if (
             text is None
             or len(written) >= ITEM_LIMIT
