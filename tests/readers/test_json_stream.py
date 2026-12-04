@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import io
 import json
 import os
 from pathlib import Path
@@ -22,8 +23,9 @@ def test_read_json_file_streams_selected_keys_unbuffered_and_skips_values(
         (
             '{"\\u0066lag": true, "off": false, "mode": "ok", '
             f'"secret": "{marker}", "x": "y", "nums": [-1, 0, 9, 3.5e-1, true, false, null, [], {{}}], '
-            f'"maxnum": {"9" * 64}, "{"k" * 65}": "ignored", "{"a" * 62}\\nb": "ignored2", "arr": [[1]], "obj": {{"k": {{"v": 1}}}}}}'
-        ).encode("utf-8")
+            f'"maxnum": {"9" * 64}, "{"k" * 65}": "ignored", '
+            f'"{"a" * 62}\\nb": "ignored2", "arr": [[1]], "obj": {{"k": {{"v": 1}}}}}}'
+        ).encode()
     )
 
     real_loads = json.loads
@@ -31,7 +33,7 @@ def test_read_json_file_streams_selected_keys_unbuffered_and_skips_values(
     def guarded_loads(raw: object, *args: object, **kwargs: object) -> object:
         assert marker not in str(raw)
         assert "ignored" not in str(raw)
-        assert raw not in (b'"y"', b'"x"')
+        assert raw not in (b'"y"', b'"k"', b'"v"')
         return real_loads(raw, *args, **kwargs)  # type: ignore[arg-type]
 
     monkeypatch.setattr(json, "loads", guarded_loads)
@@ -174,7 +176,7 @@ def test_read_json_file_handles_oversized_dir_fifo_permission_and_non_path(
 @pytest.mark.happy
 def test_read_jsonl_file_streams_records_and_skips_blank_lines(tmp_path: Path) -> None:
     log = tmp_path / "session.jsonl"
-    log.write_bytes(b'{"k": true}\n  \r\n{"k": false}  \n{"k": true}')
+    log.write_bytes(b'{"k": true}\r\n  \r\n{"k": false}  \n{"k": true}')
     seen: list[bool] = []
 
     def on_record(stream: JsonStream) -> None:
@@ -213,3 +215,42 @@ def test_read_jsonl_file_rejects_bad_lines_non_regular_oversized_and_non_path(tm
     # BadJson is a ValueError subclass usable by callers
     with pytest.raises(BadJson):
         raise BadJson
+
+
+@pytest.mark.happy
+def test_JsonStream_ws_scan_string_read_bool_scan_object_scan_array_skip_value_finish_end_line_BadJson() -> None:
+    stream = JsonStream(io.BytesIO(b'  {"a": [true, false, "hi", 1]}\r\n'))
+    assert stream.ws() == 123
+    got: list[object] = []
+
+    def on_entry(k: str | None) -> None:
+        got.append(k)
+        stream.scan_array(lambda: got.append(stream.read_bool()) if stream.ws() in (116, 102) else stream.skip_value(1))
+
+    stream.scan_object(8, on_entry)
+    stream.end_line()
+    stream.finish()
+    assert got == ["a", True, False]
+
+    s2 = JsonStream(io.BytesIO(b'"ok"'))
+    assert s2.scan_string(4) == "ok"
+    assert isinstance(BadJson(), ValueError)
+
+
+@pytest.mark.unhappy
+def test_JsonStream_ws_scan_string_read_bool_scan_object_scan_array_skip_value_finish_end_line_BadJson_errors() -> None:
+    with pytest.raises(BadJson):
+        JsonStream(io.BytesIO(b"123")).scan_array(lambda: None)
+    with pytest.raises(BadJson):
+        JsonStream(io.BytesIO(b"123")).scan_object(4, lambda _k: None)
+    with pytest.raises(BadJson):
+        JsonStream(io.BytesIO(b"123")).scan_string(4)
+    with pytest.raises(BadJson):
+        JsonStream(io.BytesIO(b"123")).read_bool()
+    with pytest.raises(BadJson):
+        JsonStream(io.BytesIO(b"?")).skip_value(1)
+    with pytest.raises(BadJson):
+        JsonStream(io.BytesIO(b"x")).finish()
+    with pytest.raises(BadJson):
+        JsonStream(io.BytesIO(b"\rx")).end_line()
+    assert JsonStream(io.BytesIO(b"")).ws() == -1
