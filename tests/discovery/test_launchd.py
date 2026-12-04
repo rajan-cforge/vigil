@@ -3,6 +3,7 @@ from __future__ import annotations
 import os
 import plistlib
 from contextlib import contextmanager
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -33,6 +34,7 @@ def _entry(label: str) -> RegistryEntry:
         tier_reason="Offers a fixture agent.",
         tier_basis="vendor-documentation",
         tier_claims=("D1",),
+        paths=("{home}/fixture-package",),
         launchd_labels=(label,),
     )
 
@@ -84,6 +86,80 @@ def test_discover_does_not_treat_a_plist_filename_as_a_label(launch_roots: Roots
     (agent,) = discover((_entry(_USER_LABEL),), launch_roots)
 
     assert agent.installed == TriValue(Tri.NO)
+    assert not agent.launchd_programs
+
+
+@pytest.mark.unhappy
+@pytest.mark.parametrize("kind", ["app", "package", "built-in-feature"])
+def test_discover_launchd_absence_does_not_hide_an_unsearched_primary_location(launch_roots: Roots, kind: str) -> None:
+    entry = replace(
+        _entry(_USER_LABEL), install_kind=kind, paths=(), bundle_ids=("example.app",) if kind == "app" else ()
+    )
+
+    (agent,) = discover((entry,), launch_roots)
+
+    assert agent.installed.state == Tri.UNKNOWN
+    assert agent.installed.reason == "not-looked-at"
+    assert not agent.launchd_programs
+
+
+@pytest.mark.unhappy
+def test_discover_rejects_an_oversized_binary_launchd_plist_before_reading_selected_values(
+    launch_roots: Roots, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    program = launch_roots.home / "fixture-executable"
+    program.touch()
+    job = _plist(
+        launch_roots.system_launch_agents[0],
+        f"{_SYSTEM_LABEL}.plist",
+        Label=_SYSTEM_LABEL,
+        Program=str(program),
+        Padding=b"x" * 65536,
+    )
+    _guard_payload_reads(monkeypatch, job, str(program).encode())
+
+    (agent,) = discover((_entry(_SYSTEM_LABEL),), launch_roots)
+
+    assert agent.installed.state == Tri.UNKNOWN
+    assert agent.installed.reason == "unreadable"
+    assert not agent.launchd_programs
+
+
+@pytest.mark.happy
+@pytest.mark.parametrize(("letter", "length"), [("x", 4096), ("é", 2048)])
+def test_discover_accepts_binary_launchd_strings_at_the_limit(launch_roots: Roots, letter: str, length: int) -> None:
+    label = letter * length
+    program = launch_roots.home / "fixture-executable"
+    program.touch()
+    _plist(launch_roots.system_launch_agents[0], "at-limit.plist", Label=label, Program=str(program))
+
+    (agent,) = discover((replace(_entry(_SYSTEM_LABEL), launchd_labels=(label,)),), launch_roots)
+
+    assert agent.installed == TriValue(Tri.YES)
+    assert agent.launchd_programs == {label: str(program)}
+
+
+@pytest.mark.unhappy
+@pytest.mark.parametrize(("letter", "length", "encoding"), [("x", 4097, "ascii"), ("é", 2049, "utf-16be")])
+def test_discover_rejects_overlong_binary_launchd_strings_before_reading_them(
+    launch_roots: Roots, monkeypatch: pytest.MonkeyPatch, letter: str, length: int, encoding: str
+) -> None:
+    label = letter * length
+    program = launch_roots.home / "fixture-executable"
+    program.touch()
+    job = _plist(
+        launch_roots.system_launch_agents[0],
+        f"{_SYSTEM_LABEL}.plist",
+        Label=_SYSTEM_LABEL,
+        Program=str(program),
+        **{label: "invented metadata"},
+    )
+    _guard_payload_reads(monkeypatch, job, label.encode(encoding))
+
+    (agent,) = discover((_entry(_SYSTEM_LABEL),), launch_roots)
+
+    assert agent.installed.state == Tri.UNKNOWN
+    assert agent.installed.reason == "unreadable"
     assert not agent.launchd_programs
 
 
