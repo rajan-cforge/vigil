@@ -477,3 +477,52 @@ def test_validate_line_refuses_a_number_too_large_to_be_finite(product: Product)
     text = json.dumps(spec.example(1)).replace('"copies": {"value": 1', '"copies": {"value": 1e999', 1)
     assert "1e999" in text
     assert product.validate_line(text) == ["line: holds nan or infinity, which json does not allow"]
+
+
+# --- item_refused: the registry ids whose item lines the writer built but refused (scan record, line 1).
+@pytest.mark.happy
+@pytest.mark.parametrize("refused", [[], ["claude-code"], ["claude-code", "codex-cli", "example-agent"]])
+def test_validate_line_accepts_item_refused_as_a_sorted_list_of_registry_ids(product: Product, refused: list) -> None:
+    """item_refused is a plain sorted list of registry ids, [] when no item line was refused."""
+    line = spec.example(7)
+    line["item_refused"] = refused
+    assert product.validate_line(json.dumps(line)) == []
+
+
+@pytest.mark.unhappy
+@pytest.mark.parametrize(
+    ("refused", "expected"),
+    [
+        (["codex-cli", "claude-code"], "item_refused: a sorted list of registry ids without repeats"),
+        (["claude-code", "claude-code"], "item_refused: a sorted list of registry ids without repeats"),
+        (["Claude Code"], "item_refused[]: not of the documented shape"),
+        ([7], "item_refused[]: not of the documented shape"),
+        ("claude-code", "item_refused: a sorted list of registry ids without repeats"),
+        ({"value": []}, "item_refused: a sorted list of registry ids without repeats"),
+        (None, "item_refused: a sorted list of registry ids without repeats"),
+    ],
+    ids=["unsorted", "repeated", "not-an-id", "a-number", "a-string", "an-answer-object", "null"],
+)
+def test_validate_line_reports_item_refused_that_is_not_a_sorted_list_of_ids(
+    product: Product, refused: object, expected: str
+) -> None:
+    """Out of order, repeated, not an id, or not a plain list: each is reported."""
+    line = spec.example(7)
+    line["item_refused"] = refused
+    assert expected in product.validate_line(json.dumps(line))
+
+
+@pytest.mark.unhappy
+def test_validate_line_reports_a_scan_record_without_item_refused(product: Product) -> None:
+    """The scan record always carries item_refused, as [] when none was refused."""
+    line = spec.example(7)
+    line.pop("item_refused", None)
+    assert "item_refused: missing from the scan record" in product.validate_line(json.dumps(line))
+
+
+@pytest.mark.unhappy
+def test_validate_line_reports_item_refused_on_an_item_record(product: Product) -> None:
+    """item_refused belongs to the scan record only."""
+    line = spec.example(1)
+    line["item_refused"] = []
+    assert "item_refused: only on the scan record" in product.validate_line(json.dumps(line))
