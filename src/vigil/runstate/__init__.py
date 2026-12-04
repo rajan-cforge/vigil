@@ -74,6 +74,7 @@ class RunState:
     detail: str | None = None
     service_reason: str | None = None
     service_confirmed: bool = False
+    count_reason: str | None = None
 
     def __post_init__(self) -> None:
         if self.state not in ("running", "not-running", "unknown"):
@@ -106,12 +107,19 @@ def run_state_answers(state: RunState) -> dict[str, dict[str, object]]:
         },
     }
     if state.processes:
-        # Descendants have their own record field and do not count as direct matches.
-        answers["run.process_count"] = {
-            "value": sum(process.via != "parent" for process in state.processes),
-            "strength": state.strength,
-            "basis": list(_PROCESS_TABLE),
-        }
+        if state.count_reason is None:
+            # Descendants have their own record field and do not count as direct matches.
+            answers["run.process_count"] = {
+                "value": sum(process.via != "parent" for process in state.processes),
+                "strength": state.strength,
+                "basis": list(_PROCESS_TABLE),
+            }
+        else:
+            answers["run.process_count"] = {
+                "value": None,
+                "strength": "unknown",
+                "reason": state.count_reason,
+            }
         if state.service_reason is None:
             answers["run.as_background_service"] = {
                 "value": "yes" if state.service_confirmed or state.basis == _LAUNCHD else "no",
@@ -380,7 +388,10 @@ def compute_run_states(
     service_matches: set[str] = set()
     service_reasons = {agent_id: reason for agent_id, (reason, _) in service_doubts.items()}
     for pid in ambiguous:
-        service_reasons.update(dict.fromkeys(services.get(pid, ()), "shared-with-another-agent"))
+        for agent_id in services.get(pid, ()):
+            reason = "shared-with-another-agent"
+            service_reasons[agent_id] = reason
+            doubts.setdefault(agent_id, (reason, "launchd PID has ambiguous ownership"))
     for owner, process in direct.values():
         found[owner].append(process)
         if process.pid not in ambiguous and owner in services.get(process.pid, ()):
@@ -402,28 +413,31 @@ def compute_run_states(
     states = {}
     for agent in agents:
         matches = tuple(sorted(found[agent.id], key=lambda process: process.pid))
+        uncertainty = doubts.get(agent.id)
+        if uncertainty is None and unreadable:
+            uncertainty = ("unreadable", _count_reason(unreadable, "process", "read"))
+        elif uncertainty is None and opaque and agent.interpreter_hosted:
+            uncertainty = ("not-looked-at", _count_reason(opaque, "interpreter process", "classified"))
+
         if matches:
             basis = _LAUNCHD if any(process.via == "launchd" for process in matches) else _PROCESS_TABLE
             service_confirmed = agent.id in service_matches
+            service_reason = "unreadable" if launchd_pids is None else service_reasons.get(agent.id)
             states[agent.id] = RunState(
                 "running",
                 "exact",
                 basis,
                 processes=matches,
-                service_reason=None if service_confirmed else service_reasons.get(agent.id),
+                service_reason=None if service_confirmed else service_reason,
                 service_confirmed=service_confirmed,
+                count_reason=uncertainty[0] if uncertainty else None,
             )
             continue
 
         basis = _LAUNCHD if agent.launchd_programs else _PROCESS_TABLE
-        uncertainty = doubts.get(agent.id)
         if not anchors_by_agent[agent.id] and not agent.launchd_programs:
             detail = (agent.no_process_reason or "").strip() or "no process anchors or service programs were found"
             uncertainty = ("cannot-be-known-from-disk", detail)
-        elif uncertainty is None and unreadable:
-            uncertainty = ("unreadable", _count_reason(unreadable, "process", "read"))
-        elif uncertainty is None and opaque and agent.interpreter_hosted:
-            uncertainty = ("not-looked-at", _count_reason(opaque, "interpreter process", "classified"))
         if uncertainty is None:
             states[agent.id] = RunState("not-running", "exact", basis, processes=())
         else:
