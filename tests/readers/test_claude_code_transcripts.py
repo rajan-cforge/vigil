@@ -48,7 +48,7 @@ def test_read_claude_code_transcripts_absent_dir_gives_honest_absence(tmp_path: 
         "activity.window_days": 7,
         "activity.active_days": {"value": 0, "strength": "exact", "basis": ["transcript"]},
         "activity.tool_uses": {"value": {}, "strength": "exact", "basis": ["transcript"], "coverage": "complete"},
-        "run.ever_used": {"value": "no", "strength": "exact", "basis": ["transcript"]},
+        "run.ever_used": {"value": "no", "strength": "likely", "basis": ["transcript", "vendor-documentation"]},
         "credentials.used": {
             "value": [],
             "strength": "exact",
@@ -59,6 +59,18 @@ def test_read_claude_code_transcripts_absent_dir_gives_honest_absence(tmp_path: 
     }
     assert "run.last_active_on" not in result
 
+    # Existing empty projects directory with zero transcripts also yields likely (K25 30-day retention), never exact.
+    empty_dir = tmp_path / "empty-projects"
+    (empty_dir / "p1").mkdir(parents=True)
+    (empty_dir / "p1" / "empty.jsonl").write_text("", encoding="utf-8")
+    empty_res = read_claude_code_transcripts(transcripts_dir=empty_dir, observed_at=NOW)
+    assert empty_res["run.ever_used"] == {
+        "value": "no",
+        "strength": "likely",
+        "basis": ["transcript", "vendor-documentation"],
+    }
+    assert "run.last_active_on" not in empty_res
+
     record = example(4)
     record["activity"]["window_days"] = result["activity.window_days"]
     record["activity"]["active_days"] = result["activity.active_days"]
@@ -67,6 +79,34 @@ def test_read_claude_code_transcripts_absent_dir_gives_honest_absence(tmp_path: 
     record["run"].pop("last_active_on", None)
     record["credentials"]["used"] = result["credentials.used"]
     assert validate_line(json.dumps(record)) == []
+
+
+@pytest.mark.happy
+def test_read_claude_code_transcripts_live_session_unfinished_last_line_stays_complete(tmp_path: Path) -> None:
+    proj = tmp_path / "projects" / "open-session"
+    proj.mkdir(parents=True)
+    # Valid record followed by unfinished final line with NO trailing newline (open live session).
+    (proj / "live.jsonl").write_bytes(
+        b'{"type": "assistant", "timestamp": "2026-12-03T10:00:00Z", "message": {"content": '
+        b'[{"type": "tool_use", "id": "live-1", "name": "Bash", "input": {"command": "gh pr view"}}]}}\n'
+        b'{"type": "assistant", "timestamp": "2026-12-03T10:01'
+    )
+    res = read_claude_code_transcripts(transcripts_dir=tmp_path / "projects", observed_at=NOW)
+    assert res["activity.active_days"] == {"value": 1, "strength": "exact", "basis": ["transcript"]}
+    assert res["activity.tool_uses"] == {
+        "value": {"shell": 1},
+        "strength": "exact",
+        "basis": ["transcript"],
+        "coverage": "complete",
+    }
+    assert res["run.last_active_on"] == {"value": "2026-12-03", "strength": "exact", "basis": ["transcript"]}
+    assert res["credentials.used"] == {
+        "value": [{"kind": "github-cli-login", "count": 1, "how": "default-use"}],
+        "strength": "likely",
+        "basis": ["transcript"],
+        "coverage": "complete",
+        "window_days": 7,
+    }
 
 
 @pytest.mark.happy
