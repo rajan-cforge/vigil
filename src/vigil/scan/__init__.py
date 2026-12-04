@@ -39,6 +39,8 @@ SCAN_ANSWERS_NOT_YET_READ = ("machine.management", "scan_coverage.full_disk_acce
 SCAN_ANSWERS_NOT_YET_READ += ("unattributed_runtime_processes", "unrecognised")
 """Scan-record answers no package produces yet."""
 _SETTINGS_FIELDS = ("permissions.agent.rule_sets", "permissions.agent.widest_configured")
+ACTIVITY_WINDOW_DAYS = 7
+"""The activity window is always 7 days (record format, Agent record, 'activity')."""
 
 
 class ScanError(Exception):
@@ -86,10 +88,11 @@ def _discover(roots: Roots, readers: dict[str, dict]) -> tuple[Agent, ...] | Non
 
 def _run_states(machine: Mapping, installed: list[Agent], readers: dict[str, dict]) -> dict[str, dict]:
     launchd = machine.get("launchd_pids")
+    snapshot = _snapshot(machine.get("processes"))
     try:
         states = compute_run_states(
             installed,
-            _snapshot(machine.get("processes")),
+            snapshot,
             launchd if isinstance(launchd, Mapping) else None,
             self_pid=_whole(machine.get("self_pid")),
             uid=_whole(machine.get("user_id")),
@@ -98,14 +101,30 @@ def _run_states(machine: Mapping, installed: list[Agent], readers: dict[str, dic
     except Exception:  # noqa: BLE001 - a package that raises is a failed reader; the scan goes on.
         readers["processes"] = dict(_FAILED)
         return {agent.id: {"run.running": _unknown("unreadable")} for agent in installed}
-    readers["processes"] = dict(_RAN)
+    readers["processes"] = dict(_RAN) if snapshot is not None else dict(_FAILED)
+    return answers
+
+
+def _managed_not_looked_at(answers: dict[str, dict]) -> dict[str, dict]:
+    """Mark the rule sets and their roll-up partial for a managed scope that was not looked at."""
+    for field in _SETTINGS_FIELDS:
+        answer = answers.get(field)
+        if isinstance(answer, dict) and answer.get("strength") != "unknown":
+            answer["coverage"] = "partial"
+            answer["missing"] = sorted({*answer.get("missing", []), "not-looked-at"})
     return answers
 
 
 def _settings(machine: Mapping, roots: Roots, readers: dict[str, dict]) -> dict[str, dict]:
+    managed = machine.get("claude_code_managed_settings")
+    supplied = isinstance(managed, Path)
+    if not supplied:
+        # The reader needs a path. One inside a folder that does not exist is read as absent, with no drop-ins,
+        # and the managed scope is then marked not looked at below, so its absence is never taken as a fact.
+        managed = roots.home / ".vigil-managed-settings-not-supplied" / "managed-settings.json"
     try:
         answers = read_claude_code_rules(
-            managed_path=machine.get("claude_code_managed_settings"),
+            managed_path=managed,
             user_path=roots.home / USER_SETTINGS_RELPATH,
             home=roots.home,
             project_dirs=machine.get("project_dirs"),
@@ -114,7 +133,7 @@ def _settings(machine: Mapping, roots: Roots, readers: dict[str, dict]) -> dict[
         readers["agent-settings"] = dict(_FAILED)
         return {field: _unknown("unreadable") for field in _SETTINGS_FIELDS}
     readers["agent-settings"] = dict(_RAN)
-    return dict(answers)
+    return dict(answers) if supplied else _managed_not_looked_at(dict(answers))
 
 
 def _item_fields(entry: RegistryEntry, agent: Agent, found: dict[str, object]) -> dict[str, object]:
@@ -126,6 +145,8 @@ def _item_fields(entry: RegistryEntry, agent: Agent, found: dict[str, object]) -
     if isinstance(agent.version, str) and _VERSION.fullmatch(agent.version):
         fields["ai_agent.version"] = agent.version
     fields.update(found)
+    if entry.tier == TIER_AGENT:
+        fields["activity.window_days"] = ACTIVITY_WINDOW_DAYS
     always = ALWAYS_WRITTEN_ITEM + (ALWAYS_WRITTEN_AGENT if entry.tier == TIER_AGENT else ())
     for path in always:
         fields.setdefault(path, _unknown("no-reader"))
