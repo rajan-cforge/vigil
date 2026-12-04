@@ -20,8 +20,10 @@ def _unknown(reason: str) -> dict[str, object]:
 
 def _key(path: Path, cipher: bytes, *, wrap: int = 19) -> int:
     header = _MAGIC + len(cipher).to_bytes(4, "big") + cipher
-    # Only this fixture has a body. Its bytes are invented and guarded against reads.
-    data = base64.b64encode(header + b"\x00\x00\x00\x04none" + b"fixture body" * 100)
+    # Construct the fixture body at runtime. It contains no key material.
+    kdf = b"none" if cipher == b"none" else b"bcrypt"
+    body = len(kdf).to_bytes(4, "big") + kdf + bytes(range(256))
+    data = base64.b64encode(header + body)
     protected = (len(header) * 8 + 5) // 6
     wraps_before = (protected - 1) // wrap
     path.write_bytes(_BEGIN + b"\n".join(data[i : i + wrap] for i in range(0, len(data), wrap)))
@@ -36,6 +38,7 @@ def _guard_reads(monkeypatch: pytest.MonkeyPatch, limit: int) -> None:
             self.source = source
 
         def read(self, length):
+            assert length == 1
             assert self.source.tell() + length <= limit
             return self.source.read(length)
 
