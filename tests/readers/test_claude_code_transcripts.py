@@ -352,7 +352,7 @@ def test_read_claude_code_transcripts_handles_symlinks_fifo_oversize_permissions
     assert file_res["run.last_active_on"] == unknown_unr
     assert file_res["credentials.used"] == unknown_unr
 
-    # Mixed gaps inside projects dir: symlinked project, symlinked file, FIFO, oversized file, plain file in projects_dir
+    # Mixed gaps: symlinked project/file, FIFO, oversized file, plain file in projects_dir
     mix = tmp_path / "mix-projects"
     (mix / "p1").mkdir(parents=True)
     (mix / "plain-file").write_text("x", encoding="utf-8")
@@ -417,3 +417,20 @@ def test_read_claude_code_transcripts_handles_symlinks_fifo_oversize_permissions
     monkeypatch.setattr(Path, "lstat", deny_sub_lstat)
     assert read_claude_code_transcripts(transcripts_dir=perm, observed_at=NOW)["run.ever_used"] == unknown_unr
     monkeypatch.setattr(Path, "lstat", real_lstat)
+
+    # PermissionError on project subdir iterdir
+    def deny_proj_iterdir(self: Path):
+        if self == perm / "p1":
+            raise PermissionError("denied")
+        return real_iterdir(self)
+
+    monkeypatch.setattr(Path, "iterdir", deny_proj_iterdir)
+    assert read_claude_code_transcripts(transcripts_dir=perm, observed_at=NOW)["run.ever_used"] == unknown_unr
+    monkeypatch.setattr(Path, "iterdir", real_iterdir)
+
+    # Activity record with no valid timestamp -> ever_used=yes, last_active_on=unknown(unreadable)
+    no_ts = tmp_path / "no-ts-projects"
+    _write_jsonl(no_ts / "p1" / "s1.jsonl", [{"type": "user", "message": {"content": "hi"}}])
+    no_ts_res = read_claude_code_transcripts(transcripts_dir=no_ts, observed_at=NOW)
+    assert no_ts_res["run.ever_used"] == {"value": "yes", "strength": "exact", "basis": ["transcript"]}
+    assert no_ts_res["run.last_active_on"] == unknown_unr
