@@ -402,3 +402,26 @@ def test_load_claude_code_plugin_index_and_read_claude_code_plugins_PluginIndex_
     cap_res = read_claude_code_plugins(load_claude_code_plugin_index(cap_dir), {"pc@m": True}, max_bytes=160)
     assert cap_res.server_missing == frozenset({"unreadable"})
     assert cap_res.hook_missing == frozenset({"unreadable"})
+
+    # Unsearchable (mode 000) skill folder, symlinked SKILL.md, and directory SKILL.md never raise and record gaps.
+    sk_dir = tmp_path / "sk-gaps"
+    p_sk = sk_dir / "cache" / "m" / "psk" / "1"
+    good_sk = p_sk / "skills" / "good"
+    good_sk.mkdir(parents=True)
+    (good_sk / "SKILL.md").write_text("# good", encoding="utf-8")
+    locked_sk = p_sk / "skills" / "locked"
+    locked_sk.mkdir()
+    (locked_sk / "SKILL.md").write_text("# locked", encoding="utf-8")
+    sym_sk = p_sk / "skills" / "sym"
+    sym_sk.mkdir()
+    (sym_sk / "SKILL.md").symlink_to(good_sk / "SKILL.md")
+    dir_sk = p_sk / "skills" / "sub" / "SKILL.md"
+    dir_sk.mkdir(parents=True)
+    _write_json(sk_dir / "installed_plugins.json", {"plugins": {"psk@m": [{"installPath": str(p_sk)}]}})
+    locked_sk.chmod(0o000)
+    try:
+        sk_res = read_claude_code_plugins(load_claude_code_plugin_index(sk_dir), {"psk@m": True})
+    finally:
+        locked_sk.chmod(0o755)
+    assert sk_res.provides["skills"] == 1
+    assert sk_res.plugin_missing == frozenset({"not-looked-at", "unreadable"})
