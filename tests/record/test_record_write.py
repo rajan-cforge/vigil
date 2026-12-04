@@ -707,3 +707,20 @@ def test_write_record_still_names_a_failed_write_when_the_partial_cannot_be_remo
         _write(product, tmp_path, [_agent(2)])
     assert str(refused.value) == "the record file could not be written"
     assert refused.value.__cause__ is None and refused.value.__suppress_context__
+
+
+@pytest.mark.happy
+def test_record_error_is_an_exception_that_keeps_its_message(product: Product) -> None:
+    """RecordError is an Exception; its text is the refusal it was given."""
+    error = product.error("the scan record failed validation")
+    assert isinstance(error, Exception) and str(error) == "the scan record failed validation"
+
+
+@pytest.mark.unhappy
+def test_record_error_from_the_writer_carries_no_chained_os_error(
+    product: Product, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A RecordError raised over an OSError hides it, so the OSError's path text cannot travel with it."""
+    with pytest.raises(product.error) as refused:
+        _write(product, tmp_path / "missing", [_agent(2)])
+    assert refused.value.__cause__ is None and refused.value.__suppress_context__
