@@ -1,0 +1,230 @@
+"""Build the record lines from findings, check each with validate_line, and write the file atomically.
+
+docs/record-format.md, "The file", "Every line" and "Identifiers". The writer takes the machine mapping (hardware
+UUID, user id, clock and registry) and, per agent, a mapping from record field path to answer object. It never reads
+the machine. A line it cannot write, or that fails validate_line, is not written: its registry id is named in the
+scan record's item_refused. A RecordError refuses the whole file; its message never repeats a value it was given.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import math
+import os
+import re
+import time
+import uuid
+from collections.abc import Mapping, Sequence
+from pathlib import Path
+
+from vigil.record.validate import validate_line
+from vigil.record.vocab import in_vocabulary
+
+FORMAT = "vigil.record/1.0"
+ITEM_LIMIT = 500
+FILE_BYTES = 16 * 1024 * 1024
+SCAN_LINE_RESERVE = 64 * 1024
+"""Bytes kept back for the scan record, which is built last and written first."""
+
+_HARDWARE_UUID = re.compile(r"[0-9A-F]{8}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{12}")
+_MACHINE_ID = re.compile(r"[A-Za-z0-9-]{8,64}")
+_ITEM_OWNED = frozenset({"format", "record_type", "observed_at", "scan", "machine", "disclosure", "context"})
+_ITEM_OWNED |= {"tier_reason", "flags", "ai_agent.name", "ai_agent.uid", "ai_agent.type_id", "ai_agent.type"}
+_SCAN_OWNED = frozenset({"format", "record_type", "observed_at", "scan.uid", "machine.uid", "disclosure", "context"})
+_SCAN_OWNED |= {"scan.registry_version", "item_count", "item_refused"}
+
+
+class RecordError(Exception):
+    """The whole record file is refused. The message names what was refused, never a value."""
+
+
+def _hex16(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]
+
+
+def _whole(number: object) -> bool:
+    return type(number) is int and number >= 0
+
+
+def _seconds(number: object) -> bool:
+    return type(number) in (int, float) and math.isfinite(number) and number >= 0
+
+
+def instance_uid(hardware_uuid: str, pid: int, start: float) -> str:
+    """Return hex16(U:pid:start), start rounded down to the whole second ('Identifiers')."""
+    if not (isinstance(hardware_uuid, str) and _HARDWARE_UUID.fullmatch(hardware_uuid)):
+        raise ValueError("instance_uid: the hardware UUID is not in the form macOS prints")
+    if not _whole(pid) or not _seconds(start):
+        raise ValueError("instance_uid: pid and start are whole numbers of zero or more")
+    return _hex16(f"{hardware_uuid}:{pid}:{math.floor(start)}")
+
+
+def _owns(path: str, owned: frozenset[str]) -> bool:
+    return any(path == name or path.startswith(f"{name}.") or name.startswith(f"{path}.") for name in owned)
+
+
+def _place(line: dict, path: object, value: object) -> bool:
+    """Put a value at a dotted path; False when the path is not text or runs into a value already placed."""
+    if not isinstance(path, str) or not all(path.split(".")):
+        return False
+    *parents, key = path.split(".")
+    node = line
+    for part in parents:
+        node = node.setdefault(part, {})
+        if not isinstance(node, dict):
+            return False
+    if key in node:
+        return False
+    node[key] = value
+    return True
+
+
+def _text(line: dict) -> str | None:
+    """Serialise one line, or None when json cannot write it as standard JSON."""
+    try:
+        return json.dumps(line, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
+    except (TypeError, ValueError, RecursionError):
+        return None
+
+
+def _check_machine(machine: object) -> tuple[str, int, float, str, Mapping[str, Mapping]]:
+    if not isinstance(machine, Mapping):
+        raise RecordError("the machine mapping is not a mapping")
+    hardware_uuid, user_id, now = machine.get("hardware_uuid"), machine.get("user_id"), machine.get("now")
+    if not (isinstance(hardware_uuid, str) and _HARDWARE_UUID.fullmatch(hardware_uuid)):
+        raise RecordError("the hardware UUID is not in the form macOS prints")
+    if not _whole(user_id):
+        raise RecordError("the user id is not a whole number of zero or more")
+    if not _seconds(now):
+        raise RecordError("the scan start time is not a finite number of seconds")
+    registry = machine.get("registry")
+    version = registry.get("version") if isinstance(registry, Mapping) else None
+    entries = registry.get("entries") if isinstance(registry, Mapping) else None
+    if not isinstance(version, str) or not isinstance(entries, Mapping):
+        raise RecordError("the registry is not a mapping with a version and its entries")
+    return hardware_uuid, user_id, now, version, entries
+
+
+def _disclosure(include: object, managed_include: object) -> dict[str, object]:
+    names, source = (
+        (managed_include, "managed-preferences") if managed_include is not None else (include, "command-line")
+    )
+    if isinstance(names, str) or not isinstance(names, Sequence):
+        raise RecordError("an include list is not a list of names")
+    if not all(in_vocabulary("disclosure.included", name) for name in names):
+        raise RecordError("an include name is not one the record format lists")
+    if source == "command-line" and not names:
+        source = "default"
+    return {"included": sorted(set(names)), "source": source}
+
+
+def _common(record_type: str, observed_at: str, scan_uid: str, machine_uid: str, shared: dict) -> dict:
+    return {
+        "format": FORMAT,
+        "record_type": record_type,
+        "observed_at": observed_at,
+        "scan": {"uid": scan_uid},
+        "machine": {"uid": machine_uid},
+        **json.loads(json.dumps(shared)),
+    }
+
+
+def _item_line(common: dict, uid: str, entry: object, fields: object) -> str | None:
+    """Build and check one item line; None when it cannot be written or fails validate_line."""
+    if not isinstance(entry, Mapping) or not isinstance(fields, Mapping):
+        return None
+    flags = entry.get("flags")
+    line = {
+        **common,
+        "record_type": entry.get("record_type"),
+        "ai_agent": {"name": entry.get("name"), "uid": uid, "type_id": entry.get("type_id"), "type": entry.get("type")},
+        "tier_reason": entry.get("tier_reason"),
+        "flags": [{"value": f, "strength": "exact", "basis": ["registry"]} for f in flags]
+        if isinstance(flags, list)
+        else flags,
+    }
+    for path, value in fields.items():
+        if not isinstance(path, str) or _owns(path, _ITEM_OWNED) or not _place(line, path, value):
+            return None
+    text = _text(line)
+    return text if text is not None and validate_line(text) == [] else None
+
+
+def write_record(
+    machine: Mapping[str, object],
+    scan_fields: Mapping[str, object],
+    agents: Mapping[str, Mapping[str, object]],
+    out_dir: Path,
+    *,
+    include: Sequence[str] = (),
+    managed_include: Sequence[str] | None = None,
+    machine_id: str | None = None,
+) -> Path:
+    """Write one record file: the scan record, then one checked line per agent; return its path."""
+    hardware_uuid, user_id, now, registry_version, entries = _check_machine(machine)
+    if machine_id is not None and not (isinstance(machine_id, str) and _MACHINE_ID.fullmatch(machine_id)):
+        raise RecordError("--machine-id is not of the documented shape")
+    if not isinstance(agents, Mapping) or any(uid not in entries for uid in agents):
+        raise RecordError("an agent was given that the registry does not know")
+    if not isinstance(scan_fields, Mapping) or any(
+        not isinstance(p, str) or _owns(p, _SCAN_OWNED) for p in scan_fields
+    ):
+        raise RecordError("the scan fields set a field the writer owns")
+    machine_uid = machine_id if machine_id is not None else _hex16(hardware_uuid)
+    scan_uid = str(uuid.uuid4())
+    shared = {
+        "disclosure": _disclosure(include, managed_include),
+        "context": {"run_as": "user", "user_uid": _hex16(f"{hardware_uuid}:{user_id}")},
+    }
+    observed_at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(math.floor(now)))
+    common = _common("agent", observed_at, scan_uid, machine_uid, shared)
+
+    written: list[str] = []
+    refused: list[str] = []
+    size = 0
+    for uid in sorted(agents):
+        text = _item_line(common, uid, entries[uid], agents[uid])
+        if (
+            text is None
+            or len(written) >= ITEM_LIMIT
+            or size + len(text.encode("utf-8")) + 1 > FILE_BYTES - SCAN_LINE_RESERVE
+        ):
+            refused.append(uid)
+            continue
+        written.append(text)
+        size += len(text.encode("utf-8")) + 1
+
+    scan_line = _common("scan", observed_at, scan_uid, machine_uid, shared)
+    scan_line["scan"]["registry_version"] = registry_version
+    for path, value in scan_fields.items():
+        if not _place(scan_line, path, value):
+            raise RecordError("the scan fields cannot be placed in the scan record")
+    scan_line["item_count"] = len(written)
+    scan_line["item_refused"] = sorted(refused)
+    scan_text = _text(scan_line)
+    if scan_text is None or validate_line(scan_text) != [] or len(scan_text.encode("utf-8")) > SCAN_LINE_RESERVE:
+        raise RecordError("the scan record failed validation")
+    return _write_atomically(Path(out_dir), f"vigil-{machine_uid}-{scan_uid}.jsonl", [scan_text, *written])
+
+
+def _write_atomically(out_dir: Path, name: str, lines: list[str]) -> Path:
+    """Write .<name>.partial, created new with mode 600, flush it to disk, then rename it."""
+    final, partial = out_dir / name, out_dir / f".{name}.partial"
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        descriptor = os.open(partial, flags, 0o600)
+    except FileExistsError:
+        raise RecordError("a partial record file is already in the output folder") from None
+    except OSError:
+        raise RecordError("the output folder cannot be written") from None
+    try:
+        with os.fdopen(descriptor, "wb") as handle:
+            handle.write("".join(f"{line}\n" for line in lines).encode("utf-8"))
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(partial, final)
+    except OSError:
+        partial.unlink(missing_ok=True)
+        raise RecordError("the record file could not be written") from None
+    return final
