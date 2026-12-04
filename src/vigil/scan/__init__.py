@@ -1,0 +1,202 @@
+"""Run one scan: discovery, run-state and the readers, then write the record file through vigil.record.
+
+The scan reads nothing itself. Every location and snapshot comes from the caller's machine mapping, and each
+package is called on its own: one that raises is recorded as a failed reader and the fields it feeds are unknown,
+while the rest of the scan goes on. A field the record always carries that no reader supplies is unknown with reason
+no-reader. A machine fact of the wrong shape is left out rather than losing the file.
+"""
+
+from __future__ import annotations
+
+import re
+import time
+from collections.abc import Mapping, Sequence
+from pathlib import Path
+
+from vigil.discovery import Roots, discover
+from vigil.readers.claude_code import USER_SETTINGS_RELPATH, read_claude_code_rules
+from vigil.record import RecordError, write_record
+from vigil.registry import KNOWN_AGENTS, REGISTRY_VERSION, TIER_AGENT, Agent, RegistryEntry, Tri
+from vigil.runstate import ProcessInfo, compute_run_states, run_state_answers
+
+_VERSION = re.compile(r"[A-Za-z0-9][A-Za-z0-9._+-]{0,63}")
+_ARCHES = ("arm64", "x86_64")
+_TYPE_CAPTIONS = {0: "Unknown", 1: "Native"}
+_ALWAYS_ON = ("app", "native-program", "package")
+_RAN = {"state": "ran"}
+_FAILED = {"state": "failed", "reason": "unreadable"}
+_NOT_LOOKED_AT = {"state": "skipped", "reason": "not-looked-at"}
+
+ALWAYS_WRITTEN_ITEM = ("enabled", "install.kind", "install.state", "install.identifier", "run.running")
+ALWAYS_WRITTEN_ITEM += ("exposure.listening",)
+"""Fields every item record carries (record format, 'Which fields are written')."""
+ALWAYS_WRITTEN_AGENT = ("install.source", "install.versions_on_disk", "install.copies", "run.instances")
+ALWAYS_WRITTEN_AGENT += ("run.last_active_on", "run.ever_used", "permissions.agent.managed_settings")
+ALWAYS_WRITTEN_AGENT += ("credentials.in_reach", "credentials.used", "connections.remote_relay")
+ALWAYS_WRITTEN_AGENT += ("connections.account_connectors", "activity.tool_uses")
+"""Fields every agent record carries besides."""
+SCAN_ANSWERS_NOT_YET_READ = ("machine.management", "scan_coverage.full_disk_access", "unreadable_processes")
+SCAN_ANSWERS_NOT_YET_READ += ("unattributed_runtime_processes", "unrecognised")
+"""Scan-record answers no package produces yet."""
+_SETTINGS_FIELDS = ("permissions.agent.rule_sets", "permissions.agent.widest_configured")
+
+
+class ScanError(Exception):
+    """The scan cannot run or its file cannot be written. The message never repeats a value it was given."""
+
+
+def _unknown(reason: str) -> dict[str, object]:
+    return {"value": None, "strength": "unknown", "reason": reason}
+
+
+def _registry_mapping() -> dict[str, object]:
+    entries = {
+        entry.slug: {
+            "name": entry.name,
+            "record_type": "agent" if entry.tier == TIER_AGENT else "ai_app",
+            "tier_reason": entry.tier_reason,
+            "type_id": entry.ocsf_type_id,
+            "type": _TYPE_CAPTIONS.get(entry.ocsf_type_id),
+            "flags": list(entry.flags),
+        }
+        for entry in KNOWN_AGENTS
+    }
+    return {"version": REGISTRY_VERSION, "entries": entries}
+
+
+def _snapshot(processes: object) -> tuple[ProcessInfo, ...] | None:
+    if isinstance(processes, list | tuple) and all(isinstance(process, ProcessInfo) for process in processes):
+        return tuple(processes)
+    return None
+
+
+def _whole(number: object) -> int | None:
+    return number if type(number) is int and number >= 0 else None
+
+
+def _discover(roots: Roots, readers: dict[str, dict]) -> tuple[Agent, ...] | None:
+    try:
+        agents = tuple(discover(KNOWN_AGENTS, roots))
+    except Exception:  # noqa: BLE001 - a package that raises is a failed reader; the scan goes on.
+        readers["install-identity"] = dict(_FAILED)
+        return None
+    readers["install-identity"] = dict(_RAN)
+    return agents
+
+
+def _run_states(machine: Mapping, installed: list[Agent], readers: dict[str, dict]) -> dict[str, dict]:
+    launchd = machine.get("launchd_pids")
+    try:
+        states = compute_run_states(
+            installed,
+            _snapshot(machine.get("processes")),
+            launchd if isinstance(launchd, Mapping) else None,
+            self_pid=_whole(machine.get("self_pid")),
+            uid=_whole(machine.get("user_id")),
+        )
+        answers = {agent.id: run_state_answers(states[agent.id]) for agent in installed}
+    except Exception:  # noqa: BLE001 - a package that raises is a failed reader; the scan goes on.
+        readers["processes"] = dict(_FAILED)
+        return {agent.id: {"run.running": _unknown("unreadable")} for agent in installed}
+    readers["processes"] = dict(_RAN)
+    return answers
+
+
+def _settings(machine: Mapping, roots: Roots, readers: dict[str, dict]) -> dict[str, dict]:
+    try:
+        answers = read_claude_code_rules(
+            managed_path=machine.get("claude_code_managed_settings"),
+            user_path=roots.home / USER_SETTINGS_RELPATH,
+            home=roots.home,
+            project_dirs=machine.get("project_dirs"),
+        )
+    except Exception:  # noqa: BLE001 - a package that raises is a failed reader; the scan goes on.
+        readers["agent-settings"] = dict(_FAILED)
+        return {field: _unknown("unreadable") for field in _SETTINGS_FIELDS}
+    readers["agent-settings"] = dict(_RAN)
+    return dict(answers)
+
+
+def _item_fields(entry: RegistryEntry, agent: Agent, found: dict[str, object]) -> dict[str, object]:
+    fields: dict[str, object] = {
+        "install.kind": {"value": entry.install_kind, "strength": "exact", "basis": ["registry"]}
+    }
+    if entry.install_kind in _ALWAYS_ON:
+        fields["enabled"] = {"value": "yes", "strength": "exact", "basis": ["registry"]}
+    if isinstance(agent.version, str) and _VERSION.fullmatch(agent.version):
+        fields["ai_agent.version"] = agent.version
+    fields.update(found)
+    always = ALWAYS_WRITTEN_ITEM + (ALWAYS_WRITTEN_AGENT if entry.tier == TIER_AGENT else ())
+    for path in always:
+        fields.setdefault(path, _unknown("no-reader"))
+    return fields
+
+
+def _not_installed(agents: tuple[Agent, ...] | None) -> dict[str, object]:
+    if agents is None:
+        return _unknown("unreadable")
+    absent = sorted(agent.id for agent in agents if agent.installed.state is Tri.NO)
+    unsettled = sorted({agent.installed.reason for agent in agents if agent.installed.state is Tri.UNKNOWN})
+    answer: dict[str, object] = {"value": absent, "strength": "exact", "basis": ["file-metadata"]}
+    answer["coverage"] = "partial" if unsettled else "complete"
+    if unsettled:
+        answer["missing"] = unsettled
+    return answer
+
+
+def _scan_fields(machine: Mapping, agents: tuple[Agent, ...] | None, readers: dict, seconds: int) -> dict:
+    fields: dict[str, object] = {"scan.duration_seconds": seconds, "machine.os": "macOS"}
+    tool_version, os_version, arch = machine.get("tool_version"), machine.get("os_version"), machine.get("arch")
+    if isinstance(tool_version, str) and _VERSION.fullmatch(tool_version):
+        fields["scan.tool_version"] = tool_version
+    if isinstance(os_version, str) and _VERSION.fullmatch(os_version):
+        fields["machine.os_version"] = os_version
+    if arch in _ARCHES:
+        fields["machine.arch"] = arch
+    fields["scan_coverage.readers"] = readers
+    fields["not_installed"] = _not_installed(agents)
+    for path in SCAN_ANSWERS_NOT_YET_READ:
+        fields[path] = _unknown("no-reader")
+    return fields
+
+
+def write_scan(
+    machine: Mapping[str, object],
+    out_dir: Path,
+    *,
+    include: Sequence[str] = (),
+    managed_include: Sequence[str] | None = None,
+    machine_id: str | None = None,
+) -> Path:
+    """Run discovery, run-state and the readers on the caller's machine mapping and write one record file."""
+    started = time.monotonic()
+    roots = machine.get("roots") if isinstance(machine, Mapping) else None
+    if not isinstance(roots, Roots):
+        raise ScanError("the machine mapping does not give the discovery roots")
+    readers: dict[str, dict] = {}
+    agents = _discover(roots, readers)
+    installed = [agent for agent in agents or () if agent.installed.state is Tri.YES]
+    found: dict[str, dict[str, object]] = {agent.id: {} for agent in installed}
+    for uid, answers in _run_states(machine, installed, readers).items():
+        found[uid].update(answers)
+    if "claude-code" in found:
+        found["claude-code"].update(_settings(machine, roots, readers))
+    else:
+        readers["agent-settings"] = dict(_NOT_LOOKED_AT)
+    entries = {entry.slug: entry for entry in KNOWN_AGENTS}
+    agent_fields = {agent.id: _item_fields(entries[agent.id], agent, found[agent.id]) for agent in installed}
+    seconds = max(0, int(time.monotonic() - started))
+    record_machine = {key: machine.get(key) for key in ("hardware_uuid", "user_id", "now")}
+    record_machine["registry"] = _registry_mapping()
+    try:
+        return write_record(
+            record_machine,
+            _scan_fields(machine, agents, readers, seconds),
+            agent_fields,
+            out_dir,
+            include=include,
+            managed_include=managed_include,
+            machine_id=machine_id,
+        )
+    except RecordError as refused:
+        raise ScanError(str(refused)) from None
