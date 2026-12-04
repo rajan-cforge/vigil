@@ -91,8 +91,8 @@ def _classify_ag_rule_chars(chars: Iterator[str], home: Path | None) -> str:
         if action in ("command", "unsandboxed"):
             return classify_shell_rule_stream(inner, unrestricted=_UNRESTRICTED_TARGETS)
         if action in ("read_file", "write_file"):
-            return classify_file_rule_stream(inner, home=home)
-        return classify_mcp_rule_stream(inner)
+            return classify_file_rule_stream(inner, home=home, allow_single_slash_root=True)
+        return classify_mcp_rule_stream(inner, allow_colon_sep=True)
     except _NoCloseParen:
         return "ungrouped"
 
