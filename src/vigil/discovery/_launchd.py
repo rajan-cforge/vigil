@@ -8,6 +8,8 @@ from typing import BinaryIO
 
 _TRAILER = struct.Struct(">6xBBQQQ")
 _METADATA_KEYS = {"Label", "Program"}
+_PLIST_MAX_BYTES = 65_536
+_STRING_MAX_BYTES = 4_096
 _XML_DECLARATION = b'<?xml version="1.0" encoding="UTF-8"?>'
 _XML_DOCTYPE = b'<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">'
 _XML_TAGS = (
@@ -43,6 +45,8 @@ class _BinaryPlist:
     def __init__(self, source: BinaryIO) -> None:
         self.source = source
         self.size = source.seek(0, 2)
+        if self.size > _PLIST_MAX_BYTES:
+            raise ValueError("binary launchd plist exceeds the size limit")
         end = self.size - _TRAILER.size
         self.offset_width, self.ref_width, self.count, self.root, self.table = _TRAILER.unpack(
             _read_at(source, end, _TRAILER.size, self.size)
@@ -78,10 +82,13 @@ class _BinaryPlist:
 
     def _string(self, reference: int) -> str:
         kind, count, start = self._object(reference)
+        size = count * 2 if kind == 6 else count
+        if size > _STRING_MAX_BYTES:
+            raise ValueError("binary launchd metadata exceeds the string limit")
         if kind == 5:
-            return _read_at(self.source, start, count, self.table).decode("ascii")
+            return _read_at(self.source, start, size, self.table).decode("ascii")
         if kind == 6:
-            return _read_at(self.source, start, count * 2, self.table).decode("utf-16be")
+            return _read_at(self.source, start, size, self.table).decode("utf-16be")
         raise ValueError("expected a plist string")
 
     def metadata(self, labels: set[str]) -> tuple[str, str | None]:
@@ -132,7 +139,7 @@ def _xml_tag(source: BinaryIO, first: bytes = b"") -> bytes:
 
 def _xml_string(source: BinaryIO, closing: bytes) -> str:
     text = bytearray()
-    while len(text) <= 4096:
+    while len(text) <= _STRING_MAX_BYTES:
         char = source.read(1)
         if not char:
             raise ValueError("truncated XML launchd metadata")
@@ -148,7 +155,7 @@ def _xml_string(source: BinaryIO, closing: bytes) -> str:
 
 
 def _xml_metadata(source: BinaryIO, labels: set[str]) -> tuple[str, str | None]:
-    if source.seek(0, 2) > 65536:
+    if source.seek(0, 2) > _PLIST_MAX_BYTES:
         raise _MetadataNotRead("XML plist exceeds the metadata read limit")
     source.seek(0)
     tag = _xml_tag(source)
