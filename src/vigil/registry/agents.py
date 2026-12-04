@@ -208,5 +208,18 @@ KNOWN_AGENTS: tuple[RegistryEntry, ...] = (
         publisher=PUBLISHER_VERIFIED,
         publisher_source=_CODEXBAR_TEAM_SOURCE,
     ),
+    RegistryEntry(
+        # AG1: the installer's default binary. ~/.gemini is shared with Gemini CLI and anchors nothing. The
+        # Antigravity app and IDE stay out of version 1: no Team ID or bundle ID has been read from a signature.
+        slug="antigravity-cli",
+        name="Antigravity CLI",
+        install_kind="native-program",
+        paths=("{home}/.local/bin/agy",),
+        tier=TIER_AGENT,
+        tier_reason="Runs terminal commands; always-proceed runs them without prompting, and allow rules can too.",
+        tier_basis=BASIS_VENDOR,
+        tier_claims=("AG3", "AG4"),
+        ocsf_type_id=OCSF_NATIVE,
+    ),
 )
 """Discovery walks this table, in this order."""
