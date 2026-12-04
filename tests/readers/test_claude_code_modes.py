@@ -205,6 +205,19 @@ def test_read_claude_code_modes_managed_dropins_and_user_precedence(tmp_path: Pa
     assert dropin_only["permissions.agent.managed_settings"]["value"] == "yes"
     assert dropin_only["permissions.agent.sandbox"]["value"] == "on"
 
+    # Managed sandbox object without an `enabled` key does not override user sandbox.enabled=True.
+    managed_no_enabled = tmp_path / "no-enabled" / "managed-settings.json"
+    _write_json(managed_no_enabled, {"sandbox": {"autoAllowBashIfSandboxed": True}})
+    user_sb_on = tmp_path / "no-enabled" / "user-settings.json"
+    _write_json(user_sb_on, {"sandbox": {"enabled": True}})
+    keep_user_sb = read_claude_code_modes(
+        managed_path=managed_no_enabled,
+        user_path=user_sb_on,
+        project_dirs=[],
+        remote_managed_path=tmp_path / ".claude" / "remote-settings.json",
+    )
+    assert keep_user_sb["permissions.agent.sandbox"]["value"] == "on"
+
 
 @pytest.mark.happy
 def test_read_claude_code_modes_remote_managed_outranks_mdm_and_local_managed(tmp_path: Path) -> None:
