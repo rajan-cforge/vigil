@@ -88,11 +88,17 @@ def test_read_ssh_credentials_in_reach_deduplicates_by_inode_and_reports_absence
 
 
 @pytest.mark.unhappy
-@pytest.mark.parametrize("case", ["empty", "opaque", "truncated", "bad-length", "newline-limit", "directory"])
+@pytest.mark.parametrize(
+    "case", ["empty", "opaque", "truncated", "bad-length", "newline-limit", "directory", "fifo", "relative"]
+)
 def test_read_ssh_credentials_in_reach_reports_malformed_or_unreadable_inputs(tmp_path, case):
     path = tmp_path / "invented-key"
     if case == "directory":
         path.mkdir()
+    elif case == "fifo":
+        os.mkfifo(path)
+    elif case == "relative":
+        path = Path("invented-relative-key")
     else:
         data = {
             "empty": b"",
@@ -109,6 +115,21 @@ def test_read_ssh_credentials_in_reach_reports_malformed_or_unreadable_inputs(tm
 @pytest.mark.unhappy
 def test_read_ssh_credentials_in_reach_leaves_unprovided_paths_unknown():
     assert read_ssh_credentials_in_reach(None) == {_FIELD: _unknown("not-looked-at")}
+
+
+@pytest.mark.happy
+def test_read_ssh_credentials_in_reach_reports_empty_inventory_for_no_candidates():
+    answer = read_ssh_credentials_in_reach(())[_FIELD]
+    assert answer["value"] == []
+    assert answer["missing"] == ["no-reader"]
+
+
+@pytest.mark.unhappy
+def test_read_ssh_credentials_in_reach_leaves_symlink_only_inventory_unknown(tmp_path):
+    path = tmp_path / "invented-link"
+    path.symlink_to(tmp_path / "invented-target")
+
+    assert read_ssh_credentials_in_reach((path,)) == {_FIELD: _unknown("not-looked-at")}
 
 
 @pytest.mark.unhappy
