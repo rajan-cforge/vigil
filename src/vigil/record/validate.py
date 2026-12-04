@@ -39,12 +39,7 @@ _VERSION = re.compile(r"[A-Za-z0-9][A-Za-z0-9._+-]{0,63}")
 _IDENTITY = ("machine.hardware_uuid", "machine.serial_number", "machine.host_name", "scan.account_name")
 """Machine identity, in the scan record only (owner, 2026-12-04)."""
 _PATH = r"\[omitted\]|~(/[^/]+)+|(/[^/]+)+"
-LEGACY_FORMS = (
-    "p<N> project references",
-    "p<N>/scope rule-set references",
-    "run.last_active_on",
-    "disclosure.included",
-)
+LEGACY_FORMS = ("p<N> projects", "p<N>/scope references", "run.last_active_on", "disclosure.included")
 """Forms accepted only until the readers and the writer move to the owner's rulings of 2026-12-04."""
 _PROJECT = re.compile(rf"{_PATH}|p[1-9][0-9]*")
 _LEGACY_INCLUDED = frozenset(VOCABULARIES["disclosure.omitted"]) - {"evidence"}
@@ -321,7 +316,10 @@ def _scalar(path: str, node: object, line: dict) -> list[str]:
         problems.append(f"{path}: not a value of the {row} vocabulary")
     shape = _SHAPES.get(path)
     omitted = _dig(line, "disclosure.omitted")
-    hidden = isinstance(node, str) and (node.split(":")[-1] == "[omitted]" or node in ("managed", "user", "user-local"))
+    scope = path == _I + "rule_sets[]" and (
+        node in ("managed", "user", "user-local") or str(node).endswith(":[omitted]")
+    )
+    hidden = node == "[omitted]" or scope
     if path in _PATHS and isinstance(omitted, list) and "project-paths" in omitted and not hidden:
         problems.append(f"{path}: [omitted] when project-paths is omitted")
     if shape and not _unknown_answer_value(line, path, node):

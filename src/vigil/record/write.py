@@ -37,7 +37,6 @@ _SCAN_OWNED |= {"scan.registry_version", "item_count", "item_refused"}
 _OMITTED = "[omitted]"
 _SERVERS = "connections.tool_servers.value[]"
 _REFERENCES = "run.instances.value[].rule_sets[]"
-_PROJECT_FIELDS = (".value[].project",)
 _SCAN_OWNED |= {"machine.hardware_uuid", "machine.serial_number", "machine.host_name", "scan.account_name"}
 _SERIAL = re.compile(r"[A-Za-z0-9]{1,32}")
 _CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f]")
@@ -121,7 +120,7 @@ def _omit(node: object, omitted: list[str], path: str = "") -> object:
     if isinstance(node, list):
         return [_omit(value, omitted, f"{path}[]") for value in node]
     if not isinstance(node, dict):
-        if "project-paths" in omitted and isinstance(node, str) and path.endswith(_PROJECT_FIELDS):
+        if "project-paths" in omitted and isinstance(node, str) and path.endswith(".value[].project"):
             return _OMITTED
         if "project-paths" in omitted and isinstance(node, str) and path == _REFERENCES and ":" in node:
             return f"{node.split(':')[0]}:{_OMITTED}"
@@ -231,7 +230,7 @@ def write_record(
     size = 0
     for uid in sorted(agents):
         try:
-            fields = _omit(agents[uid], omitted) if omitted else agents[uid]
+            fields = _omit(agents[uid], omitted)
         except RecursionError:
             refused.append(uid)
             continue
