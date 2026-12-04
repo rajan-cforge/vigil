@@ -604,15 +604,15 @@ def test_JsonStream_match_command_program_and_match_path_markers() -> None:
 
     markers = (".ssh", ".aws", ".config/gh", ".env", "keychains")
     path_cases = [
-        (b'"/Users/dev/.aws/credentials"', ".aws"),
+        (b'"/synthetic/home/.aws/credentials"', ".aws"),
         (b'"~/.ssh/id_ed25519"', ".ssh"),
         (b'".env"', ".env"),
-        (b'"/Users/dev/.config/gh/hosts.yml"', ".config/gh"),
-        (b'"/Users/dev/Library/Keychains/login.keychain-db"', "keychains"),
-        (b'"C:\\\\Users\\\\dev\\\\.aws\\\\config"', ".aws"),
-        (b'"/Users/dev/my.env.example"', None),
-        (b'"/Users/dev/.env.example"', None),
-        (b'"/Users/dev/src/app.py"', None),
+        (b'"/synthetic/home/.config/gh/hosts.yml"', ".config/gh"),
+        (b'"/synthetic/home/Library/Keychains/login.keychain-db"', "keychains"),
+        (b'"C:\\\\synthetic\\\\home\\\\.aws\\\\config"', ".aws"),
+        (b'"/synthetic/home/my.env.example"', None),
+        (b'"/synthetic/home/.env.example"', None),
+        (b'"/synthetic/home/src/app.py"', None),
         (b'""', None),
     ]
     for raw, expected in path_cases:
