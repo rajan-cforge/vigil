@@ -160,6 +160,7 @@ def _identity(machine: Mapping[str, object], hardware_uuid: str) -> dict[str, st
 def _disclosure(omit: object, managed_omit: object) -> dict[str, object]:
     names, source = (managed_omit, "managed-preferences") if managed_omit is not None else (omit, "command-line")
     omitted = _omitted(names)
+    omitted = sorted({*omitted, "evidence"}) if {"project-paths", "profile-names"} & set(omitted) else omitted
     return {"omitted": omitted, "source": "default" if source == "command-line" and not omitted else source}
 
 
