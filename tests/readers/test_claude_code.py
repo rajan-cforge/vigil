@@ -223,13 +223,33 @@ def test_read_claude_code_rules_invalid_utf8_and_json_are_unknown(tmp_path: Path
 @pytest.mark.parametrize(
     "payload",
     [
+        42,
+        True,
+        "a-string",
         ["not", "an", "object"],
+        None,
+        {"permissions": 42},
+        {"permissions": True},
         {"permissions": "not-a-dict"},
+        {"permissions": ["list"]},
+        {"permissions": None},
+        {"permissions": {"allow": 42}},
+        {"permissions": {"allow": True}},
         {"permissions": {"allow": "not-a-list"}},
+        {"permissions": {"allow": {"bad": 1}}},
+        {"permissions": {"allow": None}},
         {"permissions": {"allow": [123]}},
+        {"permissions": {"allow": [True]}},
+        {"permissions": {"allow": [["nested"]]}},
+        {"permissions": {"allow": [{"nested": 1}]}},
+        {"permissions": {"allow": [None]}},
         {"permissions": {"ask": {"bad": True}}},
         {"permissions": {"deny": [None]}},
         {"permissions": {"defaultMode": 42}},
+        {"permissions": {"defaultMode": True}},
+        {"permissions": {"defaultMode": ["auto"]}},
+        {"permissions": {"defaultMode": {"mode": "auto"}}},
+        {"permissions": {"defaultMode": None}},
     ],
 )
 def test_read_claude_code_rules_malformed_schema_is_unknown(tmp_path: Path, payload: object) -> None:
@@ -769,6 +789,46 @@ def test_read_claude_code_rules_oversized_file_is_unreadable(tmp_path: Path, mon
     expected = {"value": None, "strength": "unknown", "reason": "unreadable"}
     assert over_limit["permissions.agent.rule_sets"] == expected
     assert over_limit["permissions.agent.widest_configured"] == expected
+
+
+@pytest.mark.happy
+def test_read_claude_code_rules_repeats_nothing_read_from_machine(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    proj = tmp_path / "repos" / "sentinel-project-dir"
+    _write_json(
+        proj / ".claude" / "settings.json",
+        {
+            "extraKeySentinel": "extraValSentinel",
+            "permissions": {
+                "defaultMode": "modeSentinelValue",
+                "allow": ["Bash(git status --ruleSentinel)", "Bash(brokenSentinel", "mcp__serverSentinel__tool"],
+                "ask": ["Bash(askSentinel)"],
+                "deny": ["Bash(denySentinel)"],
+            },
+        },
+    )
+    result = read_claude_code_rules(
+        managed_path=tmp_path / "managedSentinel.json",
+        user_path=tmp_path / ".claude" / "settings.json",
+        project_dirs=[proj],
+    )
+    captured = capsys.readouterr()
+    combined = json.dumps(result) + captured.out + captured.err
+    for sentinel in (
+        "sentinel-project-dir",
+        "extraKeySentinel",
+        "extraValSentinel",
+        "modeSentinelValue",
+        "ruleSentinel",
+        "brokenSentinel",
+        "serverSentinel",
+        "askSentinel",
+        "denySentinel",
+        "managedSentinel",
+        str(tmp_path),
+    ):
+        assert sentinel not in combined
 
 
 @pytest.mark.unhappy
