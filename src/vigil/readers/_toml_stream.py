@@ -16,7 +16,8 @@ _HORIZONTAL = (9, 32)
 _NEWLINE = (10, 13)
 _QUOTES = (34, 39)
 _BARE_KEY = b"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-"
-_NUMERIC = b"0123456789ABCDEFabcdefxoObB_+-.TtZz:"
+_DECIMAL = b"0123456789"
+_BASES = {98: b"01", 111: b"01234567", 120: b"0123456789abcdefABCDEF"}
 _ESCAPES = {34: '"', 92: "\\", 98: "\b", 102: "\f", 110: "\n", 114: "\r", 116: "\t"}
 
 _Key = str | bytes
@@ -25,6 +26,11 @@ _Pattern = tuple[str, ...]
 _Status = Literal["read", "missing", "unreadable"]
 _Form = Literal["header", "string", "array", "table", "bare"]
 _FORMS: dict[int, _Form] = {34: "string", 39: "string", 91: "array", 123: "table"}
+_LITERALS = {116: (b"true", True), 102: (b"false", False), 105: (b"inf", None), 110: (b"nan", None)}
+
+
+class _InvalidToml(ValueError):
+    """Abort a scan without retaining input in the error."""
 
 
 @dataclass(frozen=True)
@@ -61,14 +67,14 @@ class _Toml:
         self.line += previous == 10
         current = self.source.read(1)
         if current and self.remaining == 0:
-            raise ValueError("TOML exceeds the byte budget")
+            raise _InvalidToml
         self.remaining -= bool(current)
         self.byte = current[0] if current else -1
         return previous
 
     def expect(self, char: int) -> None:
         if self.take() != char:
-            raise ValueError("unexpected TOML syntax")
+            raise _InvalidToml
 
     def space(self, *, lines: bool = False) -> None:
         while self.byte in _HORIZONTAL:
@@ -90,17 +96,17 @@ class _Toml:
         elif self.byte == 10:
             self.take()
         elif self.byte != -1:
-            raise ValueError("extra TOML content on a line")
+            raise _InvalidToml
 
     def character(self) -> str:
         char = self.take()
         if char < 0 or char < 32 and char not in (9, *_NEWLINE) or char == 127:
-            raise ValueError("invalid TOML character")
+            raise _InvalidToml
         if char < 128:
             return chr(char)
         width = 2 if 194 <= char <= 223 else 3 if 224 <= char <= 239 else 4 if 240 <= char <= 244 else 0
         if not width:
-            raise ValueError("invalid TOML encoding")
+            raise _InvalidToml
         return bytes([char, *(self.take() for _ in range(width - 1))]).decode("utf-8")
 
     def escape(self) -> str:
@@ -111,12 +117,12 @@ class _Toml:
             count = 4 if char == 117 else 8
             digits = bytes(self.take() for _ in range(count))
             if any(digit not in b"0123456789abcdefABCDEF" for digit in digits):
-                raise ValueError("invalid TOML Unicode escape")
+                raise _InvalidToml
             value = int(digits, 16)
             if 0xD800 <= value <= 0xDFFF:
-                raise ValueError("invalid TOML Unicode scalar")
+                raise _InvalidToml
             return chr(value)
-        raise ValueError("invalid TOML escape")
+        raise _InvalidToml
 
     def quoted(self, *, key: bool) -> Iterator[str]:
         delimiter = self.take()
@@ -146,14 +152,14 @@ class _Toml:
                 if multiline and self.byte in (*_HORIZONTAL, *_NEWLINE):
                     self.space()
                     if self.byte not in _NEWLINE:
-                        raise ValueError("invalid TOML line continuation")
+                        raise _InvalidToml
                     while self.byte in (*_HORIZONTAL, *_NEWLINE):
                         self.take()
                 else:
                     yield self.escape()
             else:
                 if not multiline and self.byte in _NEWLINE:
-                    raise ValueError("unclosed TOML string")
+                    raise _InvalidToml
                 yield self.character()
 
     def keys(self) -> Iterator[str]:
@@ -161,7 +167,7 @@ class _Toml:
             yield from self.quoted(key=True)
         else:
             if self.byte < 0 or self.byte not in _BARE_KEY:
-                raise ValueError("expected a TOML key")
+                raise _InvalidToml
             while self.byte >= 0 and self.byte in _BARE_KEY:
                 yield chr(self.take())
 
@@ -182,7 +188,7 @@ class _Toml:
         self.space()
         while self.byte == 46:
             if len(parts) >= _MAX_DEPTH:
-                raise ValueError("TOML path exceeds nesting limit")
+                raise _InvalidToml
             self.take()
             self.space()
             parts.append(self.key())
@@ -191,7 +197,7 @@ class _Toml:
 
     def value(self, choices: frozenset[_Value], depth: int = 0) -> _Value | None:
         if depth > _MAX_DEPTH:
-            raise ValueError("TOML value exceeds nesting limit")
+            raise _InvalidToml
         self.space()
         if self.byte in _QUOTES:
             return _matching(self.quoted(key=False), (choice for choice in choices if isinstance(choice, str)))
@@ -201,24 +207,92 @@ class _Toml:
         signed = self.byte in (43, 45)
         if signed:
             self.take()
-        if self.byte in (116, 102, 105, 110):
+        if self.byte in _LITERALS:
             if signed and self.byte in (116, 102):
-                raise ValueError("a TOML sign needs a number")
-            literals: dict[int, tuple[bytes, bool | None]] = {
-                116: (b"true", True),
-                102: (b"false", False),
-                105: (b"inf", None),
-                110: (b"nan", None),
-            }
-            spelling, value = literals[self.byte]
+                raise _InvalidToml
+            spelling, value = _LITERALS[self.byte]
             for char in spelling:
                 self.expect(char)
             return value if value in choices else None
-        if not 48 <= self.byte <= 57:
-            raise ValueError("expected a TOML value")
-        while self.byte >= 0 and self.byte in _NUMERIC:
-            self.take()
+        self.number(signed)
         return None
+
+    def digits(self, alphabet: bytes, *, separators: bool = True) -> tuple[int, bool]:
+        count = 0
+        separated = False
+        while True:
+            if self.byte < 0 or self.byte not in alphabet:
+                raise _InvalidToml
+            self.take()
+            count += 1
+            if separators and self.byte == 95:
+                self.take()
+                separated = True
+            elif self.byte < 0 or self.byte not in alphabet:
+                return count, separated
+
+    def fixed_digits(self) -> None:
+        for _ in range(2):
+            if not 48 <= self.take() <= 57:
+                raise _InvalidToml
+
+    def clock(self) -> None:
+        self.expect(58)
+        self.fixed_digits()
+        self.expect(58)
+        self.fixed_digits()
+        if self.byte == 46:
+            self.take()
+            self.digits(_DECIMAL, separators=False)
+
+    def date(self) -> None:
+        self.expect(45)
+        self.fixed_digits()
+        self.expect(45)
+        self.fixed_digits()
+        if self.byte == 32:
+            self.take()
+            if not 48 <= self.byte <= 57:
+                return
+        elif self.byte in (84, 116):
+            self.take()
+        else:
+            return
+        self.fixed_digits()
+        self.clock()
+        if self.byte in (90, 122):
+            self.take()
+        elif self.byte in (43, 45):
+            self.take()
+            self.fixed_digits()
+            self.expect(58)
+            self.fixed_digits()
+
+    def number(self, signed: bool) -> None:
+        zero = self.byte == 48
+        if zero:
+            self.take()
+        if zero and not signed and self.byte in _BASES:
+            self.digits(_BASES[self.take()])
+            return
+        count, separated = (0, False) if zero and not 48 <= self.byte <= 57 else self.digits(_DECIMAL)
+        count += zero
+        if not signed and not separated and count == 4 and self.byte == 45:
+            self.date()
+            return
+        if not signed and not separated and count == 2 and self.byte == 58:
+            self.clock()
+            return
+        if zero and count != 1:
+            raise _InvalidToml
+        if self.byte == 46:
+            self.take()
+            self.digits(_DECIMAL)
+        if self.byte in (69, 101):
+            self.take()
+            if self.byte in (43, 45):
+                self.take()
+            self.digits(_DECIMAL)
 
     def container(self, depth: int) -> None:
         array = self.take() == 91
@@ -279,7 +353,7 @@ class _Toml:
                     self.expect(93)
                     assignments = {path for path in assignments if path[: len(table)] != table}
                 elif table in tables:
-                    raise ValueError("repeated TOML table")
+                    raise _InvalidToml
                 tables.add(table)
                 pattern = self.pattern(table)
                 if pattern is not None:
@@ -287,7 +361,7 @@ class _Toml:
             else:
                 path = (*table, *self.path())
                 if path in assignments:
-                    raise ValueError("repeated TOML assignment")
+                    raise _InvalidToml
                 assignments.add(path)
                 self.expect(61)
                 self.space()
