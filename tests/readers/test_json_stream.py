@@ -18,11 +18,16 @@ def test_read_json_file_matches_declared_keys_only_and_never_buffers_values(
 ) -> None:
     marker = "INVENTED_STREAM_MARKER_42"
     target = tmp_path / "doc.json"
+    utf8_bounds = "\u0080\u07ff\u0800\uffff\U00010000\U0010ffffé€😀"
     target.write_bytes(
         (
-            '{"\\u0066lag": true, "off": false, "mode": "o k", "caf\\u00e9": true, "\\uD83D\\uDE00": true, '
+            '{"\\u0066lag": true, "off": false, "mode": "o k", '
+            '"\\u0041\\u0046\\u0061\\u0066\\u0039\\uE000": true, '
+            '"\\uD800\\uDC00\\uDBFF\\uDFFF": true, '
+            f'"{utf8_bounds}": true, '
             f'"secret": "{marker}", "x": "y", "utf8": "é€😀\\uD83D\\uDE00\\b\\f\\n\\r\\t\\/\\"\\\\", '
-            f'"nums": [-0, 0, -1, 9, 3.5e-1, 12.34E+15, 1e20, {"9" * 200}, true, false, null, [], {{}}], '
+            f'"nums": [-0, 0, -1, 9, 109.09e09, 1.9e9, 3.5e-1, 12.34E+15, 1e0, 1e20, {"9" * 200}, '
+            "true, false, null, [], {}], "
             '"arr": [[1]], "obj": {"k": {"v": 1}}}'
         ).encode()
     )
@@ -36,7 +41,9 @@ def test_read_json_file_matches_declared_keys_only_and_never_buffers_values(
 
     monkeypatch.setattr(os, "fdopen", spy_fdopen)
 
-    declared = ("flag", "off", "mode", "café", "😀")
+    hex_key = "AFaf9\ue000"
+    surr_key = "\U00010000\U0010ffff"
+    declared = ("flag", "off", "mode", hex_key, surr_key, utf8_bounds)
     allowed_modes = ("o k", "bad")
     unknown_hits = 0
 
@@ -52,7 +59,7 @@ def test_read_json_file_matches_declared_keys_only_and_never_buffers_values(
                 return
             assert any(key is d for d in declared)
             assert isinstance(key, str)
-            if key in ("flag", "off", "café", "😀"):
+            if key in ("flag", "off", hex_key, surr_key, utf8_bounds):
                 out[key] = stream.read_bool()
             else:
                 stream.ws()
@@ -66,7 +73,7 @@ def test_read_json_file_matches_declared_keys_only_and_never_buffers_values(
     monkeypatch.setattr(_json_stream, "MAX_JSON_DEPTH", 3)
     status, data = read_json_file(target, parse)
     assert status == "ok"
-    assert data == {"flag": True, "off": False, "mode": "o k", "café": True, "😀": True}
+    assert data == {"flag": True, "off": False, "mode": "o k", hex_key: True, surr_key: True, utf8_bounds: True}
     assert unknown_hits == 6
     assert bufferings == [0]
 
@@ -136,28 +143,44 @@ def test_JsonStream_line_reports_one_based_key_and_record_lines(tmp_path: Path) 
         b'{"a": "\\q"}',
         b'{"a": "\\u12"}',
         b'{"a": "\\uZZZZ"}',
+        b'{"a": "\\u003:"}',
+        b'{"a": "\\u004G"}',
+        b'{"a": "\\u006g"}',
         b'{"a": "\\uD800"}',
         b'{"a": "\\uDC00"}',
+        b'{"a": "\\uDFFF"}',
         b'{"a": "\\uD800\\u0041"}',
+        b'{"a": "\\uD800\\uE000"}',
         b'{"a": "\\uD800x"}',
         b'{"a": "\\uD800\\n"}',
         b'{"a": "\xff"}',
         b'{"a": "\x80"}',
         b'{"a": "\xc0\xaf"}',
+        b'{"a": "\xc1\xbf"}',
+        b'{"a": "\xc2\xc0"}',
         b'{"a": "\xc3"}',
         b'{"a": "\xc3\x28"}',
         b'{"a": "\xe0\x80\x80"}',
+        b'{"a": "\xe0\x9f\x80"}',
         b'{"a": "\xe2\x82"}',
         b'{"a": "\xed\xa0\x80"}',
         b'{"a": "\xf0\x80\x80\x80"}',
+        b'{"a": "\xf0\x8f\x80\x80"}',
         b'{"a": "\xf0\x9f\x98"}',
         b'{"a": "\xf4\x90\x80\x80"}',
         b'{"a": "\xf5\x80\x80\x80"}',
         b'{"a": -}',
+        b'{"a": 00}',
         b'{"a": 01}',
+        b'{"a": 09}',
         b'{"a": -01}',
         b'{"a": 1.}',
+        b'{"a": 1.:}',
+        b'{"a": 1.0:}',
+        b'{"a": 10:}',
         b'{"a": 1e}',
+        b'{"a": 1e:}',
+        b'{"a": 1e0:}',
         b'{"a": 1e+}',
         b'{"a": 1e-}',
         b'{"a": +1}',
@@ -328,6 +351,8 @@ def test_JsonStream_line_ws_match_string_read_bool_scan_object_scan_array_skip_v
     assert s3.match_string(("ok",)) is UNKNOWN_KEY
     s4 = JsonStream(io.BytesIO(b'"o"'))
     assert s4.match_string(("ok",)) is UNKNOWN_KEY
+    s5 = JsonStream(io.BytesIO(b'"ok"'))
+    assert s5.match_string(("o",)) is UNKNOWN_KEY
     assert isinstance(BadJson(), ValueError)
 
 
