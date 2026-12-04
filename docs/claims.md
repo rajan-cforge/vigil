@@ -98,6 +98,13 @@ reference without its tail), so "not found" in those rows means "not found in th
 | X16 | The npm package ships a native binary | CONFIRMED; the path differs by version (observed on one test machine; not reproduced here) | `CX/codex-cli/bin/codex.js`, `CX/codex-cli/package.json` | Main today: platform packages (`@openai/codex-darwin-arm64`) and `vendor/<triple>/bin/codex`; the launcher replaces itself with the binary (`process.execve`). An earlier release placed it at `vendor/<triple>/codex/codex` inside `@openai/codex` itself. |
 | X17 | Rules files let commands run unprompted | NEW | `LC/agent-configuration/rules` | "Codex scans `rules/` under every active config layer at startup." "`allow`: Run the command outside the sandbox without prompting." "Always allow" clicks are written to `~/.codex/rules/default.rules`. |
 | X18 | Codex has hooks, plugins, skills, `notify` | NEW | `LC/hooks`, `LC/plugins`, `LC/build-skills` | "Hooks are enabled by default." "Non-managed hooks must be reviewed and trusted before they run." Skills live under `.agents/skills`, `$HOME/.agents/skills`, `/etc/codex/skills`. `notify`: "External notifier program (argv array)." |
+| X19 | Each session file records the approval and sandbox policy in force, and what started it | OBSERVED on disk; UNDOCUMENTED by the vendor | none (Codex session files) | Each session file's `turn_context` carries `approval_policy` and `sandbox_policy.type`; its `session_meta` carries `originator`. Observed on disk; no vendor page documents these keys. |
+
+## Antigravity
+
+| # | Claim | Verdict | Source | Settling text |
+|---|---|---|---|---|
+| AG9 | The CLI writes its transcripts as JSON Lines | OBSERVED on disk; UNDOCUMENTED by the vendor | none (files on disk) | The CLI writes `~/.gemini/antigravity-cli/brain/<id>/.system_generated/logs/transcript.jsonl` and `transcript_full.jsonl`. Each record carries `type` and `source`; a tool call is `{name, args}`. The app and the IDE keep theirs as `.pb` files, so their transcripts stay unknown. |
 
 ## ChatGPT Desktop
 
