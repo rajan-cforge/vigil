@@ -213,7 +213,7 @@ def test_read_antigravity_cli_connections_reads_global_workspace_plugins_and_val
                 "scope": "user",
                 "source": "user-config",
                 "transport": "other",
-                "enabled": "yes",
+                "enabled": "no",
             },
             {
                 "name": "user-defined-7",
@@ -233,7 +233,8 @@ def test_read_antigravity_cli_connections_reads_global_workspace_plugins_and_val
         ],
         "strength": "exact",
         "basis": ["settings-file"],
-        "coverage": "complete",
+        "coverage": "partial",
+        "missing": ["unreadable"],
     }
     assert result["connections.hooks"] == {
         "value": [
@@ -503,3 +504,65 @@ def test_read_antigravity_cli_connections_bad_inputs_symlinks_fifo_permissions_a
     finally:
         locked_sk.chmod(0o755)
     assert sk_r["connections.plugins"]["missing"] == ["not-looked-at", "unreadable"]
+
+
+@pytest.mark.unhappy
+def test_read_antigravity_cli_connections_disables_incomplete_declarations(tmp_path: Path) -> None:
+    config = tmp_path / "fixture.json"
+    _write_json(
+        config,
+        {
+            "mcpServers": {
+                "fixture-empty": {},
+                "fixture-no-command": {"type": "stdio", "command": ""},
+                "fixture-no-endpoint": {"type": "http"},
+                "fixture-mismatch": {"type": "http", "command": "invented"},
+                "fixture-conflict": {"command": "invented", "serverUrl": "https://example.invalid"},
+                "fixture-good": {"command": "invented"},
+            }
+        },
+    )
+    answers = read_antigravity_cli_connections(
+        global_mcp_path=config,
+        global_hooks_path=tmp_path / "absent-hooks",
+        global_plugins_dir=tmp_path / "absent-plugins",
+        project_dirs=(),
+    )
+    servers = answers["connections.tool_servers"]
+    assert [item["enabled"] for item in servers["value"]] == ["no"] * 5 + ["yes"]
+    assert servers["coverage"] == "partial"
+    assert servers["missing"] == ["unreadable"]
+    assert "fixture-" not in repr(answers)
+
+
+@pytest.mark.happy
+@pytest.mark.parametrize(
+    ("server", "count", "gap"),
+    [
+        ({"command": "invented", "env": {"API_KEY": "invented-secret"}}, 1, None),
+        ({"serverUrl": "https://example.invalid", "headers": {"Accept": "application/json"}}, 0, None),
+        ({"command": "invented", "env": {"FIXTURE_FIELD": "invented-opaque"}}, 0, "cannot-be-known-from-disk"),
+        ({"serverUrl": "https://example.invalid", "headers": {"AUTHORIZATION": "invented-header"}}, 1, None),
+    ],
+)
+def test_read_antigravity_cli_connections_classifies_mcp_credentials_by_key(
+    tmp_path: Path,
+    server: dict,
+    count: int,
+    gap: str | None,
+) -> None:
+    config = tmp_path / "fixture.json"
+    _write_json(config, {"mcpServers": {"fixture": server}})
+    answers = read_antigravity_cli_connections(
+        global_mcp_path=config,
+        global_hooks_path=tmp_path / "absent-hooks",
+        global_plugins_dir=tmp_path / "absent-plugins",
+        project_dirs=(),
+    )
+    credentials = answers["credentials.in_settings"]
+    assert credentials["value"] == (
+        [{"kind": "token-shaped-in-settings", "count": count, "scope": "user"}] if count else []
+    )
+    assert credentials.get("missing") == ([gap] if gap else None)
+    assert "invented" not in repr(answers)
+    assert "FIXTURE_FIELD" not in repr(answers)
