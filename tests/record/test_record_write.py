@@ -687,3 +687,23 @@ def test_write_record_scan_line_may_fill_its_reserve_exactly(
     monkeypatch.setattr(write_module, "SCAN_LINE_RESERVE", scan - 1)
     with pytest.raises(product.error, match="^the scan record failed validation$"):
         _write(product, tmp_path, [])
+
+
+@pytest.mark.unhappy
+def test_write_record_still_names_a_failed_write_when_the_partial_cannot_be_removed(
+    product: Product, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """If removing the partial fails too, the error is still the plain refusal, with no path in it."""
+
+    def failing_replace(src: object, dst: object) -> None:
+        raise OSError(f"cannot rename {src}")
+
+    def failing_unlink(self: Path, missing_ok: bool = False) -> None:
+        raise OSError(f"cannot remove {self}")
+
+    monkeypatch.setattr(os, "replace", failing_replace)
+    monkeypatch.setattr(Path, "unlink", failing_unlink)
+    with pytest.raises(product.error) as refused:
+        _write(product, tmp_path, [_agent(2)])
+    assert str(refused.value) == "the record file could not be written"
+    assert refused.value.__cause__ is None and refused.value.__suppress_context__
