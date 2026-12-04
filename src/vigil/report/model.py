@@ -1,0 +1,182 @@
+"""The machine report's data: one read record file as plain values, every one of them text or a whole number.
+
+Every value comes from a line read_record has already checked, and is still treated as hostile text: the page places
+it with textContent only (INV-B). An unknown answer reads "Unknown: <reason>", a field the record leaves out reads
+"Not in this record", and nothing is ever blank or None (INV-C; design ruling 8).
+"""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+
+from vigil.record import INVALID, RecordFile
+
+NOT_IN_RECORD = "Not in this record"
+REASON_WORDS: Mapping[str, str] = {
+    "not-looked-at-needs-consent": "Not looked at, it needs the user's consent",
+    "not-looked-at-needs-full-disk-access": "Not looked at, it needs Full Disk Access",
+    "not-looked-at": "Not looked at in this version",
+    "held-in-vendor-account": "Held in the vendor's account, not on this Mac",
+    "undocumented-by-vendor": "Not documented by the vendor",
+    "unreadable": "Could not be read",
+    "no-reader": "No reader yet",
+    "cannot-be-known-from-disk": "Cannot be known from the disk",
+    "no-independent-source": "No independent source",
+    "shared-with-another-agent": "Shared with another agent, so it cannot be told apart",
+}
+WIDEST_WORDS: Mapping[str, str] = {
+    "unrestricted-shell": "Any shell command",
+    "interpreter-or-shell": "Any interpreter",
+    "runs-other-commands": "Commands that run other commands",
+    "package-runner-or-installer": "Package runners and installers",
+    "file-rule-on-home-or-credential-location": "Files in the home or a credential folder",
+    "destructive-privileged-or-network": "Destructive, privileged or network commands",
+    "cloud-cluster-or-source-control": "Cloud, cluster or source-control commands",
+    "system-control": "System control",
+    "whole-tool-server": "A whole tool server",
+    "bare-tool-name": "A whole tool",
+    "narrow-rules-only": "Narrow rules only",
+    "no-allow-rules": "Nothing without asking",
+}
+CREDENTIAL_WORDS: Mapping[str, str] = {
+    "signed-in-web-sessions": "Signed-in web sessions",
+    "aws-long-lived-key": "AWS long-lived key",
+    "aws-sso-profile": "AWS SSO profile",
+    "ssh-private-key": "SSH private key",
+    "gcloud-config": "Google Cloud configuration",
+    "github-cli-login": "GitHub CLI login",
+    "kube-context": "Kubernetes context",
+    "docker-login": "Docker login",
+    "package-registry-token": "Package registry token",
+    "netrc-entry": "Netrc entry",
+    "agent-login-file": "Agent login file",
+    "project-env-file": "Project .env file",
+    "token-shaped-in-settings": "Token in a settings file",
+    "password-like-in-settings": "Password in a settings file",
+    "other": "Other credential",
+}
+_NARROW = frozenset({"narrow-rules-only", "no-allow-rules"})
+
+
+def _dig(node: object, dotted: str) -> object:
+    for key in dotted.split("."):
+        if not isinstance(node, Mapping) or key not in node:
+            return None
+        node = node[key]
+    return node
+
+
+def _text(value: object) -> str:
+    return value if isinstance(value, str) and value else NOT_IN_RECORD
+
+
+def _reason(reason: object) -> str:
+    words = (REASON_WORDS.get(reason) if isinstance(reason, str) else None) or "No reason given"
+    return words[0].lower() + words[1:]
+
+
+def _missing(answer: Mapping) -> str:
+    missing = answer.get("missing")
+    names = [_reason(reason) for reason in missing] if isinstance(missing, list) else []
+    return f" (partial: {', '.join(names)})" if answer.get("coverage") == "partial" and names else ""
+
+
+def _shown(answer: object, words: Mapping[str, str]) -> str:
+    """An answer's value in words: the word table's, or invalid, unrecognised, unknown or not in the record."""
+    if answer == INVALID:
+        return "Invalid value"
+    if not isinstance(answer, Mapping):
+        return NOT_IN_RECORD
+    if answer.get("strength") == "unknown":
+        return f"Unknown: {_reason(answer.get('reason'))}"
+    value = answer.get("value")
+    if value == INVALID:
+        return "Invalid value"
+    if isinstance(value, Mapping) and value.get("vigil_reader") == "unrecognised value":
+        return "Unrecognised value" + _missing(answer)
+    found = words.get(value) if isinstance(value, str) else None
+    return (found or (value if isinstance(value, str) and not words else "Invalid value")) + _missing(answer)
+
+
+def _credentials(answer: object) -> str:
+    if not isinstance(answer, Mapping) or answer.get("strength") == "unknown" or answer == INVALID:
+        return _shown(answer, {})
+    entries = [entry for entry in answer.get("value") or [] if isinstance(entry, Mapping)]
+    kinds = [CREDENTIAL_WORDS.get(str(entry.get("kind")), "Invalid value") for entry in entries]
+    return (", ".join(dict.fromkeys(kinds)) or "None found") + _missing(answer)
+
+
+def _count(answer: object) -> int:
+    entries = answer.get("value") if isinstance(answer, Mapping) else None
+    counts = [entry.get("count") for entry in entries or [] if isinstance(entry, Mapping)]
+    return sum(count for count in counts if type(count) is int and count > 0)
+
+
+def _agent(item: Mapping) -> dict[str, object]:
+    is_app = item.get("record_type") == "ai_app"
+    last = _dig(item, "run.last_active_at") or _dig(item, "run.last_active_on")
+    return {
+        "name": _text(_dig(item, "ai_agent.name")),
+        "version": _text(_dig(item, "ai_agent.version")),
+        "type": "AI app" if is_app else "Agent",
+        "status": _shown(_dig(item, "run.running"), {"yes": "Running", "no": "Stopped"}),
+        "without_asking": "Not applicable to an AI app"
+        if is_app
+        else _shown(_dig(item, "permissions.agent.widest_configured"), WIDEST_WORDS),
+        "credentials": "Not applicable to an AI app" if is_app else _credentials(_dig(item, "credentials.in_reach")),
+        "last_active": _shown(last, {}),
+    }
+
+
+def _readers(scan: Mapping) -> list[dict[str, str]]:
+    readers = _dig(scan, "scan_coverage.readers")
+    rows = []
+    for name, state in readers.items() if isinstance(readers, Mapping) else []:
+        status = state.get("state") if isinstance(state, Mapping) else None
+        reason = _reason(state.get("reason")) if isinstance(state, Mapping) else ""
+        shown = {"ran": "Ran", "skipped": f"Skipped: {reason}", "failed": f"Failed: {reason}"}.get(str(status))
+        rows.append({"name": _text(name), "state": shown or "Invalid value"})
+    return rows
+
+
+def machine_view(found: RecordFile) -> dict[str, object]:
+    """Return the machine report's data for one read record file, every value text or a whole number."""
+    scan = found.scan or {}
+    items = list(found.items)
+    agents = [_agent(item) for item in items]
+    not_found = _dig(scan, "not_installed.value")
+    not_found = [name for name in not_found if isinstance(name, str)] if isinstance(not_found, list) else []
+    count = scan.get("item_count")
+    refused = scan.get("item_refused")
+    widest = [_dig(item, "permissions.agent.widest_configured.value") for item in items]
+    return {
+        "refused": found.refused,
+        "machine": {
+            "host": _text(_dig(scan, "machine.host_name")),
+            "user": _text(_dig(scan, "scan.account_name")),
+            "serial": _text(_dig(scan, "machine.serial_number")),
+            "os_version": _text(_dig(scan, "machine.os_version")),
+            "scanned_at": _text(scan.get("observed_at")),
+            "vigil_version": _text(_dig(scan, "scan.tool_version")),
+            "registry_version": _text(_dig(scan, "scan.registry_version")),
+        },
+        "counts": {
+            "agents": sum(1 for row in agents if row["type"] == "Agent"),
+            "ai_apps": sum(1 for row in agents if row["type"] == "AI app"),
+            "running": sum(1 for row in agents if row["status"] == "Running"),
+            "act_without_asking": sum(1 for value in widest if value in WIDEST_WORDS and value not in _NARROW),
+            "credentials_in_reach": sum(_count(_dig(item, "credentials.in_reach")) for item in items),
+        },
+        "agents": agents,
+        "checked": {
+            "products": count + len(not_found) if type(count) is int and found.scan else NOT_IN_RECORD,
+            "not_found": not_found,
+            "readers": _readers(scan),
+        },
+        "problems": {
+            "rejected_lines": found.rejected_lines,
+            "invalid_values": found.invalid_values,
+            "unrecognised_values": found.unrecognised_values,
+            "item_refused": [name for name in refused if isinstance(name, str)] if isinstance(refused, list) else [],
+        },
+    }
