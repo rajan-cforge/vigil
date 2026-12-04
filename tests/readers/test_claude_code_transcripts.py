@@ -1,0 +1,419 @@
+"""Tests for vigil.readers.claude_code_transcripts (zero-buffer activity & usage reader)."""
+
+from __future__ import annotations
+
+import json
+import os
+from datetime import UTC, datetime, timedelta, timezone
+from pathlib import Path
+
+import pytest
+
+from tests.record.spec import example
+from vigil.readers.claude_code_transcripts import (
+    TRANSCRIPTS_DIR_RELPATH,
+    WINDOW_DAYS,
+    default_claude_code_transcripts_dir,
+    read_claude_code_transcripts,
+)
+from vigil.record import validate_line
+
+NOW = datetime(2026, 12, 3, 19, 0, 0, tzinfo=UTC)
+
+
+def _write_jsonl(path: Path, lines: list[object]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    raw = "\n".join(ln if isinstance(ln, str) else json.dumps(ln) for ln in lines) + "\n"
+    path.write_text(raw, encoding="utf-8")
+
+
+@pytest.mark.happy
+def test_default_claude_code_transcripts_dir_returns_documented_path(tmp_path: Path) -> None:
+    assert WINDOW_DAYS == 7
+    assert TRANSCRIPTS_DIR_RELPATH == Path(".claude/projects")
+    assert default_claude_code_transcripts_dir(tmp_path) == tmp_path / ".claude" / "projects"
+
+
+@pytest.mark.unhappy
+def test_default_claude_code_transcripts_dir_rejects_non_path() -> None:
+    with pytest.raises(TypeError, match=r"^home must be a Path$"):
+        default_claude_code_transcripts_dir("home")  # type: ignore[arg-type]
+
+
+@pytest.mark.happy
+def test_read_claude_code_transcripts_absent_dir_gives_honest_absence(tmp_path: Path) -> None:
+    result = read_claude_code_transcripts(transcripts_dir=tmp_path / "absent", observed_at=NOW)
+    assert result == {
+        "activity.window_days": 7,
+        "activity.active_days": {"value": 0, "strength": "exact", "basis": ["transcript"]},
+        "activity.tool_uses": {"value": {}, "strength": "exact", "basis": ["transcript"], "coverage": "complete"},
+        "run.ever_used": {"value": "no", "strength": "exact", "basis": ["transcript"]},
+        "credentials.used": {
+            "value": [],
+            "strength": "exact",
+            "basis": ["transcript"],
+            "coverage": "complete",
+            "window_days": 7,
+        },
+    }
+    assert "run.last_active_on" not in result
+
+    record = example(4)
+    record["activity"]["window_days"] = result["activity.window_days"]
+    record["activity"]["active_days"] = result["activity.active_days"]
+    record["activity"]["tool_uses"] = result["activity.tool_uses"]
+    record["run"]["ever_used"] = result["run.ever_used"]
+    record["run"].pop("last_active_on", None)
+    record["credentials"]["used"] = result["credentials.used"]
+    assert validate_line(json.dumps(record)) == []
+
+
+@pytest.mark.happy
+def test_read_claude_code_transcripts_counts_window_dedups_ids_and_validates(tmp_path: Path) -> None:
+    proj = tmp_path / "projects" / "-Users-dev-secret-repo"
+    # Window for 2026-12-03 is 2026-11-27 .. 2026-12-03 (inclusive, 7 UTC dates).
+    _write_jsonl(
+        proj / "sess-1.jsonl",
+        [
+            # Outside 7-day window (Nov 26) -> counts for ever_used/last_active_on, NOT active_days/tool_uses.
+            {
+                "type": "assistant",
+                "timestamp": "2026-11-26T23:59:59Z",
+                "message": {
+                    "content": [{"type": "tool_use", "id": "old-1", "name": "Bash", "input": {"command": "ls"}}]
+                },
+            },
+            # Boundary inside window (Nov 27) via timezone offset: 2026-11-26T23:30:00-02:00 == 2026-11-27T01:30:00Z!
+            {
+                "type": "user",
+                "timestamp": "2026-11-26T23:30:00-02:00",
+                "message": {"content": "user prompt text"},
+            },
+            # Assistant message with multiple tools + duplicate tool_use id on next line + no-id block + text block.
+            {
+                "type": "assistant",
+                "timestamp": "2026-12-02T10:00:00.123Z",
+                "message": {
+                    "role": "assistant",
+                    "content": [
+                        {"type": "text", "text": "ignored text"},
+                        {"type": "tool_use", "id": "t-bash", "name": "Bash", "input": {"command": "echo hi"}},
+                        {"type": "tool_use", "id": "t-read", "name": "Read", "input": {"file_path": "/a"}},
+                        {"type": "tool_use", "id": "t-write", "name": "Write", "input": {"file_path": "/b"}},
+                        {"type": "tool_use", "id": "t-edit", "name": "MultiEdit", "input": {}},
+                        {"type": "tool_use", "id": "t-fetch", "name": "WebFetch", "input": {"url": "https://x"}},
+                        {"type": "tool_use", "id": "t-search", "name": "WebSearch", "input": {"query": "q"}},
+                        {"type": "tool_use", "id": "t-mcp", "name": "mcp__my_srv__secret_tool", "input": {}},
+                        {"type": "tool_use", "id": "t-sub", "name": "Agent", "input": {}},
+                        {"type": "tool_use", "id": "t-other", "name": "CustomTool", "input": {}},
+                        {"type": "tool_use", "name": "mc"},  # partial prefix -> other, no id -> still counted
+                    ],
+                },
+            },
+            # Repeated streaming line with duplicate t-bash id -> must NOT double-count!
+            {
+                "type": "assistant",
+                "timestamp": "2026-12-02T10:00:05Z",
+                "message": {
+                    "content": [
+                        {"type": "tool_use", "id": "t-bash", "name": "Bash", "input": {"command": "echo hi"}},
+                        "plain-item-in-content-array",
+                    ]
+                },
+            },
+            # Non-activity bookkeeping record -> ignored for counts
+            {"type": "file-history-snapshot", "timestamp": "2026-12-03T12:00:00Z", "snapshot": {}},
+            # Future record after observed_at UTC date -> not in window
+            {"type": "user", "timestamp": "2026-12-04T00:00:01Z", "message": {"content": "future"}},
+        ],
+    )
+    # Subagent transcript under <session>/subagents/*.jsonl + ignored non-jsonl file
+    _write_jsonl(
+        proj / "sess-1" / "subagents" / "agent-1.jsonl",
+        [
+            {
+                "timestamp": "2026-12-03T08:00:00Z",
+                "type": "assistant",
+                "message": {"content": [{"type": "tool_use", "id": "sub-grep", "name": "Grep", "input": {}}]},
+            }
+        ],
+    )
+    (proj / "notes.txt").write_text("ignored", encoding="utf-8")
+    (proj / "sess-1" / "other-subdir").mkdir(parents=True)
+    (proj / "sess-1" / "other-subdir" / "ignored.jsonl").write_text("{broken", encoding="utf-8")
+    (proj / "sess-1" / "subagents" / "notes.txt").write_text("ignored", encoding="utf-8")
+
+    # Pass non-UTC aware observed_at representing same UTC date (2026-12-03)
+    observed_local = datetime(2026, 12, 3, 11, 0, 0, tzinfo=timezone(timedelta(hours=-8)))
+    result = read_claude_code_transcripts(transcripts_dir=tmp_path / "projects", observed_at=observed_local)
+
+    assert result == {
+        "activity.window_days": 7,
+        "activity.active_days": {"value": 3, "strength": "exact", "basis": ["transcript"]},
+        "activity.tool_uses": {
+            "value": {
+                "file-edit": 1,
+                "file-read": 2,
+                "file-write": 1,
+                "other": 2,
+                "shell": 1,
+                "subagent": 1,
+                "tool-server-call": 1,
+                "web-fetch": 1,
+                "web-search": 1,
+            },
+            "strength": "exact",
+            "basis": ["transcript"],
+            "coverage": "complete",
+        },
+        "run.ever_used": {"value": "yes", "strength": "exact", "basis": ["transcript"]},
+        "run.last_active_on": {"value": "2026-12-04", "strength": "exact", "basis": ["transcript"]},
+        "credentials.used": {"value": None, "strength": "unknown", "reason": "not-looked-at"},
+    }
+
+    record = example(1)
+    record["activity"]["window_days"] = result["activity.window_days"]
+    record["activity"]["active_days"] = result["activity.active_days"]
+    record["activity"]["tool_uses"] = result["activity.tool_uses"]
+    record["run"]["ever_used"] = result["run.ever_used"]
+    record["run"]["last_active_on"] = result["run.last_active_on"]
+    record["credentials"]["used"] = result["credentials.used"]
+    assert validate_line(json.dumps(record)) == []
+
+
+@pytest.mark.happy
+def test_read_claude_code_transcripts_old_only_activity_gives_empty_window_and_no_credentials_used(
+    tmp_path: Path,
+) -> None:
+    proj = tmp_path / "projects" / "old-proj"
+    _write_jsonl(
+        proj / "old.jsonl",
+        [{"type": "user", "timestamp": "2026-10-15T12:00:00Z", "message": {"content": "old"}}],
+    )
+    result = read_claude_code_transcripts(transcripts_dir=tmp_path / "projects", observed_at=NOW)
+    assert result["activity.active_days"] == {"value": 0, "strength": "exact", "basis": ["transcript"]}
+    assert result["activity.tool_uses"] == {
+        "value": {},
+        "strength": "exact",
+        "basis": ["transcript"],
+        "coverage": "complete",
+    }
+    assert result["run.ever_used"] == {"value": "yes", "strength": "exact", "basis": ["transcript"]}
+    assert result["run.last_active_on"] == {"value": "2026-10-15", "strength": "exact", "basis": ["transcript"]}
+    assert result["credentials.used"] == {
+        "value": [],
+        "strength": "exact",
+        "basis": ["transcript"],
+        "coverage": "complete",
+        "window_days": 7,
+    }
+
+
+@pytest.mark.happy
+def test_read_claude_code_transcripts_never_buffers_or_repeats_transcript_text(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    marker = "INVENTED_TRANSCRIPT_SECRET_999"
+    proj = tmp_path / "projects" / f"proj-{marker}"
+    _write_jsonl(
+        proj / f"sess-{marker}.jsonl",
+        [
+            {
+                "type": "assistant",
+                "timestamp": "2026-12-03T10:00:00Z",
+                "message": {
+                    "content": [
+                        {"type": "text", "text": f"prompt {marker}"},
+                        {
+                            "type": "tool_use",
+                            "id": f"id-{marker}",
+                            "name": f"mcp__{marker}__tool",
+                            "input": {"command": f"curl -H {marker}"},
+                        },
+                    ]
+                },
+            }
+        ],
+    )
+
+    real_fdopen = os.fdopen
+    bufferings: list[int] = []
+
+    def spy_fdopen(fd: int, mode: str = "r", buffering: int = -1, *args: object, **kwargs: object) -> object:
+        bufferings.append(buffering)
+        return real_fdopen(fd, mode, buffering, *args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(os, "fdopen", spy_fdopen)
+    result = read_claude_code_transcripts(transcripts_dir=tmp_path / "projects", observed_at=NOW)
+    assert bufferings == [0]
+    captured = capsys.readouterr()
+    combined = json.dumps(result) + captured.out + captured.err
+    assert marker not in combined
+    assert str(tmp_path) not in combined
+
+
+@pytest.mark.unhappy
+def test_read_claude_code_transcripts_recovers_bad_and_truncated_lines_and_records_gaps(tmp_path: Path) -> None:
+    proj = tmp_path / "projects" / "live"
+    _write_jsonl(
+        proj / "live.jsonl",
+        [
+            "{broken-mid-line",
+            {
+                "type": "assistant",
+                "timestamp": "2026-12-03T09:00:00Z",
+                "message": {"content": [{"type": "tool_use", "id": "ok-1", "name": "Bash", "input": {}}]},
+            },
+            # Wrong types inside record -> recovered and counted as unreadable gap
+            {"type": "assistant", "timestamp": 123, "message": {"content": []}},
+            {"type": "assistant", "timestamp": "2026-12-03T09:01:00Z", "message": "not-obj"},
+            {"type": "assistant", "timestamp": "2026-12-03T09:02:00Z", "message": {"content": 123}},
+            {"type": "assistant", "timestamp": "2026-12-03T09:03:00Z", "message": {"content": [{"type": 1}]}},
+            {
+                "type": "assistant",
+                "timestamp": "2026-12-03T09:04:00Z",
+                "message": {"content": [{"type": "tool_use", "id": 1}]},
+            },
+            {
+                "type": "assistant",
+                "timestamp": "2026-12-03T09:05:00Z",
+                "message": {"content": [{"type": "tool_use", "name": 1}]},
+            },
+            # Missing / invalid timestamp on activity line -> records unreadable gap, still sets ever_used=yes
+            {"type": "user", "timestamp": "not-a-timestamp", "message": {"content": "hi"}},
+            # Deeply nested JSON line -> recovered
+            '{"a": ' + "[" * 70 + "]" * 70 + "}",
+            # Truncated live trailing line -> recovered
+            '{"type": "assistant", "timestamp": "2026-12-03T09:10:00Z", "message": {"content": [{"type": "tool_u',
+        ],
+    )
+    result = read_claude_code_transcripts(transcripts_dir=tmp_path / "projects", observed_at=NOW)
+    assert result["activity.active_days"] == {
+        "value": 1,
+        "strength": "exact",
+        "basis": ["transcript"],
+        "coverage": "partial",
+        "missing": ["unreadable"],
+    }
+    assert result["activity.tool_uses"] == {
+        "value": {"shell": 1},
+        "strength": "exact",
+        "basis": ["transcript"],
+        "coverage": "partial",
+        "missing": ["unreadable"],
+    }
+    assert result["run.ever_used"] == {"value": "yes", "strength": "exact", "basis": ["transcript"]}
+    assert result["run.last_active_on"] == {
+        "value": "2026-12-03",
+        "strength": "exact",
+        "basis": ["transcript"],
+        "coverage": "partial",
+        "missing": ["unreadable"],
+    }
+    assert result["credentials.used"] == {"value": None, "strength": "unknown", "reason": "not-looked-at"}
+
+
+@pytest.mark.unhappy
+def test_read_claude_code_transcripts_handles_symlinks_fifo_oversize_permissions_and_bad_args(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with pytest.raises(TypeError, match=r"^transcripts_dir must be a Path$"):
+        read_claude_code_transcripts(transcripts_dir="x", observed_at=NOW)  # type: ignore[arg-type]
+    with pytest.raises(TypeError, match=r"^observed_at must be a datetime$"):
+        read_claude_code_transcripts(transcripts_dir=tmp_path, observed_at="2026-12-03")  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match=r"^observed_at must be timezone-aware$"):
+        read_claude_code_transcripts(transcripts_dir=tmp_path, observed_at=datetime(2026, 12, 3, 12, 0, 0))
+    with pytest.raises(ValueError, match=r"^max_file_bytes must be a positive int$"):
+        read_claude_code_transcripts(transcripts_dir=tmp_path, observed_at=NOW, max_file_bytes=0)
+    with pytest.raises(ValueError, match=r"^max_file_bytes must be a positive int$"):
+        read_claude_code_transcripts(transcripts_dir=tmp_path, observed_at=NOW, max_file_bytes=True)
+
+    # Symlinked transcripts_dir -> unknown / not-looked-at
+    ext = tmp_path / "ext"
+    ext.mkdir()
+    sym_root = tmp_path / "sym-projects"
+    sym_root.symlink_to(ext)
+    sym_res = read_claude_code_transcripts(transcripts_dir=sym_root, observed_at=NOW)
+    unknown_nla = {"value": None, "strength": "unknown", "reason": "not-looked-at"}
+    assert sym_res["activity.active_days"] == unknown_nla
+    assert sym_res["activity.tool_uses"] == unknown_nla
+    assert sym_res["run.ever_used"] == unknown_nla
+    assert sym_res["run.last_active_on"] == unknown_nla
+    assert sym_res["credentials.used"] == unknown_nla
+
+    # Non-directory transcripts_dir -> unknown / unreadable
+    file_root = tmp_path / "file-projects"
+    file_root.write_text("x", encoding="utf-8")
+    file_res = read_claude_code_transcripts(transcripts_dir=file_root, observed_at=NOW)
+    unknown_unr = {"value": None, "strength": "unknown", "reason": "unreadable"}
+    assert file_res["activity.active_days"] == unknown_unr
+    assert file_res["activity.tool_uses"] == unknown_unr
+    assert file_res["run.ever_used"] == unknown_unr
+    assert file_res["run.last_active_on"] == unknown_unr
+    assert file_res["credentials.used"] == unknown_unr
+
+    # Mixed gaps inside projects dir: symlinked project, symlinked file, FIFO, oversized file, plain file in projects_dir
+    mix = tmp_path / "mix-projects"
+    (mix / "p1").mkdir(parents=True)
+    (mix / "plain-file").write_text("x", encoding="utf-8")
+    (mix / "sym-proj").symlink_to(ext)
+    (mix / "p1" / "sym.jsonl").symlink_to(ext)
+    fifo = mix / "p1" / "pipe.jsonl"
+    os.mkfifo(fifo)
+    over = mix / "p1" / "over.jsonl"
+    over.write_text('{"type": "user", "timestamp": "2026-12-03T10:00:00Z"}\n', encoding="utf-8")
+    mix_res = read_claude_code_transcripts(transcripts_dir=mix, observed_at=NOW, max_file_bytes=10)
+    assert mix_res["run.ever_used"] == unknown_unr
+    assert mix_res["run.last_active_on"] == unknown_unr
+    assert mix_res["activity.active_days"] == unknown_unr
+    assert mix_res["activity.tool_uses"] == unknown_unr
+    assert mix_res["credentials.used"] == unknown_unr
+
+    # One readable empty file + one symlink -> ever_used is unknown (not "no"!), active_days/tool_uses partial
+    part = tmp_path / "part-projects"
+    (part / "p1").mkdir(parents=True)
+    (part / "p1" / "empty.jsonl").write_text("", encoding="utf-8")
+    (part / "p1" / "sym.jsonl").symlink_to(ext)
+    (part / "p1" / "sess-x").mkdir()
+    (part / "p1" / "sess-x" / "subagents").symlink_to(ext)
+    part_res = read_claude_code_transcripts(transcripts_dir=part, observed_at=NOW)
+    assert part_res["run.ever_used"] == unknown_nla
+    assert part_res["run.last_active_on"] == unknown_nla
+    assert part_res["activity.active_days"]["missing"] == ["not-looked-at"]  # type: ignore[index]
+    assert part_res["activity.tool_uses"]["missing"] == ["not-looked-at"]  # type: ignore[index]
+    assert part_res["credentials.used"] == unknown_nla
+
+    # PermissionError on lstat / iterdir
+    perm = tmp_path / "perm-projects"
+    (perm / "p1" / "s1" / "subagents").mkdir(parents=True)
+    sub_file = perm / "p1" / "s1" / "subagents" / "a.jsonl"
+    sub_file.write_text("", encoding="utf-8")
+    real_lstat = Path.lstat
+    real_iterdir = Path.iterdir
+
+    def deny_root_lstat(self: Path) -> os.stat_result:
+        if self == perm:
+            raise PermissionError("denied")
+        return real_lstat(self)
+
+    monkeypatch.setattr(Path, "lstat", deny_root_lstat)
+    assert read_claude_code_transcripts(transcripts_dir=perm, observed_at=NOW)["run.ever_used"] == unknown_unr
+    monkeypatch.setattr(Path, "lstat", real_lstat)
+
+    def deny_root_iterdir(self: Path):
+        if self == perm:
+            raise PermissionError("denied")
+        return real_iterdir(self)
+
+    monkeypatch.setattr(Path, "iterdir", deny_root_iterdir)
+    assert read_claude_code_transcripts(transcripts_dir=perm, observed_at=NOW)["run.ever_used"] == unknown_unr
+    monkeypatch.setattr(Path, "iterdir", real_iterdir)
+
+    def deny_sub_lstat(self: Path) -> os.stat_result:
+        if self == sub_file:
+            raise PermissionError("denied")
+        return real_lstat(self)
+
+    monkeypatch.setattr(Path, "lstat", deny_sub_lstat)
+    assert read_claude_code_transcripts(transcripts_dir=perm, observed_at=NOW)["run.ever_used"] == unknown_unr
+    monkeypatch.setattr(Path, "lstat", real_lstat)
