@@ -57,7 +57,7 @@ def test_evidence_worked_example_validates_inside_example_1(product: Product) ->
         {
             "file": "~/.example-coder/settings.json",
             "line": 9,
-            "shape": {"tool": "tool-server", "program": "user-defined-1"},
+            "shape": {"tool": "tool-server", "program": "acme-tickets"},
         },
         {"file": "~/.example-coder/settings.json"},
     ],

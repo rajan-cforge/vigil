@@ -41,9 +41,9 @@ def test_plan09_example_is_within_the_limits(number: int) -> None:
 
 @pytest.mark.parametrize("number", EXAMPLE_NUMBERS)
 def test_plan09_example_shows_default_disclosure_only(number: int) -> None:
-    """Each example is written with no include name, so it carries no reduced-shape field."""
+    """Each example is written with nothing omitted (owner, 2026-12-04)."""
     line = spec.example(number)
-    assert line["disclosure"] == {"included": [], "source": "default"}
+    assert line["disclosure"] == {"omitted": [], "source": "default"}
     assert checks.disclosure_problems(line) == []
 
 

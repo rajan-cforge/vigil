@@ -42,10 +42,11 @@ def test_plan02_document_rows_that_are_not_word_lists_still_parse() -> None:
         ]
     )
     reference = shapes[spec.REFERENCE_ROW]
-    assert all(reference.match(text) for text in ("managed", "user", "user-local", "p1/project", "p12/local"))
-    assert not any(reference.match(text) for text in ("p0/project", "project", "p1", "p1/user", "user "))
-    assert shapes[spec.PROJECT_ROW].match("p3")
-    assert not shapes[spec.PROJECT_ROW].match("p0")
+    good = ("managed", "user", "user-local", "project:~/work/acme", "local:/srv/acme", "local:[omitted]")
+    assert all(reference.match(text) for text in good)
+    assert not any(reference.match(text) for text in ("p1/project", "project", "project:", "user:~/x", "user "))
+    assert all(shapes[spec.PROJECT_ROW].match(text) for text in ("~/work/acme", "/srv/acme", "[omitted]"))
+    assert not any(shapes[spec.PROJECT_ROW].match(text) for text in ("p3", "work/acme", "~", "~/"))
     assert set(checks.PATTERN_FIELDS.values()) == set(shapes)
 
 
@@ -62,9 +63,9 @@ def test_plan02_document_checker_maps_every_closed_vocabulary_and_no_other() -> 
     assert used == set(spec.vocabularies()) - {spec.FEATURES_ROW}
 
 
-def test_plan02_document_include_names_agree_between_table_and_vocabulary() -> None:
-    """The "How a company turns more on" table and the ``disclosure.included`` row list the same names."""
-    assert sorted(spec.include_names()) == sorted(spec.vocabularies()["disclosure.included"])
+def test_plan02_document_omit_names_agree_between_table_and_vocabulary() -> None:
+    """The "How a company leaves things out" table and the ``disclosure.omitted`` row list the same names."""
+    assert sorted(spec.omit_names()) == sorted(spec.vocabularies()["disclosure.omitted"])
 
 
 def test_plan02_document_rule_groups_agree_between_tables() -> None:
