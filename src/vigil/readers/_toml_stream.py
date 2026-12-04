@@ -40,6 +40,7 @@ class _Fact:
     line: int
     value: _Value | None
     form: _Form
+    key_has_marker: bool
 
 
 def _matching(characters: Iterable[str], choices: Iterable[str]) -> str | None:
@@ -52,10 +53,14 @@ def _matching(characters: Iterable[str], choices: Iterable[str]) -> str | None:
 
 
 class _Toml:
-    def __init__(self, source: BinaryIO, fields: Mapping[_Pattern, frozenset[_Value]]) -> None:
+    def __init__(
+        self, source: BinaryIO, fields: Mapping[_Pattern, frozenset[_Value]], key_parts: frozenset[str]
+    ) -> None:
         self.source = source
         self.fields = fields
         self.known = frozenset(key for pattern in fields for key in pattern if key != "*")
+        self.markers = {hashlib.sha256(part.casefold().encode()).digest() for part in key_parts}
+        self.marked: set[bytes] = set()
         self.byte = -1
         self.line = 1
         self.remaining = _MAX_BYTES
@@ -173,14 +178,26 @@ class _Toml:
 
     def key(self) -> _Key:
         digest = hashlib.sha256()
+        part = hashlib.sha256()
+        marked = False
 
         def track() -> Iterator[str]:
+            nonlocal part, marked
             for char in self.keys():
                 digest.update(char.encode("utf-8"))
+                if self.markers:
+                    if char.isalnum():
+                        part.update(char.casefold().encode("utf-8"))
+                    else:
+                        marked |= part.digest() in self.markers
+                        part = hashlib.sha256()
                 yield char
 
         match = _matching(track(), self.known)
-        return digest.digest() if match is None else match
+        key_id = digest.digest()
+        if marked or part.digest() in self.markers:
+            self.marked.add(key_id)
+        return key_id if match is None else match
 
     def path(self) -> tuple[_Key, ...]:
         self.space()
@@ -333,7 +350,8 @@ class _Toml:
             for key, part in zip(pattern, path, strict=True)
             if key == "*"
         )
-        self.facts.append(_Fact(pattern, groups, line, value, form))
+        key_has_marker = pattern[-1] == "*" and groups[-1] in self.marked
+        self.facts.append(_Fact(pattern, groups, line, value, form, key_has_marker))
 
     def document(self) -> tuple[_Fact, ...]:
         table: tuple[_Key, ...] = ()
@@ -375,8 +393,10 @@ class _Toml:
         return tuple(self.facts)
 
 
-def scan_toml(path: Path, fields: Mapping[_Pattern, frozenset[_Value]]) -> tuple[_Status, tuple[_Fact, ...]]:
-    """Return only declared key paths, opaque group IDs, and explicitly allowed literals."""
+def scan_toml(
+    path: Path, fields: Mapping[_Pattern, frozenset[_Value]], *, key_parts: frozenset[str] = frozenset()
+) -> tuple[_Status, tuple[_Fact, ...]]:
+    """Select declared keys, opaque group IDs, safe literals, and wildcard key-part matches."""
     if not path.is_absolute():
         return "unreadable", ()
     try:
@@ -390,6 +410,6 @@ def scan_toml(path: Path, fields: Mapping[_Pattern, frozenset[_Value]]) -> tuple
             info = os.fstat(source.fileno())
             if not stat.S_ISREG(info.st_mode) or info.st_size > _MAX_BYTES:
                 return "unreadable", ()
-            return "read", _Toml(source, fields).document()
+            return "read", _Toml(source, fields, key_parts).document()
     except (OSError, ValueError):
         return "unreadable", ()
