@@ -284,6 +284,8 @@ def _scalar(path: str, node: object, line: dict) -> list[str]:
     if path == "exposure.listening.value[].port":
         if type(node) is not int or not PORT_RANGE[0] <= node <= PORT_RANGE[1]:
             problems.append(f"{path}: not a whole number in the port range")
+    if path == "credentials.in_reach.value[].count" and not (type(node) is int and node >= 0):
+        problems.append(f"{path}: a whole number, 0 or more")
     if path in _DERIVED_IDS and not (isinstance(node, str) and _HEX16.fullmatch(node)):
         problems.append(f"{path}: not 16 lower-case hex characters")
     if isinstance(node, str):
@@ -402,6 +404,9 @@ def validate_line(line: str) -> list[str]:
                 problems.append(f"{path}: a plain value, or an unknown answer")
         elif isinstance(node, dict | list) and (path in _SINGLE_VALUE or _READER.fullmatch(path)):
             problems.append(f"{path}: holds one value, not a list or a map")
+        if path == "credentials.in_reach.value[]" and isinstance(node, dict):
+            if "loaded_in_agent" in node and node.get("kind") != "ssh-private-key":
+                problems.append("credentials.in_reach.value[].loaded_in_agent: only on an ssh-private-key entry")
         if isinstance(node, dict):
             problems.extend(_object(path, node))
         elif not isinstance(node, list):
