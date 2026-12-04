@@ -1205,3 +1205,29 @@ def test_validate_line_counts_bare_tool_names_in_neither_bound(product: Product)
         {"bare-tool-name": 2},
     )
     assert product.validate_line(json.dumps(line)) == []
+
+
+@pytest.mark.unhappy
+def test_validate_line_reports_an_unknown_answer_that_carries_only_missing(product: Product) -> None:
+    """missing without coverage on an unknown answer is coverage all the same, and is reported."""
+    line = spec.example(1)
+    line["exposure"]["listening"] = {
+        "value": None,
+        "strength": "unknown",
+        "reason": "unreadable",
+        "missing": ["unreadable"],
+    }
+    assert "exposure.listening: an unknown answer carries no coverage" in product.validate_line(json.dumps(line))
+
+
+@pytest.mark.unhappy
+def test_validate_line_checks_every_instance_after_one_with_malformed_references(product: Product) -> None:
+    """A first instance whose rule_sets is not a list of names does not stop the next one being checked."""
+    line = spec.example(4)
+    instances = line["run"]["instances"]["value"]
+    second = json.loads(json.dumps(instances[0]))
+    second["rule_sets"] = ["managed", *second["rule_sets"]]
+    instances[0]["rule_sets"] = [1]
+    instances[1:1] = [second]
+    problems = product.validate_line(json.dumps(line))
+    assert problems.count("run.instances.value[].rule_sets: names a rule set the record does not carry") == 2
