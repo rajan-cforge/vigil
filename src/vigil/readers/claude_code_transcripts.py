@@ -6,10 +6,10 @@ Documented layout (docs/claims.md K25 & point 11, docs/record-format.md):
 - Counts activity dates, `tool_use` kinds, and `credentials.used` in the 7-day UTC window
   ending on the UTC date of `observed_at` (inclusive), deduplicating `tool_use` blocks once
   per `id` via a streaming SHA-256 digest without retaining transcript text (INV-A).
-- `credentials.used` matches only the first shell program name (`aws`, `gh`, `ssh`,
-  `security`, `gcloud`, `az`, `op`, `kubectl`) with no other command text read or kept, and
-  file-tool target paths against the credential locations in `rules.py`. Activity answers
-  carry no evidence.
+- `credentials.used` matches declared shell program basenames (`aws`, `gh`, `ssh`,
+  `security`, `gcloud`, `az`, `op`, `kubectl`) at the start of every command segment past
+  leading assignments and wrappers with no other text kept, and file-tool target paths
+  against the credential locations in `rules.py`. Activity answers carry no evidence.
 """
 
 from __future__ import annotations
@@ -70,7 +70,7 @@ _PATH_CRED_KINDS = {
     ".env": "project-env-file",
     "keychains": "other",
 }
-_ToolHit = tuple[bytes | None, str, tuple[str, str, str] | None]
+_ToolHit = tuple[bytes | None, str, tuple[tuple[str, str, str], ...]]
 
 
 def default_claude_code_transcripts_dir(home: Path) -> Path:
@@ -80,17 +80,17 @@ def default_claude_code_transcripts_dir(home: Path) -> Path:
     return home / TRANSCRIPTS_DIR_RELPATH
 
 
-def _scan_input(stream: JsonStream) -> tuple[str | None, str | None]:
+def _scan_input(stream: JsonStream) -> tuple[tuple[str, ...], str | None]:
     if stream.ws() != 123:
         stream.skip_value(4)
-        return (None, None)
-    cmd_prog: str | None = None
+        return ((), None)
+    cmd_progs: tuple[str, ...] = ()
     path_marker: str | None = None
 
     def on_in(k: str | object, _ln: int) -> None:
-        nonlocal cmd_prog, path_marker
+        nonlocal cmd_progs, path_marker
         if k == "command" and stream.ws() == 34:
-            cmd_prog = stream.match_command_program(_SHELL_CRED_KINDS)
+            cmd_progs = stream.match_command_programs(_SHELL_CRED_KINDS)
         elif k in ("file_path", "path", "notebook_path") and stream.ws() == 34:
             hit = stream.match_path_markers(_PATH_CRED_KINDS)
             if hit is not None:
@@ -99,7 +99,7 @@ def _scan_input(stream: JsonStream) -> tuple[str | None, str | None]:
             stream.skip_value(5)
 
     stream.scan_object(("command", "file_path", "path", "notebook_path"), on_in)
-    return (cmd_prog, path_marker)
+    return (cmd_progs, path_marker)
 
 
 def _scan_block(stream: JsonStream) -> _ToolHit | None:
@@ -109,11 +109,11 @@ def _scan_block(stream: JsonStream) -> _ToolHit | None:
     is_tool = False
     tool_id: bytes | None = None
     kind = "other"
-    cmd_prog: str | None = None
+    cmd_progs: tuple[str, ...] = ()
     path_marker: str | None = None
 
     def on_field(k: str | object, _ln: int) -> None:
-        nonlocal is_tool, tool_id, kind, cmd_prog, path_marker
+        nonlocal is_tool, tool_id, kind, cmd_progs, path_marker
         if k == "type":
             stream.ws()
             is_tool = stream.match_string(("tool_use",)) == "tool_use"
@@ -125,19 +125,19 @@ def _scan_block(stream: JsonStream) -> _ToolHit | None:
             matched = stream.match_string(_EXACT_TOOLS, prefixes=_TOOL_PREFIXES)
             kind = _TOOL_KINDS[matched] if isinstance(matched, str) else "other"
         elif k == "input":
-            cmd_prog, path_marker = _scan_input(stream)
+            cmd_progs, path_marker = _scan_input(stream)
         else:
             stream.skip_value(4)
 
     stream.scan_object(("type", "id", "name", "input"), on_field)
     if not is_tool:
         return None
-    cred: tuple[str, str, str] | None = None
-    if kind == "shell" and cmd_prog is not None:
-        cred = (_SHELL_CRED_KINDS[cmd_prog], "default-use", "likely")
+    creds: tuple[tuple[str, str, str], ...] = ()
+    if kind == "shell" and cmd_progs:
+        creds = tuple((_SHELL_CRED_KINDS[p], "default-use", "likely") for p in cmd_progs)
     elif kind in _FILE_TOOL_KINDS and path_marker is not None:
-        cred = (_PATH_CRED_KINDS[path_marker], "named-in-command", "exact")
-    return (tool_id, kind, cred)
+        creds = ((_PATH_CRED_KINDS[path_marker], "named-in-command", "exact"),)
+    return (tool_id, kind, creds)
 
 
 def _scan_message(stream: JsonStream) -> list[_ToolHit]:
@@ -323,14 +323,13 @@ def read_claude_code_transcripts(
         if start_iso <= rec_date <= end_iso:
             active_dates.add(rec_date)
             if rec_type == "assistant":
-                for tid, kind, cred in uses:
+                for tid, kind, creds in uses:
                     if tid is not None:
                         if tid in seen_tool_ids:
                             continue
                         seen_tool_ids.add(tid)
                     tool_uses[kind] += 1
-                    if cred is not None:
-                        cred_counts[cred] += 1
+                    cred_counts.update(creds)
 
     for path in files:
         status, skipped = read_jsonl_file_recovering(
