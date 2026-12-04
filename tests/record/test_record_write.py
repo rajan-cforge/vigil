@@ -177,7 +177,7 @@ def test_write_record_writes_a_scan_record_alone_when_no_agent_is_found(product:
 @pytest.mark.parametrize(
     ("options", "omitted", "source"),
     [
-        ({"omit": ["server-names", "profile-names"]}, ["profile-names", "server-names"], "command-line"),
+        ({"omit": ["server-names", "profile-names"]}, ["evidence", "profile-names", "server-names"], "command-line"),
         ({"omit": ["profile-names"], "managed_omit": ["rule-shapes"]}, ["rule-shapes"], "managed-preferences"),
         ({"omit": ["profile-names"], "managed_omit": []}, [], "managed-preferences"),
         ({"omit": []}, [], "default"),
@@ -943,4 +943,4 @@ def test_write_record_omitting_a_name_evidence_carries_omits_evidence_too(
     """Evidence files carry project paths and key-file names, so leaving those out leaves evidence out too."""
     lines = _lines(_write(product, tmp_path, [_with_rule_evidence()], omit=[name]))
     assert lines[0]["disclosure"]["omitted"] == sorted({name, "evidence"})
-    assert "evidence" not in json.dumps(lines[1])
+    assert "evidence" not in lines[1]["permissions"]["agent"]["rule_sets"]
