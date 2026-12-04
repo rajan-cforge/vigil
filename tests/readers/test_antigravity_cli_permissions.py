@@ -86,11 +86,9 @@ def test_read_antigravity_cli_permissions_absent_file_gives_sparse_defaults(tmp_
             "reason": "held-in-vendor-account",
         },
         "permissions.agent.sandbox": {
-            "value": "off",
-            "strength": "exact",
-            "basis": ["settings-file"],
-            "coverage": "partial",
-            "missing": ["held-in-vendor-account"],
+            "value": None,
+            "strength": "unknown",
+            "reason": "not-looked-at",
         },
         "permissions.agent.bypass_available": {
             "value": "yes",
@@ -132,7 +130,7 @@ def test_read_antigravity_cli_permissions_parses_settings_rules_modes_proxy_and_
             "agentMode": "accept-edits",
             "toolPermission": "always-proceed",
             "enableTerminalSandbox": True,
-            "allowNonWorkspaceAccess": "off",
+            "allowNonWorkspaceAccess": False,
             "trustedWorkspaces": ["/synthetic/ws1", "/synthetic/ws2"],
             "sandboxProxy": {"host": "proxy.invalid", "username": "u", "password": "p"},
             "permissions": {
@@ -185,14 +183,23 @@ def test_read_antigravity_cli_permissions_parses_settings_rules_modes_proxy_and_
     record["credentials"]["in_settings"] = result["credentials.in_settings"]
     assert validate_line(json.dumps(record)) == []
 
-    # Check mode precedence & allowNonWorkspaceAccess widening
-    for tp, am, exp_mode in (
-        ("strict", "auto", "manual"),
-        ("request-review", "auto", "auto"),
-        ("proceed-in-sandbox", "plan", "plan"),
-        ("request-review", "default", "manual"),
-        ("request-review", "future-mode", "other"),
-        (None, None, "not-set"),
+    # Check mode precedence, explicit empty-string manual mode, sandbox with Auto vs non-Auto, and allowNonWorkspaceAccess
+    unk_nla = {"value": None, "strength": "unknown", "reason": "not-looked-at"}
+    likely_off = {
+        "value": "off",
+        "strength": "likely",
+        "basis": ["settings-file", "vendor-documentation"],
+        "coverage": "partial",
+        "missing": ["held-in-vendor-account"],
+    }
+    for tp, am, exp_mode, exp_sbx in (
+        ("strict", "auto", "manual", likely_off),
+        ("request-review", "auto", "auto", unk_nla),
+        ("proceed-in-sandbox", "plan", "plan", likely_off),
+        ("request-review", "default", "manual", likely_off),
+        ("request-review", "", "manual", likely_off),
+        ("request-review", "future-mode", "other", unk_nla),
+        (None, None, "not-set", unk_nla),
     ):
         p = tmp_path / f"mode-{tp}-{am}.json"
         doc: dict[str, object] = {}
@@ -203,9 +210,21 @@ def test_read_antigravity_cli_permissions_parses_settings_rules_modes_proxy_and_
         _write_json(p, doc)
         r = read_antigravity_cli_permissions(settings_path=p)
         assert r["permissions.agent.rule_sets"]["value"][0]["default_mode"] == exp_mode  # type: ignore[index]
+        assert r["permissions.agent.sandbox"] == exp_sbx
+
+    # Explicit enableTerminalSandbox=False under Auto mode yields exact off
+    auto_off = tmp_path / "auto-off.json"
+    _write_json(auto_off, {"agentMode": "auto", "enableTerminalSandbox": False})
+    assert read_antigravity_cli_permissions(settings_path=auto_off)["permissions.agent.sandbox"] == {
+        "value": "off",
+        "strength": "exact",
+        "basis": ["settings-file"],
+        "coverage": "partial",
+        "missing": ["held-in-vendor-account"],
+    }
 
     non_ws = tmp_path / "non-ws.json"
-    _write_json(non_ws, {"allowNonWorkspaceAccess": "on"})
+    _write_json(non_ws, {"allowNonWorkspaceAccess": True})
     r_nws = read_antigravity_cli_permissions(settings_path=non_ws)
     assert r_nws["permissions.agent.widest_configured"]["value"] == "file-rule-on-home-or-credential-location"
 
@@ -245,6 +264,12 @@ def test_read_antigravity_cli_permissions_never_buffers_proxy_secrets_or_repeats
         bufferings.append(buffering)
         return real_fdopen(fd, mode, buffering, *args, **kwargs)  # type: ignore[arg-type]
 
+    def fail_string_classifier(*_args: object, **_kwargs: object) -> str:
+        pytest.fail("reader must classify rules from stream state without materializing rule text")
+
+    import vigil.readers.antigravity_cli_permissions as ag_mod
+
+    monkeypatch.setattr(ag_mod, "group_antigravity_allow_rule", fail_string_classifier)
     monkeypatch.setattr(os, "fdopen", spy_fdopen)
     result = read_antigravity_cli_permissions(settings_path=settings)
     assert bufferings == [0]
@@ -265,6 +290,9 @@ def test_read_antigravity_cli_permissions_never_buffers_proxy_secrets_or_repeats
         b'{"toolPermission": true}',
         b'{"enableTerminalSandbox": "yes"}',
         b'{"allowNonWorkspaceAccess": 1}',
+        b'{"allowNonWorkspaceAccess": "on"}',
+        b'{"allowNonWorkspaceAccess": "off"}',
+        b'{"allowNonWorkspaceAccess": "invented"}',
         b'{"trustedWorkspaces": "nope"}',
         b'{"trustedWorkspaces": [1]}',
         b'{"sandboxProxy": []}',
