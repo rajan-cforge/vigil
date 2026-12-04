@@ -62,7 +62,7 @@ def test_machine_view_describes_example_1_in_words(tmp_path: Path) -> None:
     assert row["type"] == "Agent" and row["status"] == "Running"
     assert row["without_asking"] == "Any interpreter"
     assert row["credentials"].startswith("AWS long-lived key")
-    assert row["last_active"] == spec.example(1)["run"]["last_active_on"]["value"]
+    assert row["last_active"] == spec.example(1)["run"]["last_active_at"]["value"]
 
 
 @pytest.mark.happy
@@ -102,7 +102,7 @@ def test_machine_view_shows_every_unknown_with_its_reason(tmp_path: Path) -> Non
 def test_machine_view_names_a_field_the_record_does_not_carry(tmp_path: Path) -> None:
     """A field left out of the record, or an AI app's agent-only field, reads as such, never as none."""
     item = spec.example(1)
-    del item["run"]["last_active_on"], item["credentials"]
+    del item["run"]["last_active_at"], item["credentials"]
     row = _view(tmp_path, [spec.example(7), item])["agents"][0]
     assert row["last_active"] == "Not in this record"
     assert row["credentials"] == "Not in this record"

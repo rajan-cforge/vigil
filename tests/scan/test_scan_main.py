@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import os
 import platform
+import pwd
 from pathlib import Path
 
 import pytest
@@ -166,7 +167,7 @@ def test_machine_mapping_names_this_machine_and_its_account_and_codex_system_fil
     home = tmp_path / "someone"
     machine = cli.machine_mapping(home, identity=IDENTITY)
     assert machine["serial_number"] == "EXAMPLE0001" and machine["host_name"] == platform.node()
-    assert machine["account_name"] == "someone"
+    assert machine["account_name"] == pwd.getpwuid(os.getuid()).pw_name
     etc = Path("/" + "etc/codex")
     assert machine["codex_system_config"] == etc / "config.toml"
     assert machine["codex_requirements"] == etc / "requirements.toml"
