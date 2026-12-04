@@ -140,7 +140,7 @@ def test_listening_answers_records_partial_coverage_for_unreadable_and_unattribu
             6: _socket(9999, b"\xc0\x00\x02\x01"),
         },
     )
-    assert _answers(_running(_match(), _match(32, via="parent"), count_reason="not-looked-at")) == {
+    assert _answers(_running(_match(), _match(32, started_at=None), count_reason="not-looked-at")) == {
         "value": [{"port": 8000, "bound": "every-interface", "owner": "agent"}],
         "strength": "exact",
         "basis": ["socket-table"],
@@ -243,12 +243,43 @@ def test_snapshot_listeners_reports_invalid_Listener_rows_in_ListenerSnapshot(mo
 @pytest.mark.unhappy
 def test_listening_answers_preserves_the_reason_for_unattributed_processes(monkeypatch):
     _api(monkeypatch, table=b"")
-    state = _running(_match(31, via="parent"))
+    state = RunState("unknown", "unknown", ("process-table",), reason="cannot-be-known-from-disk")
     assert _answers(state) == {"value": None, "strength": "unknown", "reason": "cannot-be-known-from-disk"}
 
 
 @pytest.mark.unhappy
 def test_listening_answers_prefers_read_failure_over_an_unattributed_process(monkeypatch):
     _api(monkeypatch, table=None, starts=(200,))
-    state = _running(_match(), _match(32, via="parent"))
+    state = _running(_match(), count_reason="cannot-be-known-from-disk")
     assert _answers(state) == {"value": None, "strength": "unknown", "reason": "unreadable"}
+
+
+@pytest.mark.happy
+def test_listening_answers_marks_parent_matched_tool_servers_likely(monkeypatch):
+    _api(
+        monkeypatch,
+        table=_fds((4, 2)),
+        sockets={4: _socket(8123, bytes(4))},
+        starts=(200, 200, 200, 200),
+    )
+    assert _answers(_running(_match(31), _match(32, via="parent"))) == {
+        "value": [
+            {
+                "port": 8123,
+                "bound": "every-interface",
+                "owner": "agent",
+                "strength": "exact",
+                "basis": ["socket-table"],
+            },
+            {
+                "port": 8123,
+                "bound": "every-interface",
+                "owner": "tool-server",
+                "strength": "likely",
+                "basis": ["socket-table"],
+            },
+        ],
+        "strength": "likely",
+        "basis": ["socket-table"],
+        "coverage": "complete",
+    }
