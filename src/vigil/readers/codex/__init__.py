@@ -21,6 +21,7 @@ _FIELDS = {
     ("approval_policy",): frozenset({"on-request", "never", "on-failure"}),
     ("sandbox_workspace_write", "network_access"): frozenset({True, False}),
     ("projects",): frozenset(),
+    ("projects", "*"): frozenset(),
     ("projects", "*", "trust_level"): frozenset({"trusted", "untrusted"}),
     ("mcp_oauth_credentials_store",): frozenset({"auto", "file", "keyring"}),
     ("mcp_servers",): frozenset(),
@@ -102,9 +103,10 @@ def _trust(gap: str | None, facts: tuple[_Fact, ...]) -> dict[str, object]:
     for fact in facts:
         if fact.path == ("projects",) and fact.form != "header":
             return _unknown("not-looked-at" if fact.form == "table" else "unreadable")
-    if any(fact.value is None for fact in trust):
+    blocked = {fact.groups for fact in facts if fact.path == ("projects", "*") and fact.form != "header"}
+    if blocked or any(fact.value is None for fact in trust):
         missing.add("unreadable")
-    count = sum(fact.value == "trusted" for fact in trust)
+    count = sum(fact.value == "trusted" and fact.groups not in blocked for fact in trust)
     return _unknown("unreadable") if missing and not count else _answer(count, missing=missing)
 
 
@@ -125,14 +127,26 @@ def _inventory(
         project = f"p{project_number}" if scope == "project" else None
         if gap:
             gaps.add(gap)
+        invalid_root = next((fact for fact in facts if fact.path == ("mcp_servers",) and fact.form != "header"), None)
+        if invalid_root:
+            gaps.add("not-looked-at" if invalid_root.form == "table" else "unreadable")
+            continue
+        blocked = {fact.groups[0] for fact in facts if fact.path == _MCP and fact.form != "header"}
+        blocked_credentials = {
+            (fact.groups[0], fact.path[-1])
+            for fact in facts
+            if fact.path[:2] == _MCP
+            and fact.path[2:] in (("env",), ("http_headers",), ("oauth",))
+            and fact.form != "header"
+        }
         grouped: dict[bytes, dict[tuple[str, ...], _Fact]] = {}
         for fact in facts:
-            if fact.path == ("mcp_servers",) and fact.form != "header":
-                gaps.add("not-looked-at" if fact.form == "table" else "unreadable")
             if fact.path[:2] == _MCP:
                 suffix = fact.path[2:]
                 if suffix in (("env", "*"), ("http_headers", "*"), ("oauth", "client_secret")):
-                    if fact.form != "string":
+                    if fact.groups[0] in blocked or (fact.groups[0], suffix[0]) in blocked_credentials:
+                        credential_gaps.add("unreadable")
+                    elif fact.form != "string":
                         credential_gaps.add("unreadable")
                     elif suffix[0] == "oauth" or fact.groups[1] in _CREDENTIAL_KEYS[suffix[0]]:
                         credentials[scope, project] += 1
