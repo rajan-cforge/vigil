@@ -2,10 +2,10 @@
 
 Documented locations and keys (docs/claims.md AG7):
 - Global MCP: `~/.gemini/config/mcp_config.json`; workspace MCP: `<workspace>/.agents/mcp_config.json`;
-  plugin MCP: `<plugin>/mcp_config.json` (`mcpServers` with `command`, `serverUrl`/`url`, `type`,
-  `disabled`, `headers` counted only as `credentials.in_settings`, never buffered).
+  plugin MCP: `<plugin>/mcp_config.json` (`mcpServers` with string `command`/`serverUrl`/`url`/`type`,
+  bool `disabled`, string-valued `headers` and `oauth` secrets counted only as `credentials.in_settings`).
 - Global hooks: `~/.gemini/config/hooks.json`; workspace hooks: `<workspace>/.agents/hooks.json`;
-  plugin hooks: `<plugin>/hooks.json`.
+  plugin hooks: `<plugin>/hooks.json` (validates string `command`/`url`/`type`/`matcher` shapes).
 - Global plugins: `~/.gemini/config/plugins/<plugin>/`; workspace plugins: `<workspace>/.agents/plugins/<plugin>/`.
 """
 
@@ -17,7 +17,7 @@ from collections import Counter
 from collections.abc import Sequence
 from pathlib import Path
 
-from vigil.readers._json_stream import MAX_FILE_BYTES, JsonStream, read_json_file
+from vigil.readers._json_stream import MAX_FILE_BYTES, UNKNOWN_KEY, BadJson, JsonStream, read_json_file
 
 GLOBAL_MCP_RELPATH = Path(".gemini/config/mcp_config.json")
 GLOBAL_HOOKS_RELPATH = Path(".gemini/config/hooks.json")
@@ -39,6 +39,9 @@ _HOOK_EVENTS = {
     "PreCompact": "before-compaction",
     "Notification": "notify",
 }
+_OAUTH_SECRET_KEYS = (
+    "clientSecret client_secret CLIENT_SECRET accessToken access_token refreshToken refresh_token token secret"
+).split()
 _ServerRec = tuple[str, bool, bool]
 
 
@@ -49,14 +52,25 @@ def default_antigravity_cli_connection_paths(home: Path) -> tuple[Path, Path, Pa
     return (home / GLOBAL_MCP_RELPATH, home / GLOBAL_HOOKS_RELPATH, home / GLOBAL_PLUGINS_RELPATH)
 
 
+def _scan_nonempty_str(stream: JsonStream) -> bool:
+    stream.ws()
+    return stream.match_string(("",)) is UNKNOWN_KEY
+
+
 def _scan_mcp_server(stream: JsonStream) -> _ServerRec:
     tr: str | None = None
-    has_cmd = has_url = disabled = has_headers = False
+    has_cmd = has_url = disabled = has_cred = False
 
     def on_hdr(_hk: str | object, _hln: int) -> None:
-        nonlocal has_headers
-        has_headers = True
-        stream.skip_value(4)
+        nonlocal has_cred
+        has_cred = _scan_nonempty_str(stream) or has_cred
+
+    def on_oauth(ok: str | object, _oln: int) -> None:
+        nonlocal has_cred
+        if isinstance(ok, str):
+            has_cred = _scan_nonempty_str(stream) or has_cred
+        else:
+            stream.skip_value(4)
 
     def on_field(k: str | object, _ln: int) -> None:
         nonlocal tr, has_cmd, has_url, disabled
@@ -67,19 +81,19 @@ def _scan_mcp_server(stream: JsonStream) -> _ServerRec:
         elif k == "disabled":
             disabled = stream.read_bool()
         elif k == "command":
-            has_cmd = True
-            stream.skip_value(3)
+            has_cmd = _scan_nonempty_str(stream)
         elif k in ("serverUrl", "url"):
-            has_url = True
-            stream.skip_value(3)
+            has_url = _scan_nonempty_str(stream)
         elif k == "headers":
             stream.scan_object((), on_hdr)
+        elif k == "oauth":
+            stream.scan_object(_OAUTH_SECRET_KEYS, on_oauth)
         else:
             stream.skip_value(3)
 
-    stream.scan_object(("type", "disabled", "command", "serverUrl", "url", "headers"), on_field)
+    stream.scan_object(("type", "disabled", "command", "serverUrl", "url", "headers", "oauth"), on_field)
     resolved = tr if tr is not None else ("stdio" if has_cmd else ("streamable-http" if has_url else "other"))
-    return (resolved, not disabled, has_headers)
+    return (resolved, not disabled, has_cred)
 
 
 def _parse_mcp_file(stream: JsonStream) -> list[_ServerRec]:
@@ -95,30 +109,42 @@ def _parse_mcp_file(stream: JsonStream) -> list[_ServerRec]:
     return out
 
 
+def _scan_hook_obj(stream: JsonStream, depth: int, *, allow_nested: bool) -> int:
+    saw_nested = has_action = False
+    nested_total = 0
+
+    def on_nested() -> None:
+        nonlocal nested_total
+        nested_total += _scan_hook_obj(stream, depth + 1, allow_nested=False)
+
+    def on_hk(k: str | object, _ln: int) -> None:
+        nonlocal saw_nested, has_action
+        if allow_nested and k == "hooks":
+            saw_nested = True
+            stream.scan_array(on_nested)
+        elif k in ("command", "url"):
+            has_action = _scan_nonempty_str(stream) or has_action
+        elif k in ("type", "matcher"):
+            stream.ws()
+            stream.match_string(())
+        else:
+            stream.skip_value(depth + 1)
+
+    keys = ("hooks", "command", "url", "type", "matcher") if allow_nested else ("command", "url", "type", "matcher")
+    stream.scan_object(keys, on_hk)
+    if saw_nested:
+        return nested_total
+    if not has_action:
+        raise BadJson
+    return 1
+
+
 def _scan_hook_list(stream: JsonStream, depth: int) -> int:
     total = 0
 
     def on_group() -> None:
         nonlocal total
-        saw = False
-
-        def on_gk(k: str | object, _ln: int) -> None:
-            nonlocal total, saw
-            if k == "hooks":
-                saw = True
-
-                def on_h() -> None:
-                    nonlocal total
-                    stream.scan_object((), lambda _hk, _hln: stream.skip_value(depth + 3))
-                    total += 1
-
-                stream.scan_array(on_h)
-            else:
-                stream.skip_value(depth + 2)
-
-        stream.scan_object(("hooks",), on_gk)
-        if not saw:
-            total += 1
+        total += _scan_hook_obj(stream, depth + 1, allow_nested=True)
 
     stream.scan_array(on_group)
     return total
@@ -161,11 +187,8 @@ def _safe_iter_dir(folder: Path, missing: set[str]) -> tuple[list[tuple[Path, os
     except OSError:
         missing.add("unreadable")
         return (None, False)
-    if stat.S_ISLNK(st.st_mode):
-        missing.add("not-looked-at")
-        return (None, False)
-    if not stat.S_ISDIR(st.st_mode):
-        missing.add("unreadable")
+    if stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode):
+        missing.add("not-looked-at" if stat.S_ISLNK(st.st_mode) else "unreadable")
         return (None, False)
     try:
         entries = sorted(folder.iterdir(), key=lambda p: p.name)
@@ -191,10 +214,19 @@ def _count_component(plugin_dir: Path, sub: str, *, is_skill: bool, missing: set
     for entry, st in entries:
         if stat.S_ISLNK(st.st_mode):
             missing.add("not-looked-at")
-        elif is_skill:
-            if stat.S_ISDIR(st.st_mode) and (entry / "SKILL.md").is_file():
+        elif is_skill and stat.S_ISDIR(st.st_mode):
+            try:
+                sst = (entry / "SKILL.md").lstat()
+            except FileNotFoundError:
+                continue
+            except OSError:
+                missing.add("unreadable")
+                continue
+            if stat.S_ISLNK(sst.st_mode):
+                missing.add("not-looked-at")
+            elif stat.S_ISREG(sst.st_mode):
                 total += 1
-        elif stat.S_ISREG(st.st_mode) and entry.name.endswith(".md"):
+        elif not is_skill and stat.S_ISREG(st.st_mode) and entry.name.endswith(".md"):
             total += 1
     return total
 
@@ -249,10 +281,7 @@ def read_antigravity_cli_connections(
     provides = {"skills": 0, "subagents": 0, "commands": 0, "tool_servers": 0, "hooks": 0}
     plugin_count = 0
     user_num = plug_num = 0
-    s_miss: set[str] = set()
-    h_miss: set[str] = set()
-    p_miss: set[str] = set()
-    c_miss: set[str] = set()
+    s_miss, h_miss, p_miss, c_miss = (set[str]() for _ in range(4))
     s_ok = h_ok = p_ok = c_ok = False
 
     def ingest_mcp(path: Path, *, scope: str, source: str, project: str | None, is_plugin: bool) -> None:
@@ -271,16 +300,13 @@ def read_antigravity_cli_connections(
         for tr, enabled, has_hdr in items:
             if is_plugin:
                 plug_num += 1
-                name = f"plugin-defined-{plug_num}"
                 provides["tool_servers"] += 1
             else:
                 user_num += 1
-                name = f"user-defined-{user_num}"
-            servers.append(
-                {"name": name, "scope": scope, "source": source, "transport": tr, "enabled": "yes" if enabled else "no"}
-            )
-            if has_hdr:
-                hdr_cnt += 1
+            name = f"plugin-defined-{plug_num}" if is_plugin else f"user-defined-{user_num}"
+            en = "yes" if enabled else "no"
+            servers.append({"name": name, "scope": scope, "source": source, "transport": tr, "enabled": en})
+            hdr_cnt += int(has_hdr)
         if hdr_cnt:
             entry: dict[str, object] = {"kind": "token-shaped-in-settings", "count": hdr_cnt, "scope": scope}
             if project is not None:
@@ -302,26 +328,23 @@ def read_antigravity_cli_connections(
                 if is_plugin:
                     provides["hooks"] += cnt
 
+    def add_all(gaps: set[str]) -> None:
+        for bucket in (p_miss, s_miss, h_miss, c_miss):
+            bucket.update(gaps)
+
     def ingest_plugins_dir(pdir: Path, *, scope: str, project: str | None) -> None:
         nonlocal plugin_count, p_ok
         local_miss: set[str] = set()
         entries, absent = _safe_iter_dir(pdir, local_miss)
         if local_miss:
-            p_miss.update(local_miss)
-            s_miss.update(local_miss)
-            h_miss.update(local_miss)
-            c_miss.update(local_miss)
+            add_all(local_miss)
         if absent or entries is None:
-            if absent:
-                p_ok = True
+            p_ok = p_ok or absent
             return
         p_ok = True
         for entry, est in entries:
             if stat.S_ISLNK(est.st_mode):
-                p_miss.add("not-looked-at")
-                s_miss.add("not-looked-at")
-                h_miss.add("not-looked-at")
-                c_miss.add("not-looked-at")
+                add_all({"not-looked-at"})
                 continue
             if not stat.S_ISDIR(est.st_mode):
                 continue
@@ -335,27 +358,15 @@ def read_antigravity_cli_connections(
     ingest_mcp(global_mcp_path, scope="user", source="user-config", project=None, is_plugin=False)
     ingest_hooks(global_hooks_path, source="user-settings", is_plugin=False)
     if projects is None:
-        s_miss.add("not-looked-at")
-        h_miss.add("not-looked-at")
-        p_miss.add("not-looked-at")
-        c_miss.add("not-looked-at")
+        add_all({"not-looked-at"})
     else:
         for idx, ws in enumerate(projects, start=1):
-            label = f"p{idx}"
-            ingest_mcp(
-                ws / ".agents" / "mcp_config.json",
-                scope="project",
-                source="project-config",
-                project=label,
-                is_plugin=False,
-            )
+            mcp_p = ws / ".agents" / "mcp_config.json"
+            ingest_mcp(mcp_p, scope="project", source="project-config", project=f"p{idx}", is_plugin=False)
             ingest_hooks(ws / ".agents" / "hooks.json", source="project-settings", is_plugin=False)
 
     if global_plugins_dir is None:
-        p_miss.add("not-looked-at")
-        s_miss.add("not-looked-at")
-        h_miss.add("not-looked-at")
-        c_miss.add("not-looked-at")
+        add_all({"not-looked-at"})
     else:
         ingest_plugins_dir(global_plugins_dir, scope="user", project=None)
     if projects is not None:

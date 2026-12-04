@@ -133,7 +133,9 @@ def test_read_antigravity_cli_connections_reads_global_workspace_plugins_and_val
         g_hooks,
         {
             "hooks": {
-                "SessionStart": [{"matcher": "*", "hooks": [{"type": "command", "command": "true"}]}],
+                "SessionStart": [
+                    {"matcher": "*", "extra": 1, "hooks": [{"type": "command", "command": "true", "timeout": 5}]}
+                ],
                 "PreToolUse": [{"type": "command", "command": "true"}],
                 "CustomHook": [{"hooks": [{"type": "http", "url": "https://hook.invalid"}]}],
                 "Notification": [],
@@ -479,3 +481,25 @@ def test_read_antigravity_cli_connections_bad_inputs_symlinks_fifo_permissions_a
     )
     assert pr2["connections.plugins"] == unr
     monkeypatch.setattr(Path, "iterdir", real_iterdir)
+
+    # Unsearchable (mode 000) skill folder, symlinked SKILL.md, and dir SKILL.md record gaps without raising
+    sk_plug = tmp_path / "sk-plugs"
+    locked_sk = sk_plug / "p1" / "skills" / "locked"
+    locked_sk.mkdir(parents=True)
+    (locked_sk / "SKILL.md").write_text("# x", encoding="utf-8")
+    sym_sk = sk_plug / "p1" / "skills" / "sym"
+    sym_sk.mkdir()
+    (sym_sk / "SKILL.md").symlink_to(ext)
+    (sk_plug / "p1" / "skills" / "dir" / "SKILL.md").mkdir(parents=True)
+    (sk_plug / "p1" / "skills" / "plain.txt").write_text("x", encoding="utf-8")
+    locked_sk.chmod(0o000)
+    try:
+        sk_r = read_antigravity_cli_connections(
+            global_mcp_path=tmp_path / "no-m.json",
+            global_hooks_path=tmp_path / "no-h.json",
+            global_plugins_dir=sk_plug,
+            project_dirs=[],
+        )
+    finally:
+        locked_sk.chmod(0o755)
+    assert sk_r["connections.plugins"]["missing"] == ["not-looked-at", "unreadable"]
