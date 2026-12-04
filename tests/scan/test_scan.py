@@ -144,10 +144,10 @@ def test_write_scan_lists_what_it_looked_for_and_did_not_find(tmp_path: Path) ->
     absent = first["not_installed"]
     assert "claude-code" not in absent["value"] and "cursor" in absent["value"]
     assert absent["value"] == sorted(absent["value"])
-    # Discovery does not yet look for browser extensions or every package kind: those entries are not looked at,
-    # so the list is partial and they are not in it.
+    # Discovery looks for browser extensions now, but not yet for every package kind: those entries are not looked
+    # at, so the list is partial and they are not in it.
     assert absent["coverage"] == "partial" and absent["missing"] == ["not-looked-at"]
-    assert "claude-in-chrome" not in absent["value"]
+    assert "claude-in-chrome" in absent["value"] and "ollama" not in absent["value"]
 
 
 @pytest.mark.happy
@@ -382,7 +382,7 @@ def test_write_scan_writes_every_registry_entry_it_finds(tmp_path: Path) -> None
     assert written == {"claude-code"}
     looked_for = written | set(lines[0]["not_installed"]["value"])
     assert looked_for < {entry.slug for entry in KNOWN_AGENTS}
-    assert {"openclaw", "ollama", "claude-in-chrome"}.isdisjoint(looked_for)
+    assert {"openclaw", "ollama"}.isdisjoint(looked_for)
 
 
 def _discovery_settled(monkeypatch: pytest.MonkeyPatch, installed: set[str]) -> None:
