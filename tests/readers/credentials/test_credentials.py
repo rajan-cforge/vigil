@@ -42,7 +42,9 @@ def _unknown(reason: str) -> dict[str, object]:
 @pytest.mark.happy
 def test_read_credentials_in_reach_counts_documented_login_files_by_mode(tmp_path, monkeypatch):
     _file(tmp_path / ".codex" / "auth.json")
-    _file(tmp_path / ".gemini" / "mcp-oauth-tokens.json", 0o640)
+    large_file = _file(tmp_path / ".gemini" / "mcp-oauth-tokens.json", 0o640)
+    with large_file.open("r+b") as fixture:
+        fixture.truncate(32 * 1024 * 1024)
     _file(tmp_path / ".codex" / "unlisted.json")
 
     def blocked(*args, **kwargs):
@@ -136,6 +138,20 @@ def test_read_credentials_in_reach_reports_unreadable_or_skipped_files(tmp_path,
 
 
 @pytest.mark.unhappy
+@pytest.mark.parametrize("failed", [False, True])
+def test_read_credentials_in_reach_keeps_other_finds_after_a_gap(tmp_path, failed):
+    _file(tmp_path / ".gemini" / "mcp-oauth-tokens.json")
+    if failed:
+        (tmp_path / ".codex" / "auth.json").mkdir(parents=True)
+    reasons = ("unreadable",) if failed else ()
+
+    assert _answers(tmp_path) == _partial(
+        [{"kind": "agent-login-file", "count": 1, "protection": "owner-only-file"}],
+        *reasons,
+    )
+
+
+@pytest.mark.unhappy
 def test_read_credentials_in_reach_does_not_traverse_linked_login_directory(tmp_path, monkeypatch):
     _file(tmp_path / "different-folder" / "auth.json")
     alias = tmp_path / ".codex"
@@ -149,6 +165,14 @@ def test_read_credentials_in_reach_does_not_traverse_linked_login_directory(tmp_
 
     monkeypatch.setattr(Path, "lstat", checked)
     assert _answers(tmp_path) == _partial([], "not-looked-at")
+
+
+@pytest.mark.unhappy
+def test_read_credentials_in_reach_reports_unknown_for_a_linked_home(tmp_path):
+    home = tmp_path / "invented-linked-home"
+    home.symlink_to(tmp_path / "invented-target", target_is_directory=True)
+
+    assert _answers(home) == _unknown("not-looked-at")
 
 
 @pytest.mark.unhappy
