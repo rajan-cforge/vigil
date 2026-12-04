@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-REGISTRY_VERSION = "2026.12.1"
+REGISTRY_VERSION = "2026.12.2"
 """Written as scan.registry_version. Raised whenever a tier, a flag or an entry changes."""
 
 REASONS = (

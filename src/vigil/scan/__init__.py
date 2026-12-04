@@ -105,23 +105,11 @@ def _run_states(machine: Mapping, installed: list[Agent], readers: dict[str, dic
     return answers
 
 
-def _managed_not_looked_at(answers: dict[str, dict]) -> dict[str, dict]:
-    """Mark the rule sets and their roll-up partial for a managed scope that was not looked at."""
-    for field in _SETTINGS_FIELDS:
-        answer = answers.get(field)
-        if isinstance(answer, dict) and answer.get("strength") != "unknown":
-            answer["coverage"] = "partial"
-            answer["missing"] = sorted({*answer.get("missing", []), "not-looked-at"})
-    return answers
-
-
 def _settings(machine: Mapping, roots: Roots, readers: dict[str, dict]) -> dict[str, dict]:
     managed = machine.get("claude_code_managed_settings")
-    supplied = isinstance(managed, Path)
-    if not supplied:
-        # The reader needs a path. One inside a folder that does not exist is read as absent, with no drop-ins,
-        # and the managed scope is then marked not looked at below, so its absence is never taken as a fact.
-        managed = roots.home / ".vigil-managed-settings-not-supplied" / "managed-settings.json"
+    # With no managed path supplied, none is built or opened: the reader reads the user and project scopes and
+    # marks the managed scope not looked at.
+    managed = managed if isinstance(managed, Path) else None
     try:
         answers = read_claude_code_rules(
             managed_path=managed,
@@ -133,7 +121,7 @@ def _settings(machine: Mapping, roots: Roots, readers: dict[str, dict]) -> dict[
         readers["agent-settings"] = dict(_FAILED)
         return {field: _unknown("unreadable") for field in _SETTINGS_FIELDS}
     readers["agent-settings"] = dict(_RAN)
-    return dict(answers) if supplied else _managed_not_looked_at(dict(answers))
+    return dict(answers)
 
 
 def _item_fields(entry: RegistryEntry, agent: Agent, found: dict[str, object]) -> dict[str, object]:
