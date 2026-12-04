@@ -171,7 +171,7 @@ def test_discover_skips_linked_chromium_extension_roots(manifest_roots, tmp_path
 @pytest.mark.happy
 def test_discover_selects_highest_version_from_multiple_chromium_profiles(manifest_roots):
     older = _chrome(manifest_roots)
-    newer = older.parents[3] / "Profile 2/Extensions" / _CHROME_ID / "12.0.0_0/manifest.json"
+    newer = older.parents[4] / "Profile 2/Extensions" / _CHROME_ID / "12.0.0_0/manifest.json"
     _write(older, {"version": "9.0.2", "ignored": [{"arbitrary": [1e20, -0.2, None, "あ"]}]})
     _write(newer, {"version": "12.0.0"})
     (result,) = discover((_entry("browser-extension", ids=(_CHROME_ID,)),), manifest_roots)
