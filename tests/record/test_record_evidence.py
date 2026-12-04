@@ -333,3 +333,35 @@ def test_evidence_reports_evidence_on_an_in_settings_entry(product: Product) -> 
     assert "credentials.in_settings.value[].evidence: only on an answer or a credential entry" in _problems(
         product, line
     )
+
+
+# --- Codex's P2 on d359bf2: a home folder hidden behind a non-canonical path.
+@pytest.mark.unhappy
+@pytest.mark.parametrize(
+    "file",
+    [
+        "/" + _HOME + "/.example-coder/settings.json",
+        "/." + _HOME + "/.example-coder/settings.json",
+        "/./." + _HOME + "/.example-coder/settings.json",
+        "/" + "Users" + "//someone/.example-coder/settings.json",
+        "/Library/./Application Support/ExampleCoder/managed-settings.json",
+        "~/./.example-coder/settings.json",
+        "~//.example-coder/settings.json",
+        "~/.example-coder/settings.json/",
+    ],
+    ids=[
+        "double-slash",
+        "dot",
+        "two-dots",
+        "slash-after-users",
+        "dot-outside-home",
+        "tilde-dot",
+        "tilde-double",
+        "trailing",
+    ],
+)
+def test_evidence_reports_a_path_that_is_not_in_canonical_form(product: Product, file: str) -> None:
+    """Repeated slashes and . parts are refused, so no home folder hides behind them; the path is not repeated."""
+    problems = _problems(product, _with_evidence(rule=[{"file": file, "line": 1}]))
+    assert f"{_RULES}.file: a path, the home folder written as ~" in problems
+    assert not any("someone" in p or "Users" in p for p in problems)
