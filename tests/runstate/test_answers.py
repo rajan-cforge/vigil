@@ -19,12 +19,16 @@ def test_run_state_answers_for_running_agent(via, basis, is_service):
         "running",
         "exact",
         basis,
-        processes=(MatchedProcess(10, via, "exact"), MatchedProcess(11, "parent", "likely")),
+        processes=(
+            MatchedProcess(10, via, "exact"),
+            MatchedProcess(11, "parent", "likely"),
+            MatchedProcess(12, "exe", "exact"),
+        ),
     )
 
     assert runstate.run_state_answers(state) == {
         "run.running": {"value": "yes", "strength": "exact", "basis": ["process-table"]},
-        "run.process_count": {"value": 1, "strength": "exact", "basis": ["process-table"]},
+        "run.process_count": {"value": 2, "strength": "exact", "basis": ["process-table"]},
         "run.as_background_service": {"value": is_service, "strength": "exact", "basis": ["service-registration"]},
     }
 
