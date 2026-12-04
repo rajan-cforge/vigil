@@ -3,11 +3,13 @@
 Documented locations and keys (docs/claims.md K19-K23, D4, 2026-12-03 rulings):
 - `/Library/Application Support/ClaudeCode/managed-mcp.json` (`mcpServers`);
 - `/Library/Application Support/ClaudeCode/managed-settings.json`, `managed-settings.d/*.json`,
-  and `~/.claude/remote-settings.json` (`hooks`, `enabledPlugins`; remote outranks local managed);
+  and `~/.claude/remote-settings.json` (`hooks`, `enabledPlugins`; per K4 remote outranks local
+  managed only when it delivers at least one policy key);
 - `~/.claude.json` (top-level `mcpServers` and `projects.<path>.mcpServers`, streamed without
   reading `oauthAccount` or other keys);
 - `~/.claude/settings.json`, `<project>/.claude/settings.json`, `<project>/.claude/settings.local.json`,
-  and `<project>/.mcp.json`;
+  and `<project>/.mcp.json` (project `enabledPlugins` maps across `project_dirs` are merged, so a
+  plugin enabled in any project counts as enabled for the agent);
 - `~/.claude/plugins/` (delegated to `vigil.readers.claude_code_plugins`).
 """
 
@@ -35,6 +37,26 @@ REMOTE_SETTINGS_RELPATH = Path(".claude/remote-settings.json")
 PLUGINS_DIR_RELPATH = Path(".claude/plugins")
 _MAX_BYTES = MAX_FILE_BYTES
 _Server = tuple[str | None, str, bool]
+_POLICY_KEYS = (
+    "hooks",
+    "enabledPlugins",
+    "permissions",
+    "sandbox",
+    "env",
+    "allowManagedHooksOnly",
+    "allowManagedPermissionRulesOnly",
+    "allowManagedMcpServersOnly",
+    "disableAllHooks",
+    "disableAutoMode",
+    "skipDangerousModePermissionPrompt",
+    "strictKnownMarketplaces",
+    "blockedMarketplaces",
+    "allowedMcpServers",
+    "deniedMcpServers",
+    "companyAnnouncements",
+    "forceLoginMethod",
+    "forceLoginOrgUUID",
+)
 
 
 def default_claude_code_connection_paths(home: Path) -> tuple[Path, Path, Path, Path, Path, Path]:
@@ -73,9 +95,10 @@ def _dedup_projects(project_dirs: Sequence[Path] | None) -> tuple[Path, ...] | N
     return tuple(seen)
 
 
-def _parse_settings(stream: JsonStream, plugin_ids: Collection[str]) -> tuple[Counter[str], dict[str, bool]]:
+def _parse_settings(stream: JsonStream, plugin_ids: Collection[str]) -> tuple[Counter[str], dict[str, bool], bool]:
     hooks: Counter[str] = Counter()
     enabled: dict[str, bool] = {}
+    has_policy = False
 
     def on_ep(k: str | object, _ln: int) -> None:
         val = stream.read_bool()
@@ -83,6 +106,9 @@ def _parse_settings(stream: JsonStream, plugin_ids: Collection[str]) -> tuple[Co
             enabled[k] = val
 
     def on_root(k: str | object, _ln: int) -> None:
+        nonlocal has_policy
+        if isinstance(k, str):
+            has_policy = True
         if k == "hooks":
             hooks.update(scan_hooks_map(stream, 1))
         elif k == "enabledPlugins":
@@ -90,8 +116,8 @@ def _parse_settings(stream: JsonStream, plugin_ids: Collection[str]) -> tuple[Co
         else:
             stream.skip_value(1)
 
-    stream.scan_object(("hooks", "enabledPlugins"), on_root)
-    return hooks, enabled
+    stream.scan_object(_POLICY_KEYS, on_root)
+    return hooks, enabled, has_policy
 
 
 def _parse_user_state(
@@ -262,19 +288,20 @@ def read_claude_code_connections(
     # 4. Settings files (hooks + enabledPlugins in precedence order: user -> project -> local -> managed)
     enabled_plugins: dict[str, bool] = {}
 
-    def apply_settings(path: Path, source: str) -> str:
+    def apply_settings(path: Path, source: str) -> bool:
         nonlocal hook_ok
         st, val = read_json_file(path, lambda s: _parse_settings(s, plugin_ids), max_bytes=max_bytes)
         if st == "unreadable":
             hook_missing.add("unreadable")
             plugin_missing.add("unreadable")
-        else:
-            hook_ok = True
-            if val is not None:
-                for ev, cnt in val[0].items():
-                    hook_counts[(ev, source)] += cnt
-                enabled_plugins.update(val[1])
-        return st
+            return False
+        hook_ok = True
+        if val is not None:
+            for ev, cnt in val[0].items():
+                hook_counts[(ev, source)] += cnt
+            enabled_plugins.update(val[1])
+            return val[2]
+        return False
 
     apply_settings(user_settings_path, "user-settings")
     if projects is not None:
@@ -282,10 +309,7 @@ def read_claude_code_connections(
             apply_settings(proj / ".claude" / "settings.json", "project-settings")
             apply_settings(proj / ".claude" / "settings.local.json", "local-settings")
 
-    remote_used = False
-    if remote_settings_path is not None:
-        r_st = apply_settings(remote_settings_path, "managed")
-        remote_used = r_st == "ok"
+    remote_used = apply_settings(remote_settings_path, "managed") if remote_settings_path is not None else False
     if not remote_used:
         apply_settings(managed_settings_path, "managed")
         dropins, drop_gaps = _dropin_paths(managed_settings_path)
