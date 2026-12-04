@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 
+from vigil.readers import claude_code
 from vigil.readers.claude_code import (
     MANAGED_SETTINGS_PATH,
     default_claude_code_paths,
@@ -683,6 +684,91 @@ def test_read_claude_code_rules_managed_unreadable_keeps_projects_complete(tmp_p
         "coverage": "partial",
         "missing": ["unreadable"],
     }
+
+
+@pytest.mark.unhappy
+def test_read_claude_code_rules_malformed_rule_is_ungrouped_and_keeps_reading(tmp_path: Path) -> None:
+    user = tmp_path / ".claude" / "settings.json"
+    _write_json(
+        user,
+        {
+            "permissions": {
+                "allow": ["Bash(git", "Bash(python3 *)", "mcp__docs__search", "Read(//**)"],
+            }
+        },
+    )
+    result = read_claude_code_rules(
+        managed_path=tmp_path / "managed-settings.json",
+        user_path=user,
+        project_dirs=[],
+    )
+    assert result["permissions.agent.rule_sets"] == {
+        "value": [
+            {
+                "scope": "user",
+                "allow": 4,
+                "ask": 0,
+                "deny": 0,
+                "groups": {
+                    "ungrouped": 2,
+                    "interpreter-or-shell": 1,
+                    "file-rule-on-home-or-credential-location": 1,
+                },
+                "default_mode": "not-set",
+            }
+        ],
+        "strength": "exact",
+        "basis": ["settings-file"],
+        "coverage": "complete",
+    }
+    assert result["permissions.agent.widest_configured"] == {
+        "value": "interpreter-or-shell",
+        "strength": "exact",
+        "basis": ["settings-file"],
+        "coverage": "complete",
+    }
+
+
+@pytest.mark.unhappy
+def test_read_claude_code_rules_deeply_nested_file_is_unreadable(tmp_path: Path) -> None:
+    user = tmp_path / ".claude" / "settings.json"
+    user.parent.mkdir(parents=True, exist_ok=True)
+    depth = 100_000
+    user.write_text('{"permissions": ' + "[" * depth + "]" * depth + "}", encoding="utf-8")
+    result = read_claude_code_rules(
+        managed_path=tmp_path / "managed-settings.json",
+        user_path=user,
+        project_dirs=[],
+    )
+    expected = {"value": None, "strength": "unknown", "reason": "unreadable"}
+    assert result["permissions.agent.rule_sets"] == expected
+    assert result["permissions.agent.widest_configured"] == expected
+
+
+@pytest.mark.unhappy
+def test_read_claude_code_rules_oversized_file_is_unreadable(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    user = tmp_path / ".claude" / "settings.json"
+    raw = '{"permissions": {"allow": ["Read"]}}'
+    user.parent.mkdir(parents=True, exist_ok=True)
+    user.write_text(raw, encoding="utf-8")
+
+    monkeypatch.setattr(claude_code, "_MAX_SETTINGS_BYTES", len(raw))
+    at_limit = read_claude_code_rules(
+        managed_path=tmp_path / "managed-settings.json",
+        user_path=user,
+        project_dirs=[],
+    )
+    assert at_limit["permissions.agent.widest_configured"]["value"] == "bare-tool-name"
+
+    monkeypatch.setattr(claude_code, "_MAX_SETTINGS_BYTES", len(raw) - 1)
+    over_limit = read_claude_code_rules(
+        managed_path=tmp_path / "managed-settings.json",
+        user_path=user,
+        project_dirs=[],
+    )
+    expected = {"value": None, "strength": "unknown", "reason": "unreadable"}
+    assert over_limit["permissions.agent.rule_sets"] == expected
+    assert over_limit["permissions.agent.widest_configured"] == expected
 
 
 @pytest.mark.unhappy
