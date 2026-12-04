@@ -535,13 +535,14 @@ def discover(entries: Iterable[RegistryEntry], roots: Roots) -> tuple[Agent, ...
 
 _Signal = Literal["tool-server-config", "known-vendor-signature", "background-service"]
 _MCP_FILENAMES = {"mcp.json", "mcp_config.json"}
+_SWEEP_CACHE_FOLDERS = frozenset({".npm", ".cache", ".cargo", ".rustup", ".gradle", ".m2", ".Trash"})
 _MAX_SWEEP_ENTRIES = 4096
 _MAX_CONFIG_DEPTH = 2
 
 
 @dataclass(frozen=True, order=True)
 class PossibleTool:
-    """An unassessed candidate for the report's opt-in unrecognised names."""
+    """An unassessed candidate for the scan caller to handle."""
 
     name: str
     signal: _Signal
@@ -565,22 +566,26 @@ def _possible(name: str, signal: _Signal) -> PossibleTool:
 def _config_signals(home: Path, known: set[Path], search: _Search) -> Iterator[PossibleTool]:
     remaining = _MAX_SWEEP_ENTRIES
 
-    def scan(fd: int, folder: str, depth: int) -> Iterator[PossibleTool]:
+    def scan(fd: int, depth: int, label: str = "", *, use_child_name: bool = False) -> Iterator[PossibleTool]:
         nonlocal remaining
         with os.scandir(fd) as entries:
             for entry in entries:
-                if remaining == 0:
-                    search.unsearched = True
-                    return
-                remaining -= 1
-                if not folder:
+                if depth < 0:
                     if not entry.name.startswith(".") or home / entry.name in known:
                         continue
-                    top = entry.name
+                    if entry.name in _SWEEP_CACHE_FOLDERS:
+                        search.unsearched = True
+                        continue
+                    remaining = _MAX_SWEEP_ENTRIES
+                    child_label = entry.name.removeprefix(".")
                 else:
-                    top = folder
+                    if remaining == 0:
+                        search.unsearched = True
+                        return
+                    remaining -= 1
+                    child_label = entry.name if use_child_name else label
                     if entry.name in _MCP_FILENAMES and entry.is_file(follow_symlinks=False):
-                        yield _possible(folder.removeprefix("."), "tool-server-config")
+                        yield _possible(label, "tool-server-config")
                 if entry.is_symlink():
                     search.unsearched = True
                 elif entry.is_dir(follow_symlinks=False):
@@ -589,7 +594,9 @@ def _config_signals(home: Path, known: set[Path], search: _Search) -> Iterator[P
                     else:
                         try:
                             with _directory_fd(entry.name, fd) as child:
-                                yield from scan(child, top, depth + 1)
+                                yield from scan(
+                                    child, depth + 1, child_label, use_child_name=depth < 0 and entry.name == ".config"
+                                )
                         except FileNotFoundError:
                             continue
                         except OSError:
@@ -597,7 +604,7 @@ def _config_signals(home: Path, known: set[Path], search: _Search) -> Iterator[P
 
     try:
         with _directory_fd(home) as fd:
-            yield from scan(fd, "", -1)
+            yield from scan(fd, -1)
     except FileNotFoundError:
         return
     except OSError:
