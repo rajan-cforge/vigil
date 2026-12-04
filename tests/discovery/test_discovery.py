@@ -153,6 +153,43 @@ def test_discover_does_not_search_inside_bundles_or_follow_subfolder_symlinks(ro
 
 
 @pytest.mark.happy
+@pytest.mark.parametrize("link_name", ["VendorLink", "VendorLink.app"])
+def test_discover_known_app_stays_installed_despite_unsearched_symlink(roots: Roots, link_name: str) -> None:
+    external = roots.home / "VendorApps"
+    external.mkdir()
+    (roots.applications[0] / link_name).symlink_to(external, target_is_directory=True)
+    app = _app(roots.applications[1], "Fixture.app", _BUNDLE, "1", plistlib.FMT_XML)
+
+    (agent,) = discover((_entry(bundle_ids=(_BUNDLE,)),), roots)
+
+    assert agent.installed == TriValue(Tri.YES)
+    assert agent.anchors == (str(app.resolve()),)
+
+
+@pytest.mark.unhappy
+@pytest.mark.parametrize("link_name", ["VendorLink", "VendorLink.app"])
+def test_discover_symlinked_app_folders_leave_absence_unknown(
+    roots: Roots, monkeypatch: pytest.MonkeyPatch, link_name: str
+) -> None:
+    external = roots.home / "VendorApps"
+    _app(external, "Fixture.app", _BUNDLE, "1", plistlib.FMT_XML)
+    (roots.applications[0] / link_name).symlink_to(external, target_is_directory=True)
+    original = Path.iterdir
+
+    def iterdir(path: Path):
+        if path.resolve() == external.resolve():
+            pytest.fail("Discovery followed a directory symlink")
+        return original(path)
+
+    monkeypatch.setattr(Path, "iterdir", iterdir)
+    (agent,) = discover((_entry(bundle_ids=(_BUNDLE,)),), roots)
+
+    assert agent.installed.state == Tri.UNKNOWN
+    assert agent.installed.reason == "not-looked-at"
+    assert agent.anchors == ()
+
+
+@pytest.mark.happy
 def test_discover_expands_native_and_package_paths_and_resolves_symlinks(roots: Roots) -> None:
     program = roots.home / "native program"
     program.touch()
