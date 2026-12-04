@@ -5,8 +5,7 @@ import struct
 
 import pytest
 
-from vigil.runstate import MatchedProcess, RunState
-from vigil.runstate import exposure
+from vigil.runstate import MatchedProcess, RunState, exposure
 
 _FIELD = "exposure.listening"
 
@@ -176,3 +175,60 @@ def test_snapshot_listeners_keeps_unidentified_and_saturated_processes_unknown(m
     assert snapshot.listeners is None
     assert set(snapshot.missing) == {"unreadable", "not-looked-at"}
     assert calls == [(31, 3), (31, 1)]
+
+
+@pytest.mark.happy
+def test_snapshot_listeners_exposes_Listener_and_ListenerSnapshot_types(monkeypatch):
+    _api(monkeypatch, table=_fds((4, 2)), sockets={4: _socket(80, bytes(4))})
+    snapshot = exposure.snapshot_listeners(_running(_match()))
+    assert isinstance(snapshot, exposure.ListenerSnapshot)
+    assert snapshot.listeners == (exposure.Listener(31, 80, "every-interface"),)
+
+
+@pytest.mark.happy
+def test_listening_answers_uses_mocked_libproc_signatures(monkeypatch):
+    from types import SimpleNamespace
+
+    def pid_info(pid, flavor, arg, out, size):
+        assert pid == 31 and arg == 0
+        data = bytearray(136)
+        struct.pack_into("=Q", data, 120, 200)
+        data = data if flavor == 3 else _fds((4, 2))
+        ctypes.memmove(out, bytes(data), len(data))
+        return len(data)
+
+    def fd_info(pid, fd, flavor, out, size):
+        assert (pid, fd, flavor, size) == (31, 4, 3, 792)
+        data = _socket(8080, b"\0" * 10 + b"\xff\xff\x7f\0\0\x01", family=30)
+        ctypes.memmove(out, data, size)
+        return size
+
+    def load(path, *, use_errno):
+        assert path.endswith("/libproc.dylib") and use_errno
+        return SimpleNamespace(proc_pidinfo=pid_info, proc_pidfdinfo=fd_info)
+
+    monkeypatch.setattr(ctypes, "CDLL", load)
+    assert _answers(_running(_match()))["value"] == [
+        {"port": 8080, "bound": "this-machine-only", "owner": "agent"},
+    ]
+
+
+@pytest.mark.unhappy
+def test_snapshot_listeners_marks_missing_library_and_inherits_unknown_state(monkeypatch):
+    def blocked():
+        raise OSError
+
+    monkeypatch.setattr(exposure, "_load_socket_api", blocked)
+    unknown = RunState("unknown", "unknown", ("process-table",), reason="not-looked-at")
+    assert exposure.snapshot_listeners(unknown) == exposure.ListenerSnapshot(None, ("not-looked-at",))
+    assert exposure.snapshot_listeners(_running(_match())) == exposure.ListenerSnapshot(None, ("unreadable",))
+
+
+@pytest.mark.unhappy
+def test_snapshot_listeners_reports_invalid_Listener_rows_in_ListenerSnapshot(monkeypatch):
+    _api(
+        monkeypatch,
+        table=_fds((-1, 2), (4, 2), (5, 2)),
+        sockets={4: _socket(0, bytes(4)), 5: _socket(80, bytes(4), kind=1)},
+    )
+    assert exposure.snapshot_listeners(_running(_match())) == exposure.ListenerSnapshot((), ("unreadable",))
