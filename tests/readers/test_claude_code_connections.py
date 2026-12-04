@@ -344,6 +344,33 @@ def test_read_claude_code_connections_remote_settings_outranks_local_managed(tmp
     )
     assert result["connections.hooks"]["value"] == [{"event": "session-start", "source": "managed", "count": 1}]
 
+    # Remote file with another policy key (K4) also outranks local managed settings.
+    _write_json(remote, {"permissions": {"defaultMode": "plan"}})
+    res_other_policy = read_claude_code_connections(
+        managed_mcp_path=tmp_path / "managed-mcp.json",
+        managed_settings_path=managed,
+        user_state_path=tmp_path / ".claude.json",
+        user_settings_path=tmp_path / ".claude" / "settings.json",
+        remote_settings_path=remote,
+        plugins_dir=tmp_path / ".claude" / "plugins",
+        project_dirs=[],
+    )
+    assert res_other_policy["connections.hooks"]["value"] == []
+
+    # Remote file with NO policy keys (empty or unrelated key only) MUST NOT hide local managed settings (K4).
+    for non_policy in ({}, {"unrelated": 1}):
+        _write_json(remote, non_policy)
+        res_fallback = read_claude_code_connections(
+            managed_mcp_path=tmp_path / "managed-mcp.json",
+            managed_settings_path=managed,
+            user_state_path=tmp_path / ".claude.json",
+            user_settings_path=tmp_path / ".claude" / "settings.json",
+            remote_settings_path=remote,
+            plugins_dir=tmp_path / ".claude" / "plugins",
+            project_dirs=[],
+        )
+        assert res_fallback["connections.hooks"]["value"] == [{"event": "stop", "source": "managed", "count": 1}]
+
 
 @pytest.mark.happy
 def test_read_claude_code_connections_skips_credentials_and_repeats_nothing(
