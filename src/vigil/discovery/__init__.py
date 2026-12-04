@@ -358,7 +358,6 @@ def _discover_entry(
 
     programs = {}
     if entry.launchd_labels:
-        searched = True
         search.unsearched |= not roots.system_launch_agents
         for label in entry.launchd_labels:
             if label in jobs.programs and label not in jobs.ambiguous:
