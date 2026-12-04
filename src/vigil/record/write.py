@@ -212,7 +212,8 @@ def write_record(
         try:
             fields = _without_evidence(agents[uid]) if "evidence" in omitted else agents[uid]
         except RecursionError:
-            fields = None
+            refused.append(uid)
+            continue
         text = _item_line(parts, uid, entries[uid], fields, servers)
         if (
             text is None
