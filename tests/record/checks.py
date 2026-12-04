@@ -38,6 +38,7 @@ FIELD_VOCABULARY: Mapping[str, str] = {
     "machine.arch": "machine.arch",
     "disclosure.source": "disclosure.source",
     "disclosure.included[]": "disclosure.included",
+    "disclosure.omitted[]": "disclosure.omitted",
     "context.run_as": "context.run_as",
     "install.kind.value": "install.kind",
     "install.state.value": "install.state",
