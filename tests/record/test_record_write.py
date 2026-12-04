@@ -763,3 +763,51 @@ def test_write_record_takes_a_registry_without_tool_server_names_as_knowing_none
     del machine["registry"]["tool_servers"]
     lines = _lines(product.function("write_record")(machine, _scan_fields(), {_agent(2)[0]: _agent(2)[2]}, tmp_path))
     assert lines[0]["item_count"] == 1 and lines[0]["item_refused"] == []
+
+
+# --- --omit evidence (owner's ruling, 2026-12-04).
+def _with_rule_evidence() -> tuple[str, dict, dict]:
+    uid, entry, fields = _agent(1)
+    fields["permissions.agent.rule_sets"] = {
+        **fields["permissions.agent.rule_sets"],
+        "evidence": [
+            {"file": "~/.example-coder/settings.json", "line": 7, "shape": {"tool": "shell", "program": "git"}}
+        ],
+    }
+    return uid, entry, fields
+
+
+@pytest.mark.happy
+def test_write_record_omits_evidence_and_records_it_on_every_line(product: Product, tmp_path: Path) -> None:
+    """With omit=["evidence"], every evidence field is left out and every line says so in disclosure.omitted."""
+    lines = _lines(_write(product, tmp_path, [_with_rule_evidence()], omit=["evidence"]))
+    assert all(
+        line["disclosure"] == {"included": [], "source": "command-line", "omitted": ["evidence"]} for line in lines
+    )
+    assert "evidence" not in json.dumps(lines[1]["permissions"])
+    assert lines[0]["item_refused"] == []
+
+
+@pytest.mark.happy
+def test_write_record_keeps_evidence_by_default(product: Product, tmp_path: Path) -> None:
+    """Evidence is on by default and the disclosure carries no omitted list."""
+    lines = _lines(_write(product, tmp_path, [_with_rule_evidence()]))
+    assert lines[1]["permissions"]["agent"]["rule_sets"]["evidence"][0]["line"] == 7
+    assert "omitted" not in lines[0]["disclosure"]
+
+
+@pytest.mark.happy
+def test_write_record_records_omitted_under_managed_preferences(product: Product, tmp_path: Path) -> None:
+    """The omitted list sits beside a managed include list; the source stays managed-preferences."""
+    lines = _lines(_write(product, tmp_path, [_agent(2)], managed_include=[], omit=["evidence"]))
+    assert lines[0]["disclosure"] == {"included": [], "source": "managed-preferences", "omitted": ["evidence"]}
+
+
+@pytest.mark.unhappy
+@pytest.mark.parametrize("omit", ["evidence", ["rule-text"], [7], None])
+def test_write_record_refuses_an_omit_list_that_is_not_format_names(
+    product: Product, tmp_path: Path, omit: object
+) -> None:
+    """An omit list is a list of names the record format lists; anything else refuses the file."""
+    with pytest.raises(product.error, match="^an omit list is not a list of names the record format lists$"):
+        _write(product, tmp_path, [_agent(2)], omit=omit)
