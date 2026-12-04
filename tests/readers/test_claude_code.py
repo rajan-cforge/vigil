@@ -449,7 +449,7 @@ def test_read_claude_code_rules_reads_projects_and_locals_in_stable_order(tmp_pa
         {
             "permissions": {
                 "defaultMode": "acceptEdits",
-                "allow": ["Bash(git *)", "Bash(find . -name x)"],
+                "allow": ["Bash(git *)", "Bash(find . -name x)", "Read(//synthetic/dev/)"],
                 "deny": ["Bash(rm *)"],
             }
         },
@@ -501,10 +501,14 @@ def test_read_claude_code_rules_reads_projects_and_locals_in_stable_order(tmp_pa
             {
                 "scope": "project",
                 "project": "p1",
-                "allow": 2,
+                "allow": 3,
                 "ask": 0,
                 "deny": 1,
-                "groups": {"runs-other-commands": 1, "ungrouped": 1},
+                "groups": {
+                    "runs-other-commands": 1,
+                    "ungrouped": 1,
+                    "file-rule-on-home-or-credential-location": 1,
+                },
                 "default_mode": "accept-edits",
             },
             {
