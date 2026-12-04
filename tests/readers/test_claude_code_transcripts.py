@@ -281,6 +281,12 @@ def test_read_claude_code_transcripts_counts_all_shell_programs_and_file_credent
                         {"type": "tool_use", "id": "s6", "name": "Bash", "input": {"command": "az account show"}},
                         {"type": "tool_use", "id": "s7", "name": "Bash", "input": {"command": "op whoami"}},
                         {"type": "tool_use", "id": "s8", "name": "Bash", "input": {"command": "kubectl get pods"}},
+                        {
+                            "type": "tool_use",
+                            "id": "s8b",
+                            "name": "Bash",
+                            "input": {"command": "cd /synthetic/repo && FOO=1 sudo -u root aws s3 ls | gh pr list"},
+                        },
                         {"type": "tool_use", "id": "s9", "name": "Bash", "input": {"command": "echo aws"}},
                         {"type": "tool_use", "id": "s10", "name": "Bash", "input": {"command": 123}},
                         {"type": "tool_use", "id": "s11", "name": "Bash", "input": "not-an-object"},
@@ -292,9 +298,9 @@ def test_read_claude_code_transcripts_counts_all_shell_programs_and_file_credent
     shell_res = read_claude_code_transcripts(transcripts_dir=tmp_path / "projects", observed_at=NOW)
     assert shell_res["credentials.used"] == {
         "value": [
-            {"kind": "aws-long-lived-key", "count": 1, "how": "default-use"},
+            {"kind": "aws-long-lived-key", "count": 2, "how": "default-use"},
             {"kind": "gcloud-config", "count": 1, "how": "default-use"},
-            {"kind": "github-cli-login", "count": 1, "how": "default-use"},
+            {"kind": "github-cli-login", "count": 2, "how": "default-use"},
             {"kind": "kube-context", "count": 1, "how": "default-use"},
             {"kind": "other", "count": 3, "how": "default-use"},
             {"kind": "ssh-private-key", "count": 1, "how": "default-use"},
