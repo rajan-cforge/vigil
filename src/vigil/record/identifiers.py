@@ -25,7 +25,7 @@ IDENTIFIER_KEYS: Mapping[str, frozenset[str]] = {
 _SHAPES = {
     "access_key_id": re.compile(r"(AKIA|ASIA)[A-Z0-9]{16}"),
     "fingerprint": re.compile(r"SHA256:[A-Za-z0-9+/]{43}"),
-    "host": re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9.-]{0,252})(?::[0-9]{1,5})?"),
+    "host": re.compile(r"(?=[^:]{1,253}(?::|$))[A-Za-z0-9-]{1,63}(?:\.[A-Za-z0-9-]{1,63})*(?::[0-9]{1,5})?"),
 }
 _NAME = re.compile(r"[^\s]{1,120}")
 _SECRET_LIKE = re.compile(
@@ -56,7 +56,8 @@ def identifier_problems(entry: Mapping) -> list[str]:
             elif not isinstance(value, str):
                 problems.append(f"{_P}[].{shown}: not text")
             elif key in _SHAPES:
-                if not _SHAPES[key].fullmatch(value):
+                # A host is a name too, so it is also held to the secret test; the two IDs have fixed shapes.
+                if not _SHAPES[key].fullmatch(value) or (key == "host" and _SECRET_LIKE.search(value)):
                     problems.append(f"{_P}[].{shown}: not of the documented shape")
             elif not _NAME.fullmatch(value) or _SECRET_LIKE.search(value):
                 problems.append(f"{_P}[].{shown}: not a name, or shaped like a secret")

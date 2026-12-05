@@ -384,8 +384,8 @@ two machines. Each kind takes only its own keys:
 | `kube-context` | `cluster`, `context` |
 | `docker-login`, `package-registry-token` | `host` (the registry), `account` (its user) |
 
-Any other kind carries none. `host` is a host name with an optional port. Every other value is a
-name of at most 120 characters with no space. A value shaped like a token (a known token prefix,
+Any other kind carries none. `host` is a host name (dot-separated labels of at most 63 characters) with an optional port.
+Every other value is a name of at most 120 characters with no space. A host or name shaped like a token (a known token prefix,
 a key block, or 32 or more opaque characters) fails the line: an identifier is never a secret,
 and a secret written where a name belongs is refused rather than carried. An entry whose
 identifiers were not read leaves the list out; a missing list says nothing about the credentials.
