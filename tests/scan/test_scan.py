@@ -595,3 +595,28 @@ def test_write_scan_records_project_discovery_that_raises_and_goes_on(
     assert lines[0]["scan_coverage"]["readers"]["project-discovery"] == {"state": "failed", "reason": "unreadable"}
     projects = _item(lines, "claude-code")["permissions"]["agent"]["projects"]
     assert projects["coverage"] == "partial" and projects["missing"] == ["unreadable"]
+
+
+# --- Owner's ruling, 2026-12-04: the install-wide widest_in_force, from defaultMode in the order of claims R2.
+@pytest.mark.happy
+def test_write_scan_writes_the_install_wide_widest_in_force(tmp_path: Path) -> None:
+    """A bypass default mode in the user's settings puts bypass in force; launch flags unread leave it likely."""
+    machine, _program = _plant(tmp_path, mode="bypassPermissions")
+    widest = _item(_scan(tmp_path, machine), "claude-code")["permissions"]["agent"]["widest_in_force"]
+    assert widest["value"] == "bypass-mode" and widest["strength"] == "likely"
+    assert widest["coverage"] == "partial" and "not-looked-at" in widest["missing"]
+
+
+@pytest.mark.unhappy
+def test_write_scan_writes_widest_in_force_unknown_when_the_settings_fail(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Settings that cannot be read leave the install-wide answer unknown, never narrow."""
+
+    def broken(**_options: object) -> None:
+        raise OSError("zq")
+
+    monkeypatch.setattr(scan, "read_claude_code_rules", broken)
+    machine, _program = _plant(tmp_path)
+    widest = _item(_scan(tmp_path, machine), "claude-code")["permissions"]["agent"]["widest_in_force"]
+    assert widest == {"value": None, "strength": "unknown", "reason": "unreadable"}

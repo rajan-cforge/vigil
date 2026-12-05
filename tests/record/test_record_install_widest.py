@@ -1,0 +1,143 @@
+"""permissions.agent.widest_in_force: what applies to a session started now without a launch flag (owner, 2026-12-04).
+
+The widest group over every context the rule sets describe, outside any project and in each project. In each context
+the first default mode set in settings precedence decides (claims K1, R2 step 2). Launch flags are not read (claims
+R2 step 1), so the answer is always likely and partial. Fixture rule sets are invented.
+"""
+
+from __future__ import annotations
+
+import json
+
+import pytest
+
+from tests.record import spec
+from tests.record.conftest import Product
+
+GAP = "not-looked-at"
+
+
+def _set(scope: str, groups: dict[str, int], mode: str = "not-set", project: str | None = None) -> dict:
+    entry: dict[str, object] = {"scope": scope, "allow": sum(groups.values()), "ask": 0, "deny": 0}
+    entry |= {"groups": groups, "default_mode": mode}
+    return entry | ({"project": project} if project else {})
+
+
+def _sets(*entries: dict, missing: list[str] | None = None) -> dict:
+    answer: dict[str, object] = {"value": list(entries), "strength": "exact", "basis": ["settings-file"]}
+    answer["coverage"] = "partial" if missing else "complete"
+    return answer | ({"missing": missing} if missing else {})
+
+
+def _widest(product: Product, rule_sets: object) -> dict:
+    return product.function("install_widest_in_force")(rule_sets)
+
+
+@pytest.mark.happy
+def test_install_widest_in_force_with_no_mode_set_is_the_widest_configured_group_likely_and_partial(
+    product: Product,
+) -> None:
+    """No mode set: the built-in default is taken to drop nothing; launch flags are the gap."""
+    answer = _widest(product, _sets(_set("user", {"unrestricted-shell": 1, "narrow": 2})))
+    assert answer == {
+        "value": "unrestricted-shell",
+        "strength": "likely",
+        "basis": ["settings-file", "vendor-documentation"],
+        "coverage": "partial",
+        "missing": [GAP],
+    }
+
+
+@pytest.mark.happy
+def test_install_widest_in_force_sets_aside_what_auto_mode_drops_for_certain(product: Product) -> None:
+    """Auto mode drops the shell and interpreter groups for certain (claims R5); narrow rules stay."""
+    answer = _widest(product, _sets(_set("user", {"unrestricted-shell": 1, "narrow": 1}, "auto")))
+    assert answer["value"] == "narrow-rules-only"
+    answer = _widest(product, _sets(_set("user", {"interpreter-or-shell": 2}, "auto")))
+    assert answer["value"] == "no-allow-rules"
+
+
+@pytest.mark.happy
+def test_install_widest_in_force_takes_the_widest_context_and_settings_precedence(product: Product) -> None:
+    """A project's local mode outranks the user's; managed outranks every other scope (claims K1)."""
+    user = _set("user", {"unrestricted-shell": 1}, "auto")
+    assert _widest(product, _sets(user))["value"] == "no-allow-rules"
+    local = _set("local", {}, "manual", project="~/work/payments-api")
+    assert _widest(product, _sets(user, local))["value"] == "unrestricted-shell"
+    bypass = _set("project", {}, "bypass", project="~/work/payments-api")
+    assert _widest(product, _sets(user, bypass))["value"] == "bypass-mode"
+    managed = _set("managed", {}, "auto")
+    assert _widest(product, _sets(managed, user, bypass))["value"] == "no-allow-rules"
+
+
+@pytest.mark.happy
+def test_install_widest_in_force_keeps_the_rule_sets_gaps(product: Product) -> None:
+    """The rule sets' own missing reasons stay, beside the launch-flag gap."""
+    answer = _widest(product, _sets(_set("user", {"narrow": 1}), missing=["unreadable"]))
+    assert answer["value"] == "narrow-rules-only" and answer["missing"] == [GAP, "unreadable"]
+
+
+@pytest.mark.unhappy
+@pytest.mark.parametrize(
+    ("rule_sets", "reason"),
+    [
+        (
+            {"value": None, "strength": "unknown", "reason": "not-looked-at-needs-consent"},
+            "not-looked-at-needs-consent",
+        ),
+        (None, "unreadable"),
+        ("text", "unreadable"),
+        ({"value": "not a list", "strength": "exact"}, "unreadable"),
+        ({"value": None, "strength": "unknown", "reason": 7}, "unreadable"),
+    ],
+)
+def test_install_widest_in_force_is_unknown_when_the_rule_sets_are(
+    product: Product, rule_sets: object, reason: str
+) -> None:
+    """Rule sets that are unknown or not an answer give unknown, with their reason; nothing raises."""
+    assert _widest(product, rule_sets) == {"value": None, "strength": "unknown", "reason": reason}
+
+
+@pytest.mark.unhappy
+def test_install_widest_in_force_takes_hostile_entries_without_raising(product: Product) -> None:
+    """Entries of any shape are skipped or counted as zero; an unrecognised mode drops nothing."""
+    hostile = {"value": [1, None, {"scope": 5, "groups": [1], "default_mode": ["bypass"]}], "strength": "exact"}
+    assert _widest(product, hostile)["value"] == "no-allow-rules"
+    odd = _sets(_set("user", {"unrestricted-shell": 1}, "other"))
+    assert _widest(product, odd)["value"] == "unrestricted-shell"
+
+
+# --- The validator holds a written answer to the definition.
+def _line(widest: object) -> dict:
+    line = spec.example(1)
+    line["permissions"]["agent"]["widest_in_force"] = widest
+    return line
+
+
+@pytest.mark.happy
+def test_rollup_problems_accepts_an_install_widest_in_force_that_follows_the_definition(product: Product) -> None:
+    """The answer install_widest_in_force gives for a worked example's rule sets passes."""
+    line = spec.example(1)
+    widest = _widest(product, line["permissions"]["agent"]["rule_sets"])
+    assert product.function("rollup_problems")(_line(widest)) == []
+
+
+@pytest.mark.unhappy
+def test_rollup_problems_rejects_an_install_widest_in_force_against_the_definition(product: Product) -> None:
+    """A wrong group, or a strength above likely, is a problem; the problem repeats no value."""
+    widest = _widest(product, spec.example(1)["permissions"]["agent"]["rule_sets"])
+    wrong = widest | {"value": "bypass-mode"}
+    problems = product.function("rollup_problems")(_line(wrong))
+    assert problems == ["permissions.agent.widest_in_force: not the widest group in force over the rule sets"]
+    exact = widest | {"strength": "exact"}
+    problems = product.function("rollup_problems")(_line(exact))
+    assert problems == ["permissions.agent.widest_in_force: never stronger than likely, as launch flags are not read"]
+
+
+@pytest.mark.unhappy
+def test_validate_line_rejects_an_install_widest_in_force_outside_its_vocabulary(product: Product) -> None:
+    """The install-wide answer takes the widest_in_force vocabulary."""
+    widest = {"value": "everything", "strength": "likely", "basis": ["settings-file"], "coverage": "partial"}
+    widest["missing"] = [GAP]
+    problems = product.function("validate_line")(json.dumps(_line(widest)))
+    assert any(problem.startswith("permissions.agent.widest_in_force.value") for problem in problems), problems
