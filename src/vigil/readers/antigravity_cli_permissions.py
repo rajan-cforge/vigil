@@ -17,12 +17,12 @@ from __future__ import annotations
 from collections.abc import Iterator
 from pathlib import Path
 
+from vigil.readers._common import _add_evidence, _at_file, _Mark, _remember_mark, _rule_mark, _settings_home
 from vigil.readers._json_stream import MAX_FILE_BYTES, UNKNOWN_KEY, JsonStream, read_json_file
 from vigil.readers._rule_stream import (
     classify_file_rule_stream,
     classify_mcp_rule_stream,
     classify_shell_rule_stream,
-    stream_json_rule,
 )
 from vigil.readers.rules import compute_widest_configured
 from vigil.record.vocab import VOCABULARIES
@@ -106,21 +106,25 @@ def group_antigravity_allow_rule(rule: str, *, home: Path | None = None) -> str:
     return _classify_ag_rule_chars(iter(rule), home)
 
 
-def _scan_permissions(stream: JsonStream, home: Path | None) -> tuple[int, int, int, dict[str, int]]:
+def _scan_permissions(
+    stream: JsonStream, home: Path | None, marks: list[_Mark]
+) -> tuple[int, int, int, dict[str, int]]:
     allow_seen: set[bytes] = set()
     ask_seen: set[bytes] = set()
     deny_seen: set[bytes] = set()
     groups: dict[str, int] = {}
 
     def on_allow() -> None:
-        digest, grp = stream_json_rule(stream, lambda it: _classify_ag_rule_chars(it, home))
+        digest, grp, mark = _rule_mark(stream, lambda it: _classify_ag_rule_chars(it, home))
+        _remember_mark(marks, mark)
         if digest not in allow_seen:
             allow_seen.add(digest)
             groups[grp] = groups.get(grp, 0) + 1
 
     def on_hash(bucket: set[bytes]) -> None:
-        stream.ws()
-        bucket.add(stream.hash_string())
+        digest, _, mark = _rule_mark(stream, lambda _: "")
+        bucket.add(digest)
+        _remember_mark(marks, mark)
 
     def on_perm(k: str | object, _ln: int) -> None:
         if k == "allow":
@@ -137,7 +141,7 @@ def _scan_permissions(stream: JsonStream, home: Path | None) -> tuple[int, int, 
 
 
 def _scan_settings(
-    stream: JsonStream, home: Path | None
+    stream: JsonStream, home: Path | None, marks: list[_Mark], lines: dict[str, int]
 ) -> tuple[str | None, str | None, bool | None, bool, int, bool, tuple[int, int, int, dict[str, int]]]:
     agent_mode: str | None = None
     tool_perm: str | None = None
@@ -160,8 +164,10 @@ def _scan_settings(
         stream.ws()
         trusted_seen.add(stream.hash_string())
 
-    def on_root(k: str | object, _ln: int) -> None:
+    def on_root(k: str | object, line: int) -> None:
         nonlocal agent_mode, tool_perm, sandbox_explicit, non_ws, perms
+        if k in ("agentMode", "toolPermission", "enableTerminalSandbox", "allowNonWorkspaceAccess"):
+            lines[k] = line
         if k == "agentMode":
             stream.ws()
             raw = stream.match_string(_AGENT_MODES)
@@ -179,7 +185,7 @@ def _scan_settings(
         elif k == "sandboxProxy":
             stream.scan_object(("username", "password"), on_proxy)
         elif k == "permissions":
-            perms = _scan_permissions(stream, home)
+            perms = _scan_permissions(stream, home, marks)
         else:
             stream.skip_value(1)
 
@@ -213,7 +219,9 @@ def read_antigravity_cli_permissions(
         raise TypeError("home must be a Path or None")
 
     managed = _unknown("held-in-vendor-account")
-    status, parsed = read_json_file(settings_path, lambda s: _scan_settings(s, home), max_bytes=max_bytes)
+    marks: list[_Mark] = []
+    lines: dict[str, int] = {}
+    status, parsed = read_json_file(settings_path, lambda s: _scan_settings(s, home, marks, lines), max_bytes=max_bytes)
     if status == "unreadable":
         unr = _unknown("unreadable")
         return {
@@ -285,7 +293,7 @@ def read_antigravity_cli_permissions(
             widest["value"] = floor
 
     in_settings = [{"kind": "password-like-in-settings", "count": 1, "scope": "user"}] if proxy_cred else []
-    return {
+    answers = {
         "permissions.agent.managed_settings": managed,
         "permissions.agent.sandbox": sandbox_ans,
         "permissions.agent.bypass_available": {
@@ -311,3 +319,15 @@ def read_antigravity_cli_permissions(
             "coverage": "complete",
         },
     }
+
+    known_home = home or _settings_home(settings_path, SETTINGS_RELPATH)
+    mode_key = "toolPermission" if tool_perm in ("always-proceed", "strict") else "agentMode"
+    mode_marks = [(lines[mode_key], None)] if mode_key in lines else []
+    sandbox_key = "enableTerminalSandbox" if sandbox_explicit is not None else mode_key
+    sandbox_marks = [(lines[sandbox_key], None)] if sandbox_key in lines else []
+    _add_evidence(sandbox_ans, _at_file(settings_path, sandbox_marks), known_home)
+    _add_evidence(answers["permissions.agent.rule_sets"], _at_file(settings_path, [*marks, *mode_marks]), known_home)
+    if non_ws:
+        marks.append((lines["allowNonWorkspaceAccess"], None))
+    _add_evidence(widest, _at_file(settings_path, marks), known_home)
+    return answers

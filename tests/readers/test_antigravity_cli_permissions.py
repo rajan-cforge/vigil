@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 
+from tests.readers.evidence_helpers import without_evidence
 from tests.record.spec import example
 from vigil.readers.antigravity_cli_permissions import (
     SETTINGS_RELPATH,
@@ -160,7 +161,7 @@ def test_read_antigravity_cli_permissions_parses_settings_rules_modes_proxy_and_
     result = read_antigravity_cli_permissions(settings_path=settings, home=Path("/synthetic/home"))
     assert result["permissions.agent.sandbox"]["value"] == "on"
     assert result["permissions.agent.trusted_projects"] == {"value": 2, "strength": "exact", "basis": ["settings-file"]}
-    assert result["permissions.agent.rule_sets"] == {
+    assert without_evidence(result["permissions.agent.rule_sets"]) == {
         "value": [
             {
                 "scope": "user",
@@ -225,12 +226,12 @@ def test_read_antigravity_cli_permissions_parses_settings_rules_modes_proxy_and_
         _write_json(p, doc)
         r = read_antigravity_cli_permissions(settings_path=p)
         assert r["permissions.agent.rule_sets"]["value"][0]["default_mode"] == exp_mode  # type: ignore[index]
-        assert r["permissions.agent.sandbox"] == exp_sbx
+        assert without_evidence(r["permissions.agent.sandbox"]) == exp_sbx
 
     # Explicit enableTerminalSandbox=False under Auto mode yields exact off
     auto_off = tmp_path / "auto-off.json"
     _write_json(auto_off, {"agentMode": "auto", "enableTerminalSandbox": False})
-    assert read_antigravity_cli_permissions(settings_path=auto_off)["permissions.agent.sandbox"] == {
+    assert without_evidence(read_antigravity_cli_permissions(settings_path=auto_off)["permissions.agent.sandbox"]) == {
         "value": "off",
         "strength": "exact",
         "basis": ["settings-file"],
@@ -290,7 +291,7 @@ def test_read_antigravity_cli_permissions_never_buffers_proxy_secrets_or_repeats
     assert bufferings == [0]
     captured = capsys.readouterr()
     assert marker not in (json.dumps(result) + captured.out + captured.err)
-    assert str(tmp_path) not in (json.dumps(result) + captured.out + captured.err)
+    assert str(tmp_path) not in (json.dumps(without_evidence(result)) + captured.out + captured.err)
 
 
 @pytest.mark.unhappy
