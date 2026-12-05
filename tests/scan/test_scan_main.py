@@ -65,8 +65,8 @@ def test_machine_mapping_gives_this_user_its_folders_and_the_snapshots(tmp_path:
     assert Path("/Applications") in roots.applications
     assert machine["processes"] == () and machine["launchd_pids"] == {}
     assert machine["arch"] == platform.machine() and machine["os_version"] == platform.mac_ver()[0]
-    # Project folders are not yet found by the scan: None leaves them not looked at, never "none".
-    assert machine["project_dirs"] is None
+    # The mapping supplies no project folders: the scan finds them itself, with their gaps.
+    assert "project_dirs" not in machine
 
 
 @pytest.mark.unhappy
