@@ -34,6 +34,9 @@ font-weight:500}th,td{padding:9px 16px;border-top:1px solid #F3F4F6;vertical-ali
 .unknown{color:#6B7280;border:1px dashed #9CA3AF;border-radius:999px;padding:1px 8px;font-size:12px}
 .banner{background:#FEE2E2;color:#991B1B;border-radius:8px;padding:12px 16px}details{font-size:12px;color:#6B7280}
 ul{margin:8px 16px 14px;padding-left:18px}
+.badge{display:inline-block;border-radius:999px;padding:1px 8px;font-size:11px;font-weight:600;color:#fff}
+.critical{background:#DC2626}.high{background:#EA580C}.medium{background:#CA8A04}.low{background:#2563EB}
+.not-checked{background:#fff;color:#6B7280;border:1px dashed #9CA3AF}.sub{font-size:12px;color:#6B7280}
 """
 
 _SCRIPT = """
@@ -81,6 +84,26 @@ _SCRIPT = """
   card("Credentials in reach", k.credentials_in_reach);
   card("Checked", typeof data.checked.products === "number" ? "Checked for " + data.checked.products +
     " known AI products" : data.checked.products);
+  var risks = add(main, el("section"));
+  risks.id = "findings";
+  add(risks, el("h2", "Findings"));
+  var ftable = add(risks, el("table"));
+  var frow = add(add(ftable, el("thead")), el("tr"));
+  ["Severity", "Finding", "Agent", "Evidence", "Fix"].forEach(function (h) { add(frow, el("th", h)); });
+  var fbody = add(ftable, el("tbody"));
+  var RANK = {"critical": "Critical", "high": "High", "medium": "Medium", "low": "Low", "not-checked": "Not checked"};
+  data.findings.forEach(function (f) {
+    var r = add(fbody, el("tr"));
+    var rank = Object.prototype.hasOwnProperty.call(RANK, f.rank) ? f.rank : "not-checked";
+    add(add(r, el("td")), el("span", RANK[rank], "badge " + rank));
+    var what = add(r, el("td"));
+    add(what, el("div", f.title));
+    add(what, el("div", f.so_what, "sub"));
+    if (f.unconfirmed) { add(what, el("div", f.unconfirmed, "sub")); }
+    add(r, el("td", f.agent));
+    add(r, el("td", f.evidence.join("; ")));
+    add(r, el("td", f.fix));
+  });
   var agents = add(main, el("section"));
   agents.id = "agents";
   add(agents, el("h2", "Agents and AI apps"));
@@ -121,7 +144,7 @@ _SHELL = """<!doctype html>
  content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
 <title>Vigil machine report</title><style>{style}</style></head>
 <body><div class="app"><aside><div class="brand">Vigil</div><nav><a href="#main">Overview</a>
-<a href="#agents">Agents</a><a href="#checked">What was checked</a></nav>
+<a href="#findings">Findings</a><a href="#agents">Agents</a><a href="#checked">What was checked</a></nav>
 <div class="note">Read-only scan. This report stays on this Mac and makes no network request.</div></aside>
 <main id="main"></main></div>
 <script type="application/json" id="vigil-data">{data}</script>

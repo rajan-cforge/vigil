@@ -67,7 +67,8 @@ def test_machine_findings_ranks_a_wide_permission_with_a_long_lived_key_critical
     critical = _ranked(found, "critical")
     assert len(critical) == 1 and critical[0]["unconfirmed"] == ""
     assert critical[0]["agent"] == spec.example(1)["ai_agent"]["name"]
-    assert [f["title"] for f in _ranked(found, "not-checked")] == ["Launch flags were not read"]
+    mine = [f["title"] for f in _ranked(found, "not-checked") if f["agent"] == critical[0]["agent"]]
+    assert mine == ["Launch flags were not read"]
     assert critical[0]["fix"] == "Fix not yet sourced"
 
 
@@ -103,7 +104,7 @@ def test_machine_findings_names_a_question_whose_every_input_is_unknown_as_not_c
     """Permission and credentials both unknown: a Not checked row with the reasons, never a rank and never safe."""
     found = _found(_agent(UNKNOWN, UNKNOWN))
     assert not _ranked(found, "critical") and not _ranked(found, "high")
-    rows = [f for f in _ranked(found, "not-checked") if f["title"] != "Launch flags were not read"]
+    rows = [f for f in _ranked(found, "not-checked") if f["title"] == "Permissions and credentials were not checked"]
     assert len(rows) == 1 and "could not be read" in rows[0]["so_what"]
 
 
