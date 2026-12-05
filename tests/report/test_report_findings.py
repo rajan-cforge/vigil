@@ -1,0 +1,197 @@
+"""Findings in the machine report, ranked by the fixed severity table (docs/record-format.md, "Finding severity").
+
+In force is what the record says is in force (install-wide or per session). Unread launch flags never raise a rank:
+each agent gets one Not checked row for them instead (owner, 2026-12-05). An unknown input never lowers a rank: the
+finding takes the worst case and says "unconfirmed" with the reason; when every input is unknown it is a Not checked
+row. Fixtures are the record format's worked examples, changed in place.
+"""
+
+from __future__ import annotations
+
+import pytest
+
+from tests.record import spec
+from vigil.record import RecordFile
+from vigil.report import findings, model
+
+KEY = {"kind": "aws-long-lived-key", "count": 1, "protection": "plain-file"}
+UNKNOWN = {"value": None, "strength": "unknown", "reason": "unreadable"}
+
+
+def _agent(in_force: object = "interpreter-or-shell", credentials: object = (KEY,)) -> dict:
+    item = spec.example(1)
+    item["run"]["instances"] = {"value": None, "strength": "unknown", "reason": "no-reader"}
+    agent = item["permissions"]["agent"]
+    agent["widest_in_force"] = (
+        in_force
+        if isinstance(in_force, dict)
+        else {
+            "value": in_force,
+            "strength": "likely",
+            "basis": ["settings-file"],
+            "coverage": "partial",
+            "missing": ["not-looked-at"],
+        }
+    )
+    agent["bypass_previously_accepted"] = {"value": "no", "strength": "exact", "basis": ["settings-file"]}
+    agent["managed_settings"] = {"value": "yes", "strength": "exact", "basis": ["settings-file"]}
+    agent["sandbox"] = {"value": "on", "strength": "exact", "basis": ["settings-file"]}
+    item["credentials"]["in_settings"] = {"value": [], "strength": "exact", "basis": ["settings-file"]}
+    item["credentials"]["in_reach"] = (
+        credentials
+        if isinstance(credentials, dict)
+        else {"value": list(credentials), "strength": "exact", "basis": ["file-metadata"], "coverage": "complete"}
+    )
+    item["exposure"]["listening"] = {
+        "value": [],
+        "strength": "exact",
+        "basis": ["socket-table"],
+        "coverage": "complete",
+    }
+    return item
+
+
+def _found(*items: dict) -> list[dict]:
+    return findings.machine_findings(items)
+
+
+def _ranked(found: list[dict], rank: str) -> list[dict]:
+    return [finding for finding in found if finding["rank"] == rank]
+
+
+@pytest.mark.happy
+def test_machine_findings_ranks_a_wide_permission_with_a_long_lived_key_critical() -> None:
+    """Any interpreter without asking and a cloud key in reach: Critical, confirmed; every agent also gets its
+    launch-flag row, and nothing else is raised for the flags."""
+    found = _found(_agent())
+    critical = _ranked(found, "critical")
+    assert len(critical) == 1 and critical[0]["unconfirmed"] == ""
+    assert critical[0]["agent"] == spec.example(1)["ai_agent"]["name"]
+    assert [f["title"] for f in _ranked(found, "not-checked")] == ["Launch flags were not read"]
+    assert critical[0]["fix"] == "Fix not yet sourced"
+
+
+@pytest.mark.happy
+def test_machine_findings_ranks_a_wide_permission_with_no_long_lived_key_high() -> None:
+    """A complete list with only protected credentials: High. A no-reader gap (web sessions, env files) does not
+    make it unconfirmed."""
+    keychain = {"kind": "github-cli-login", "count": 1, "protection": "system-keychain"}
+    gapped = {
+        "value": [keychain],
+        "strength": "exact",
+        "basis": ["file-metadata"],
+        "coverage": "partial",
+        "missing": ["no-reader"],
+    }
+    found = _found(_agent("bypass-mode", gapped))
+    assert not _ranked(found, "critical")
+    high = _ranked(found, "high")
+    assert len(high) == 1 and high[0]["unconfirmed"] == ""
+
+
+@pytest.mark.unhappy
+def test_machine_findings_takes_the_worst_case_when_one_input_is_unknown() -> None:
+    """A wide permission with credentials unknown, or credentials known with the permission unknown: Critical,
+    marked unconfirmed with the reason."""
+    for item in (_agent("unrestricted-shell", UNKNOWN), _agent(UNKNOWN)):
+        critical = _ranked(_found(item), "critical")
+        assert len(critical) == 1 and critical[0]["unconfirmed"] == "unconfirmed: could not be read"
+
+
+@pytest.mark.unhappy
+def test_machine_findings_names_a_question_whose_every_input_is_unknown_as_not_checked() -> None:
+    """Permission and credentials both unknown: a Not checked row with the reasons, never a rank and never safe."""
+    found = _found(_agent(UNKNOWN, UNKNOWN))
+    assert not _ranked(found, "critical") and not _ranked(found, "high")
+    rows = [f for f in _ranked(found, "not-checked") if f["title"] != "Launch flags were not read"]
+    assert len(rows) == 1 and "could not be read" in rows[0]["so_what"]
+
+
+@pytest.mark.unhappy
+def test_machine_findings_treats_an_ssh_key_of_unknown_protection_as_the_worst_case() -> None:
+    """An SSH key whose passphrase could not be checked counts as one without: Critical, unconfirmed."""
+    key = {"kind": "ssh-private-key", "count": 1, "protection": UNKNOWN}
+    critical = _ranked(_found(_agent("interpreter-or-shell", (key,))), "critical")
+    assert len(critical) == 1 and critical[0]["unconfirmed"].startswith("unconfirmed:")
+
+
+@pytest.mark.happy
+def test_machine_findings_ranks_a_port_open_to_the_network_critical() -> None:
+    """A port on every interface or on a network address is Critical; one on this Mac only is not a finding."""
+    item = _agent("narrow-rules-only", ())
+    item["exposure"]["listening"]["value"] = [
+        {"port": 41000, "bound": "every-interface", "owner": "agent"},
+        {"port": 41001, "bound": "network-address", "owner": "tool-server"},
+        {"port": 41002, "bound": "this-machine-only", "owner": "agent"},
+    ]
+    critical = _ranked(_found(item), "critical")
+    assert sorted(f["title"] for f in critical) == [
+        "Port 41000 is open to the network",
+        "Port 41001 is open to the network",
+    ]
+
+
+@pytest.mark.unhappy
+def test_machine_findings_names_listening_ports_it_could_not_read() -> None:
+    """Unknown listening ports are a Not checked row with the reason."""
+    item = _agent("narrow-rules-only", ())
+    item["exposure"]["listening"] = UNKNOWN
+    titles = [f["title"] for f in _ranked(_found(item), "not-checked")]
+    assert "Listening ports were not checked" in titles
+
+
+@pytest.mark.happy
+def test_machine_findings_ranks_the_high_medium_and_low_rows_of_the_table() -> None:
+    """Bypass accepted before, a token in settings, a file rule on the home folder: High. Commands that run others,
+    sandbox off, no managed policy: Medium. Narrow rules only with protected credentials: Low."""
+    item = _agent("file-rule-on-home-or-credential-location", ())
+    item["permissions"]["agent"]["bypass_previously_accepted"]["value"] = "yes"
+    item["credentials"]["in_settings"]["value"] = [{"kind": "token-shaped-in-settings", "count": 1, "scope": "user"}]
+    titles = {f["title"] for f in _ranked(_found(item), "high")}
+    assert len(titles) == 3
+    item = _agent("runs-other-commands", ())
+    item["permissions"]["agent"]["sandbox"]["value"] = "off"
+    item["permissions"]["agent"]["managed_settings"]["value"] = "no"
+    assert len(_ranked(_found(item), "medium")) == 3
+    keychain = {"kind": "github-cli-login", "count": 1, "protection": "system-keychain"}
+    assert len(_ranked(_found(_agent("narrow-rules-only", (keychain,))), "low")) == 1
+
+
+@pytest.mark.happy
+def test_machine_findings_show_evidence_by_file_and_line_or_say_it_is_not_in_the_record() -> None:
+    """Evidence is file, line and shape; an answer with none says so, never a blank."""
+    item = _agent()
+    item["permissions"]["agent"]["widest_in_force"]["evidence"] = [
+        {"file": "~/.claude/settings.json", "line": 4, "shape": "Bash(python3 *)"}
+    ]
+    critical = _ranked(_found(item), "critical")[0]
+    assert critical["evidence"] == ["~/.claude/settings.json:4 (Bash(python3 *))"]
+    assert _ranked(_found(_agent()), "critical")[0]["evidence"] == ["Not in this record"]
+
+
+@pytest.mark.happy
+def test_machine_findings_are_in_rank_order_and_say_privacy_grants_are_not_checked() -> None:
+    """Critical first, Not checked last; privacy grants read 'not checked in this version' (design ruling 4)."""
+    found = _found(_agent(), _agent("narrow-rules-only", ()))
+    order = [findings.RANKS.index(f["rank"]) for f in found]
+    assert order == sorted(order)
+    assert any(f["title"] == "Privacy grants are not checked in this version" for f in found)
+
+
+@pytest.mark.unhappy
+@pytest.mark.parametrize("value", [7, "x", [1], {"value": [None, 3]}, None])
+def test_machine_findings_never_raise_on_hostile_shapes(value: object) -> None:
+    """Answers of any shape give findings or Not checked rows, every value text."""
+    item = _agent()
+    for path in (("credentials", "in_reach"), ("exposure", "listening"), ("credentials", "in_settings")):
+        item[path[0]][path[1]] = value
+    item["permissions"]["agent"]["widest_in_force"] = value
+    for finding in _found(item):
+        assert all(isinstance(v, str) or isinstance(v, list) for v in finding.values())
+
+
+@pytest.mark.happy
+def test_machine_view_carries_the_findings() -> None:
+    """The view the page reads has the findings."""
+    view = model.machine_view(RecordFile(scan=spec.example(7), items=(_agent(),)))
+    assert view["findings"] == findings.machine_findings([_agent()])
