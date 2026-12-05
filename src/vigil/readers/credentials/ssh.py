@@ -15,6 +15,9 @@ _BEGIN = b"-----BEGIN OPENSSH PRIVATE KEY-----\n"
 _MAGIC = b"openssh-key-v1\0"
 _MAX_ARMORED_HEADER_BYTES = 256
 _FIELD = "credentials.in_reach"
+_NON_KEYS = frozenset(
+    {"config", "known_hosts", "known_hosts.old", "authorized_keys", "authorized_keys2", "allowed_signers"}
+)
 
 # Claims A15, OpenSSH PROTOCOL.key and the cipher table in cipher.c.
 _CIPHERS = (
@@ -99,6 +102,9 @@ def read_ssh_credentials_in_reach(paths: Sequence[Path] | None) -> dict[str, dic
     seen: set[tuple[int, int]] = set()
     counts: Counter[str] = Counter()
     for path in paths:
+        if path.name in _NON_KEYS or path.suffix.lower() == ".pub":
+            inspected = True
+            continue
         observation, reason = _observe(path)
         if reason is not None:
             missing.add(reason)

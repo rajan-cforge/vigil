@@ -272,3 +272,50 @@ def test_read_agent_login_in_reach_reports_an_unreadable_owner_file(tmp_path):
     (tmp_path / ".codex/auth.json").mkdir(parents=True)
     assert read_agent_login_in_reach(tmp_path, "codex-cli")[_FIELD] == _unknown("unreadable")
     assert read_agent_login_in_reach(tmp_path, "gemini-cli")[_FIELD]["value"] == []
+
+
+@pytest.mark.happy
+def test_read_developer_credentials_in_reach_deduplicates_package_file_aliases(tmp_path):
+    from vigil.readers.credentials import read_developer_credentials_in_reach
+
+    package = _file(tmp_path / ".npmrc")
+    (tmp_path / ".pypirc").hardlink_to(package)
+    answer = read_developer_credentials_in_reach(tmp_path)[_FIELD]
+    assert answer["value"] == [{"kind": "package-registry-token", "count": 1, "protection": "owner-only-file"}]
+
+
+@pytest.mark.happy
+@pytest.mark.parametrize("home_exists", [False, True])
+def test_read_developer_credentials_in_reach_reports_examined_absence(tmp_path, home_exists):
+    from vigil.readers.credentials import read_developer_credentials_in_reach
+
+    home = tmp_path / "fixture-home"
+    if home_exists:
+        home.mkdir()
+    answer = read_developer_credentials_in_reach(home)[_FIELD]
+    assert (answer["value"], answer["coverage"]) == ([], "complete")
+
+
+@pytest.mark.unhappy
+@pytest.mark.parametrize("reason", ["not-looked-at", "unreadable"])
+def test_read_developer_credentials_in_reach_reports_reason_when_all_locations_fail(tmp_path, monkeypatch, reason):
+    from vigil.readers import credentials
+
+    metadata = credentials._metadata
+
+    def inaccessible(path, *, directory):
+        return metadata(path, directory=directory) if path == tmp_path else (None, reason)
+
+    monkeypatch.setattr(credentials, "_metadata", inaccessible)
+    assert credentials.read_developer_credentials_in_reach(tmp_path)[_FIELD] == _unknown(reason)
+    assert credentials.read_developer_credentials_in_reach(Path("relative"))[_FIELD] == _unknown(reason)
+
+
+@pytest.mark.unhappy
+def test_read_agent_login_in_reach_handles_unavailable_and_missing_root(tmp_path):
+    from vigil.readers.credentials import read_agent_login_in_reach
+
+    assert read_agent_login_in_reach(None, "codex-cli")[_FIELD] == _unknown("not-looked-at")
+    assert read_agent_login_in_reach(Path("relative"), "codex-cli")[_FIELD] == _unknown("unreadable")
+    answer = read_agent_login_in_reach(tmp_path / "missing", "codex-cli")[_FIELD]
+    assert (answer["value"], answer["coverage"]) == ([], "complete")
