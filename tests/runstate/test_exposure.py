@@ -1,10 +1,13 @@
 from __future__ import annotations
 
 import ctypes
+import json
 import struct
 
 import pytest
 
+from tests.record.spec import example
+from vigil.record import validate_line
 from vigil.runstate import MatchedProcess, RunState, exposure
 
 _FIELD = "exposure.listening"
@@ -141,11 +144,14 @@ def test_listening_answers_records_partial_coverage_for_unreadable_and_unattribu
         },
     )
     assert _answers(_running(_match(), _match(32, started_at=None), count_reason="not-looked-at")) == {
-        "value": [{"port": 8000, "bound": "every-interface", "owner": "agent"}],
+        "value": [
+            {"port": 8000, "bound": "every-interface", "owner": "agent"},
+            {"port": 9999, "bound": "network-address", "owner": "agent"},
+        ],
         "strength": "exact",
         "basis": ["socket-table"],
         "coverage": "partial",
-        "missing": ["cannot-be-known-from-disk", "not-looked-at", "unreadable"],
+        "missing": ["not-looked-at", "unreadable"],
     }
 
 
@@ -283,3 +289,27 @@ def test_listening_answers_marks_parent_matched_tool_servers_likely(monkeypatch)
         "basis": ["socket-table"],
         "coverage": "complete",
     }
+
+
+@pytest.mark.happy
+@pytest.mark.parametrize(
+    ("family", "local"),
+    [(2, b"\xc0\x00\x02\x01"), (30, b"\x20\x01\x0d\xb8" + bytes(11) + b"\x01")],
+)
+def test_listening_answers_writes_network_address_without_local_or_peer_values(monkeypatch, family, local):
+    synthetic = bytearray(_socket(8123, local, family=family))
+    # XNU includes foreign port and address fields in the raw socket structure.
+    struct.pack_into(">H", synthetic, 264, 46000)
+    synthetic[296:312] = b"\x20\x01\x0d\xb8" + bytes(11) + b"\x02"
+    _api(monkeypatch, table=_fds((4, 2)), sockets={4: bytes(synthetic)})
+
+    answer = _answers(_running(_match()))
+    assert answer == {
+        "value": [{"port": 8123, "bound": "network-address", "owner": "agent"}],
+        "strength": "exact",
+        "basis": ["socket-table"],
+        "coverage": "complete",
+    }
+    item = example(1)
+    item["exposure"]["listening"] = answer
+    assert validate_line(json.dumps(item), known_server_names={"browser-driver"}) == []
