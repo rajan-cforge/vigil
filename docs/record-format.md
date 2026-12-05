@@ -346,7 +346,7 @@ what an app has been granted here is in `permissions.os.privacy_grants`.
 | Answer metadata | On every answer: its strength, its basis (source kinds; a path appears only in `evidence`), the reason when unknown, and coverage with what is missing. Which rule sets apply to a session, by reference |
 | Names and paths | Project paths, real tool-server names, environment variable names, profile, context and key-file names, full account names, names of installed items the registry does not know, rule shapes and server program names, and config file paths in `evidence` (owner, 2026-12-04). Each can be left out with `--omit` |
 | Identifiers | `machine.uid`, `scan.uid`, `context.user_uid`, `instance_uid`, as defined under "Identifiers" |
-| Machine identity | In the scan record: host name, the account the scan ran as, serial number, hardware UUID, macOS version, scan time, Vigil version and registry version (owner, 2026-12-04; "Scan record") |
+| Machine identity | In the scan record: computer name, local host name and network host name, the account the scan ran as, serial number, hardware UUID, macOS version, scan time, Vigil version and registry version (owner, 2026-12-04; "Scan record") |
 | The record envelope | `format`, `record_type`, `observed_at`, the disclosure list and its source, and `run_as` |
 | Registry facts | The tier and its reason, the framework type, flags, whether the publisher is confirmed, install source and number of copies, whether a native-messaging link to a browser is registered, whether the vendor documents a cloud relay, and account connectors (usually unknown) |
 | macOS layer | Whether the program is sandboxed, with component counts |
@@ -704,7 +704,9 @@ the scan did not observe.
 | `machine.os`, `machine.os_version`, `machine.arch` | |
 | `machine.hardware_uuid` | The hardware UUID as macOS prints it (the `U` of "Identifiers"). Always written: the scan does not write a record without it |
 | `machine.serial_number` | The serial number, `^[A-Za-z0-9]{1,32}$` |
-| `machine.host_name` | The host name, a name read from the machine ("Names read from the machine are data") |
+| `machine.computer_name` | The computer name System Settings shows, the name MDM tools display; a name read from the machine ("Names read from the machine are data"). Reports show it first |
+| `machine.local_host_name` | The local host name (the Bonjour name), a name read from the machine |
+| `machine.host_name` | The network host name, a name read from the machine; reports show it after the computer name |
 | `scan.account_name` | The short name of the macOS account the scan ran as, the user in `context`; a name read from the machine |
 | `machine.management` | Answer whose value is `{managed_preferences_present, agent_domains}`: whether a managed-preferences folder exists (`yes` or `no`), and the count of domains that belong to a registry agent |
 | `scan_coverage.readers` | A map from reader name to `{state, reason}`: `ran`; `skipped` with a reason; or `failed` with a reason. Reader names are Vigil's own and are fixed when the readers are written; a reader of the record treats an unknown name as text |
@@ -717,9 +719,10 @@ the scan did not observe.
 | `item_count` | Plain count of the item records that follow |
 | `item_refused` | Plain sorted list of the registry ids whose item records were built but refused by the writer's line validator, `[]` when none. A refused item is a Vigil defect, and the report names it rather than leaving it absent |
 
-Machine identity (owner, 2026-12-04) is `machine.hardware_uuid`, `machine.serial_number`, `machine.host_name`,
+Machine identity (owner, 2026-12-04) is `machine.hardware_uuid`, `machine.serial_number`, `machine.computer_name`,
+`machine.local_host_name`, `machine.host_name`,
 `scan.account_name`, `machine.os_version`, `observed_at`, `scan.tool_version` and `scan.registry_version`, all
-written by default in the scan record. The serial number, the host name or the account name is left out only when
+written by default in the scan record. The serial number, one of the three names or the account name is left out only when
 it cannot be read, and the `machine-identity` reader in `scan_coverage.readers` is then `failed` with reason
 `unreadable`, so a missing value is never read as "none". Item records do not repeat them: a reader joins an item
 to its machine by `machine.uid` and `scan.uid`.
@@ -1379,6 +1382,8 @@ found" from "not looked at".
     "arch": "arm64",
     "hardware_uuid": "0A1B2C3D-4E5F-4A6B-8C7D-9E0F1A2B3C4D",
     "serial_number": "EXAMPLE0001",
+    "computer_name": "Example Mac",
+    "local_host_name": "Example-Mac",
     "host_name": "example-mac",
     "management": {"value": {"managed_preferences_present": "yes", "agent_domains": 0}, "strength": "exact", "basis": ["preferences-file"]}
   },

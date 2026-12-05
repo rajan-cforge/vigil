@@ -37,6 +37,7 @@ _STAND_INS = frozenset({"unknown", "not-confirmed", "n/a", ""})
 _REGISTRY_ID = re.compile(r"[a-z0-9][a-z0-9-]{1,63}")
 _VERSION = re.compile(r"[A-Za-z0-9][A-Za-z0-9._+-]{0,63}")
 _IDENTITY = ("machine.hardware_uuid", "machine.serial_number", "machine.host_name", "scan.account_name")
+_IDENTITY += ("machine.computer_name", "machine.local_host_name")
 """Machine identity, in the scan record only (owner, 2026-12-04)."""
 _PATH = r"\[omitted\]|~(/[^/]+)+|(/[^/]+)+"
 LEGACY_FORMS = ("p<N> projects", "p<N>/scope references", "run.last_active_on", "disclosure.included")
@@ -170,7 +171,7 @@ _FIELD_KEYS = frozenset(
         "subagents team_id tier_reason tool_servers tool_uses tool_version total transport trusted_projects "
         "type type_id uid unattributed_runtime_processes undocumented_settings unreadable_processes "
         "unrecognised used user_uid value version versions_on_disk widest_configured widest_in_force "
-        "window_days withheld hardware_uuid serial_number host_name account_name"
+        "window_days withheld hardware_uuid serial_number host_name account_name computer_name local_host_name"
     ).split()
 )
 """Every field name the record format defines, as the worked examples show them."""
