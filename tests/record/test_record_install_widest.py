@@ -257,3 +257,16 @@ def test_install_widest_in_force_keeps_a_user_bypass_in_claude_code(product: Pro
     widest = product.function("install_widest_in_force")
     answer = widest(_sets(_set("user", {}, "bypass")), agent_id="claude-code", version="2.1.300")
     assert answer["value"] == "bypass-mode"
+
+
+@pytest.mark.unhappy
+def test_install_widest_in_force_lets_the_next_scope_decide_past_an_ignored_project_mode(product: Product) -> None:
+    """Claims R6 says to set these modes "in user or managed settings instead": an ignored project bypass is
+    skipped, never read as Manual, so a user-scope bypass still applies; with no other mode, the default decides."""
+    widest = product.function("install_widest_in_force")
+    user = _set("user", SHELL_AND_NARROW, "bypass")
+    project = _set("project", {}, "bypass", project="~/work/payments-api")
+    assert widest(_sets(user, project), agent_id="claude-code", version="2.1.300")["value"] == "bypass-mode"
+    unset = _set("user", SHELL_AND_NARROW)
+    answer = widest(_sets(unset, project), agent_id="claude-code", version="2.1.300")
+    assert answer["value"] == "narrow-rules-only"  # the documented default, auto, sets the shell rule aside
