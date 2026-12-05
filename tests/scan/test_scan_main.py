@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import os
 import platform
+import pwd
 from pathlib import Path
 
 import pytest
@@ -169,7 +170,7 @@ def test_machine_mapping_names_this_machine_and_its_account_and_codex_system_fil
     machine = cli.machine_mapping(home, identity=IDENTITY)
     assert machine["serial_number"] == "EXAMPLE0001" and machine["host_name"] == platform.node()
     assert machine["computer_name"] == "Example Mac" and machine["local_host_name"] == "Example-Mac"
-    assert machine["account_name"] == "someone"
+    assert machine["account_name"] == pwd.getpwuid(os.getuid()).pw_name
     etc = Path("/" + "etc/codex")
     assert machine["codex_system_config"] == etc / "config.toml"
     assert machine["codex_requirements"] == etc / "requirements.toml"
@@ -181,3 +182,41 @@ def test_machine_mapping_keeps_an_unread_serial_number_as_none(tmp_path: Path) -
     """A serial number runstate could not read stays None, for the scan to record the gap."""
     machine = cli.machine_mapping(tmp_path, identity=HardwareIdentity(HARDWARE_UUID, None, "unreadable"))
     assert machine["serial_number"] is None
+
+
+@pytest.mark.happy
+def test_main_writes_the_machine_report_beside_the_record_with_report(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """--report writes the machine report next to the record file, as .html, and prints both paths."""
+    _capture(monkeypatch)
+    written: dict[str, Path] = {}
+
+    def report(record: Path, out: Path) -> Path:
+        written.update(record=record, out=out)
+        return out
+
+    monkeypatch.setattr(cli, "write_machine_report", report)
+    assert cli.main(["--out", str(tmp_path), "--report"]) == 0
+    assert written == {"record": tmp_path / "vigil-example.jsonl", "out": tmp_path / "vigil-example.html"}
+    assert capsys.readouterr().out.split() == [
+        str(tmp_path / "vigil-example.jsonl"),
+        str(tmp_path / "vigil-example.html"),
+    ]
+
+
+@pytest.mark.unhappy
+def test_main_reports_a_report_it_could_not_write(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The record is written; a report that cannot be written ends with status 1 and a fixed sentence."""
+    from vigil.report.page import ReportError
+
+    _capture(monkeypatch)
+
+    def refused(_record: Path, _out: Path) -> Path:
+        raise ReportError("the report file already exists")
+
+    monkeypatch.setattr(cli, "write_machine_report", refused)
+    assert cli.main(["--out", str(tmp_path), "--report"]) == 1
+    assert capsys.readouterr().err.strip() == "vigil: the report file already exists"

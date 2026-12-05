@@ -351,7 +351,7 @@ what an app has been granted here is in `permissions.os.privacy_grants`.
 | Registry facts | The tier and its reason, the framework type, flags, whether the publisher is confirmed, install source and number of copies, whether a native-messaging link to a browser is registered, whether the vendor documents a cloud relay, and account connectors (usually unknown) |
 | macOS layer | Whether the program is sandboxed, with component counts |
 | Machine and scan facts | Operating system name, version and architecture; tool and registry versions; reader names and states; whether a managed-preferences folder exists and how many agent domains it holds; whether the scan held Full Disk Access; counts of unreadable and unattributed processes, of plugins and what they provide, and of installed items the registry does not know; the item count; registry ids looked for and not found; the time the scan started and how long it took |
-| Exposure | Port, `every-interface` or `this-machine-only`, and whether the agent or one of its tool servers owns the socket |
+| Exposure | Port, `every-interface`, `network-address` or `this-machine-only`, and whether the agent or one of its tool servers owns the socket |
 | Activity | Tool uses by kind, active days, over the window |
 | Evidence | Where an answer was read: per answer, `evidence`, a list of `{file, line, shape}` ("Evidence", below). Left out with `--omit evidence` |
 
@@ -522,7 +522,7 @@ the reader knows, is a defect in the writer and is an invalid value. The four co
 | `privacy_grants[].decision` | `allowed`, `denied`, `limited`, `session`, `other` |
 | `remote_control.dm_policy` | `pairing` (a new sender must be approved), `allowlist` (listed senders only), `open` (anyone), `disabled`, `other` |
 | `remote_control.channel` | `telegram`, `slack`, `discord`, `whatsapp`, `signal`, `email`, `web-relay`, `other` |
-| `exposure.bound` | `every-interface`, `this-machine-only` |
+| `exposure.bound` | `every-interface` (any address), `network-address` (one address other machines can reach), `this-machine-only` |
 | tool-use kind | `shell`, `file-read`, `file-write`, `file-edit`, `web-fetch`, `web-search`, `tool-server-call`, `subagent`, `other` |
 | `flags` | `serves-models`, `reads-other-agents-credentials`, `listens-and-reads-screen`, `runs-agents-in-containers` |
 | `scan_coverage.readers` state | `ran`, `skipped`, `failed` |
