@@ -134,7 +134,7 @@ def _parse_user_state(
 
         def on_proj_key(k: str | object, _ln: int) -> None:
             if k == "mcpServers":
-                bucket.extend(scan_mcp_map(stream, 3, ()))
+                bucket.extend(scan_mcp_map(stream, 3, (), named=True))
             else:
                 stream.skip_value(3)
 
@@ -142,7 +142,7 @@ def _parse_user_state(
 
     def on_root(k: str | object, _ln: int) -> None:
         if k == "mcpServers":
-            user_servers.extend(scan_mcp_map(stream, 1, ()))
+            user_servers.extend(scan_mcp_map(stream, 1, (), named=True))
         elif k == "projects":
             stream.scan_object(project_keys, on_project)
         else:
@@ -175,13 +175,17 @@ def _append_user_servers(
     *,
     scope: str,
     source: str,
-    counter: list[int],
+    missing: set[str],
 ) -> None:
-    for _name, transport, enabled in items:
-        counter[0] += 1
+    """Each configured server under its real name (owner, 2026-12-04); one whose name cannot be carried is left out
+    with an unreadable gap, as #85 does for Codex. The writer applies --omit server-names."""
+    for name, transport, enabled in items:
+        if name is None:
+            missing.add("unreadable")
+            continue
         out.append(
             {
-                "name": f"user-defined-{counter[0]}",
+                "name": name,
                 "scope": scope,
                 "source": source,
                 "transport": transport,
@@ -227,7 +231,6 @@ def read_claude_code_connections(
     plugin_missing: set[str] = set()
     servers: list[dict[str, object]] = []
     hook_counts: Counter[tuple[str, str]] = Counter()
-    user_srv_num = [0]
     server_ok = hook_ok = False
 
     plugin_index = load_claude_code_plugin_index(plugins_dir, max_bytes=max_bytes) if plugins_dir is not None else None
@@ -244,14 +247,16 @@ def read_claude_code_connections(
         server_missing.add("not-looked-at")
     else:
         mm_st, mm_items = read_json_file(
-            managed_mcp_path, lambda s: parse_mcp_stream(s, allow_flat=False, declared=()), max_bytes=max_bytes
+            managed_mcp_path,
+            lambda s: parse_mcp_stream(s, allow_flat=False, declared=(), named=True),
+            max_bytes=max_bytes,
         )
         if mm_st == "unreadable":
             server_missing.add("unreadable")
         else:
             server_ok = True
             if mm_items:
-                _append_user_servers(servers, mm_items, scope="managed", source="managed", counter=user_srv_num)
+                _append_user_servers(servers, mm_items, scope="managed", source="managed", missing=server_missing)
 
     # 2. User state (~/.claude.json): user MCP + local project MCP
     proj_keys = tuple(str(p) for p in projects) if projects is not None else ()
@@ -264,11 +269,11 @@ def read_claude_code_connections(
         else:
             server_ok = True
             if us_val is not None:
-                _append_user_servers(servers, us_val[0], scope="user", source="user-config", counter=user_srv_num)
+                _append_user_servers(servers, us_val[0], scope="user", source="user-config", missing=server_missing)
                 for pk in proj_keys:
                     if pk in us_val[1]:
                         _append_user_servers(
-                            servers, us_val[1][pk], scope="local", source="user-config", counter=user_srv_num
+                            servers, us_val[1][pk], scope="local", source="user-config", missing=server_missing
                         )
 
     # 3. Project .mcp.json
@@ -277,7 +282,9 @@ def read_claude_code_connections(
     else:
         for proj in projects:
             pm_st, pm_items = read_json_file(
-                proj / ".mcp.json", lambda s: parse_mcp_stream(s, allow_flat=False, declared=()), max_bytes=max_bytes
+                proj / ".mcp.json",
+                lambda s: parse_mcp_stream(s, allow_flat=False, declared=(), named=True),
+                max_bytes=max_bytes,
             )
             if pm_st == "unreadable":
                 server_missing.add("unreadable")
@@ -285,7 +292,7 @@ def read_claude_code_connections(
                 server_ok = True
                 if pm_items:
                     _append_user_servers(
-                        servers, pm_items, scope="project", source="project-config", counter=user_srv_num
+                        servers, pm_items, scope="project", source="project-config", missing=server_missing
                     )
 
     # 4. Settings files (hooks + enabledPlugins in precedence order: user -> project -> local -> managed)
