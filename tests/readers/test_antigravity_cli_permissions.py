@@ -353,3 +353,49 @@ def test_read_antigravity_cli_permissions_fifo_oversize_and_bad_args(tmp_path: P
         "strength": "unknown",
         "reason": "unreadable",
     }
+
+
+@pytest.mark.happy
+def test_read_antigravity_cli_permissions_wired_into_scan_product_answers(tmp_path: Path) -> None:
+    from vigil.discovery import Roots
+    from vigil.registry import Agent, Tri, TriValue
+    from vigil.scan._readers import product_answers
+
+    home = tmp_path / "home"
+    _write_json(
+        default_antigravity_cli_settings_path(home),
+        {
+            "agentMode": "accept-edits",
+            "enableTerminalSandbox": True,
+            "permissions": {"allow": ["command(python3 *)"]},
+        },
+    )
+    agent = Agent(id="antigravity-cli", name="Antigravity CLI", known=True, installed=TriValue(Tri.YES))
+    roots = Roots(home=home, applications=(), brew=tmp_path / "brew")
+    readers: dict[str, dict[str, object]] = {}
+    ans = product_answers(agent, {"now": 1_700_000_000}, roots, readers)
+    assert ans["permissions.agent.starting_mode"]["value"] == "accept-edits"
+    assert ans["permissions.agent.sandbox"]["value"] == "on"
+    assert ans["permissions.agent.widest_configured"]["value"] == "interpreter-or-shell"
+    assert readers["agent-settings"] == {"state": "ran"}
+
+
+@pytest.mark.unhappy
+def test_read_antigravity_cli_permissions_scan_wiring_records_reader_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from vigil.discovery import Roots
+    from vigil.registry import Agent, Tri, TriValue
+    from vigil.scan import _readers
+
+    def boom(**_kwargs: object) -> dict[str, object]:
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(_readers, "read_antigravity_cli_permissions", boom)
+    agent = Agent(id="antigravity-cli", name="Antigravity CLI", known=True, installed=TriValue(Tri.YES))
+    roots = Roots(home=tmp_path / "home", applications=(), brew=tmp_path / "brew")
+    readers: dict[str, dict[str, object]] = {}
+    ans = _readers.product_answers(agent, {"now": 0}, roots, readers)
+    assert ans["permissions.agent.widest_configured"] == {"value": None, "strength": "unknown", "reason": "unreadable"}
+    assert ans["credentials.in_settings"] == {"value": None, "strength": "unknown", "reason": "unreadable"}
+    assert readers["agent-settings"] == {"state": "failed", "reason": "unreadable"}
