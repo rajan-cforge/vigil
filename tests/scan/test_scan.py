@@ -518,18 +518,21 @@ def test_write_scan_writes_machine_identity_and_its_reader_ran(tmp_path: Path) -
     """Serial number, host name and account name reach the scan record; the machine-identity reader ran."""
     machine, _program = _plant(tmp_path)
     machine.update(serial_number="EXAMPLE0001", host_name="example-mac", account_name="example-user")
+    machine.update(computer_name="Example Mac", local_host_name="Example-Mac")
     first = _scan(tmp_path, machine)[0]
     assert first["machine"]["serial_number"] == "EXAMPLE0001" and first["machine"]["host_name"] == "example-mac"
+    assert first["machine"]["computer_name"] == "Example Mac" and first["machine"]["local_host_name"] == "Example-Mac"
     assert first["scan"]["account_name"] == "example-user"
     assert first["scan_coverage"]["readers"]["machine-identity"] == {"state": "ran"}
 
 
 @pytest.mark.unhappy
-@pytest.mark.parametrize("missing", ["serial_number", "host_name", "account_name"])
+@pytest.mark.parametrize("missing", ["serial_number", "host_name", "account_name", "computer_name", "local_host_name"])
 def test_write_scan_records_machine_identity_it_could_not_read(tmp_path: Path, missing: str) -> None:
     """A piece of identity that could not be read is left out and the machine-identity reader is failed."""
     machine, _program = _plant(tmp_path)
     machine.update(serial_number="EXAMPLE0001", host_name="example-mac", account_name="example-user")
+    machine.update(computer_name="Example Mac", local_host_name="Example-Mac")
     machine[missing] = None
     first = _scan(tmp_path, machine)[0]
     assert first["scan_coverage"]["readers"]["machine-identity"] == {"state": "failed", "reason": "unreadable"}
@@ -595,3 +598,59 @@ def test_write_scan_records_project_discovery_that_raises_and_goes_on(
     assert lines[0]["scan_coverage"]["readers"]["project-discovery"] == {"state": "failed", "reason": "unreadable"}
     projects = _item(lines, "claude-code")["permissions"]["agent"]["projects"]
     assert projects["coverage"] == "partial" and projects["missing"] == ["unreadable"]
+
+
+# --- Owner's ruling, 2026-12-04: the install-wide widest_in_force, from defaultMode in the order of claims R2.
+@pytest.mark.happy
+def test_write_scan_writes_the_install_wide_widest_in_force(tmp_path: Path) -> None:
+    """A bypass default mode in the user's settings puts bypass in force; launch flags unread leave it likely."""
+    machine, _program = _plant(tmp_path, mode="bypassPermissions")
+    widest = _item(_scan(tmp_path, machine), "claude-code")["permissions"]["agent"]["widest_in_force"]
+    assert widest["value"] == "bypass-mode" and widest["strength"] == "likely"
+    assert widest["coverage"] == "partial" and "not-looked-at" in widest["missing"]
+
+
+@pytest.mark.unhappy
+def test_write_scan_writes_widest_in_force_unknown_when_the_settings_fail(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Settings that cannot be read leave the install-wide answer unknown, never narrow."""
+
+    def broken(**_options: object) -> None:
+        raise OSError("zq")
+
+    monkeypatch.setattr(scan, "read_claude_code_rules", broken)
+    machine, _program = _plant(tmp_path)
+    widest = _item(_scan(tmp_path, machine), "claude-code")["permissions"]["agent"]["widest_in_force"]
+    assert widest == {"value": None, "strength": "unknown", "reason": "unreadable"}
+
+
+# --- Antigravity's request: the always-written last-active field is run.last_active_at (record format, UTC).
+@pytest.mark.happy
+def test_write_scan_always_writes_the_last_active_time_not_the_date(tmp_path: Path) -> None:
+    """Every agent record carries run.last_active_at; the scan no longer adds the older date-only field itself."""
+    assert "run.last_active_at" in scan.ALWAYS_WRITTEN_AGENT
+    assert "run.last_active_on" not in scan.ALWAYS_WRITTEN_AGENT
+    machine, _program = _plant(tmp_path)
+    assert "last_active_at" in _item(_scan(tmp_path, machine), "claude-code")["run"]
+
+
+@pytest.mark.happy
+def test_write_scan_takes_claude_codes_documented_default_mode_when_none_is_set(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Claude Code from v2.1.283 starts in auto when no settings file sets a mode (claims R2, R3): a Bash(*) rule
+    is set aside, so the install-wide answer is narrower than what is configured. Discovery supplies the version."""
+    import dataclasses
+
+    real = scan.discover
+
+    def versioned(*args: object, **kwargs: object) -> tuple:
+        found = real(*args, **kwargs)
+        return tuple(dataclasses.replace(a, version="2.1.290") if a.id == "claude-code" else a for a in found)
+
+    monkeypatch.setattr(scan, "discover", versioned)
+    machine, _program = _plant(tmp_path, ["Bash(*)", "Bash(git status)"])
+    agent = _item(_scan(tmp_path, machine), "claude-code")["permissions"]["agent"]
+    assert agent["widest_configured"]["value"] == "unrestricted-shell"
+    assert agent["widest_in_force"]["value"] == "narrow-rules-only"

@@ -61,7 +61,7 @@ def _reason(gaps: set[str]) -> str:
 def _read(path: Path | None) -> tuple[str | None, tuple[_Fact, ...]]:
     if path is None:
         return "not-looked-at", ()
-    status, facts = scan_toml(path, _FIELDS, key_parts=_CREDENTIAL_PARTS)
+    status, facts = scan_toml(path, _FIELDS, key_parts=_CREDENTIAL_PARTS, server_names=True)
     return ("unreadable" if status == "unreadable" else None), facts
 
 
@@ -144,7 +144,6 @@ def _inventory(
     credential_gaps = set()
     credentials: Counter[tuple[str, str | None]] = Counter()
     servers: list[dict[str, str]] = []
-    identities: dict[bytes, int] = {}
     project_number = 0
     for scope, (gap, facts) in layers:
         if scope == "project":
@@ -181,7 +180,7 @@ def _inventory(
                     credential_gaps.add("not-looked-at" if fact.form == "table" else "unreadable")
                 grouped.setdefault(fact.groups[0], {})[suffix] = fact
 
-        for identity, group in grouped.items():
+        for group in grouped.values():
             declaration = group.get(())
             if declaration and declaration.form != "header":
                 gaps.add("not-looked-at" if declaration.form == "table" else "unreadable")
@@ -191,10 +190,13 @@ def _inventory(
             if len(typed_transports) != 1 or typed_transports[0][0] != "string" or (enabled and enabled.value is None):
                 gaps.add("unreadable")
                 continue
-            number = identities.setdefault(identity, len(identities) + 1)
+            name = next(iter(group.values())).server_name
+            if name is None:
+                gaps.add("unreadable")
+                continue
             servers.append(
                 {
-                    "name": f"user-defined-{number}",
+                    "name": name,
                     "scope": scope,
                     "source": {"user": "user-config", "project": "project-config", "managed": "managed"}[scope],
                     "transport": typed_transports[0][1],
@@ -232,7 +234,7 @@ def read_codex(
     projects = [_read(path) for path in trusted_projects or ()]
     requirements_status = scan_toml(managed, {})[0] if managed is not None else "not-looked-at"
     legacy_status, legacy_facts = (
-        scan_toml(legacy_managed, _FIELDS, key_parts=_CREDENTIAL_PARTS)
+        scan_toml(legacy_managed, _FIELDS, key_parts=_CREDENTIAL_PARTS, server_names=True)
         if legacy_managed is not None
         else ("not-looked-at", ())
     )

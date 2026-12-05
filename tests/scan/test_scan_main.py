@@ -19,7 +19,9 @@ from vigil.scan import __main__ as cli
 DOCUMENTED_MANAGED = Path("/" + "Library/Application Support/ClaudeCode/managed-settings.json")
 """Claims K2: the managed settings file on macOS."""
 HARDWARE_UUID = "12345678-ABCD-4EF0-9ABC-DEF012345678"
-IDENTITY = HardwareIdentity(HARDWARE_UUID, "EXAMPLE0001", None)
+IDENTITY = HardwareIdentity(
+    HARDWARE_UUID, "EXAMPLE0001", None, computer_name="Example Mac", local_host_name="Example-Mac"
+)
 
 
 @pytest.fixture(autouse=True)
@@ -166,6 +168,7 @@ def test_machine_mapping_names_this_machine_and_its_account_and_codex_system_fil
     home = tmp_path / "someone"
     machine = cli.machine_mapping(home, identity=IDENTITY)
     assert machine["serial_number"] == "EXAMPLE0001" and machine["host_name"] == platform.node()
+    assert machine["computer_name"] == "Example Mac" and machine["local_host_name"] == "Example-Mac"
     assert machine["account_name"] == "someone"
     etc = Path("/" + "etc/codex")
     assert machine["codex_system_config"] == etc / "config.toml"

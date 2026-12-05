@@ -40,6 +40,7 @@ _IDENTIFIER_OMITS = frozenset({"credential-identifiers", "profile-names", "accou
 _SERVERS = "connections.tool_servers.value[]"
 _REFERENCES = "run.instances.value[].rule_sets[]"
 _SCAN_OWNED |= {"machine.hardware_uuid", "machine.serial_number", "machine.host_name", "scan.account_name"}
+_SCAN_OWNED |= {"machine.computer_name", "machine.local_host_name"}
 _SERIAL = re.compile(r"[A-Za-z0-9]{1,32}")
 _CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f]")
 NAME_LIMIT = 120
@@ -154,7 +155,8 @@ def _identity(machine: Mapping[str, object], hardware_uuid: str) -> dict[str, st
     serial = machine.get("serial_number")
     if isinstance(serial, str) and _SERIAL.fullmatch(serial):
         found["machine.serial_number"] = serial
-    for key, path in (("host_name", "machine.host_name"), ("account_name", "scan.account_name")):
+    names = ("host_name", "computer_name", "local_host_name")
+    for key, path in (*((name, f"machine.{name}") for name in names), ("account_name", "scan.account_name")):
         name = machine.get(key)
         name = _CONTROL.sub("", name)[:NAME_LIMIT] if isinstance(name, str) else ""
         if name:
