@@ -196,3 +196,51 @@ def test_machine_view_carries_the_findings() -> None:
     """The view the page reads has the findings."""
     view = model.machine_view(RecordFile(scan=spec.example(7), items=(_agent(),)))
     assert view["findings"] == findings.machine_findings([_agent()])
+
+
+# --- The review of dee8a89: more long-lived kinds; the worst case when in force is unknown and credentials maybe.
+@pytest.mark.unhappy
+@pytest.mark.parametrize("kind", ["github-cli-login", "netrc-entry", "package-registry-token"])
+def test_machine_findings_count_a_login_or_registry_token_as_long_lived(kind: str) -> None:
+    """A GitHub CLI login, a netrc entry or an npm or PyPI token in a plain file is long-lived: bypass with only that
+    is Critical. In the system keychain it is protected (Low in the table), so it is not."""
+    plain = {"kind": kind, "count": 1, "protection": "plain-file"}
+    critical = _ranked(_found(_agent("bypass-mode", (plain,))), "critical")
+    assert len(critical) == 1 and critical[0]["unconfirmed"] == ""
+    kept = {"kind": kind, "count": 1, "protection": "system-keychain"}
+    assert not _ranked(_found(_agent("bypass-mode", (kept,))), "critical")
+
+
+@pytest.mark.unhappy
+@pytest.mark.parametrize("kind", ["docker-login", "kube-context"])
+def test_machine_findings_rank_a_docker_login_or_kube_context_critical_unconfirmed(kind: str) -> None:
+    """These may hold a long-lived secret: Critical, marked unconfirmed with the reason."""
+    entry = {"kind": kind, "count": 1, "protection": "plain-file"}
+    critical = _ranked(_found(_agent("bypass-mode", (entry,))), "critical")
+    assert len(critical) == 1 and "may hold a long-lived secret" in critical[0]["unconfirmed"]
+
+
+@pytest.mark.happy
+def test_machine_findings_leave_an_aws_sso_profile_out() -> None:
+    """An AWS SSO profile's credentials are short-lived: with only that, bypass is High."""
+    sso = {
+        "kind": "aws-sso-profile",
+        "count": 1,
+        "protection": {"value": None, "strength": "unknown", "reason": "cannot-be-known-from-disk"},
+    }
+    found = _found(_agent("bypass-mode", (sso,)))
+    assert not _ranked(found, "critical") and len(_ranked(found, "high")) == 1
+
+
+@pytest.mark.unhappy
+def test_machine_findings_take_the_worst_case_when_in_force_is_unknown_and_credentials_maybe() -> None:
+    """In force unknown and a credential list with an unread part: both worst cases, Critical, unconfirmed."""
+    gapped = {
+        "value": [],
+        "strength": "exact",
+        "basis": ["file-metadata"],
+        "coverage": "partial",
+        "missing": ["unreadable"],
+    }
+    critical = _ranked(_found(_agent(UNKNOWN, gapped)), "critical")
+    assert len(critical) == 1 and critical[0]["unconfirmed"].startswith("unconfirmed: could not be read")
