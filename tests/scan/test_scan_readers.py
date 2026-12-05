@@ -428,8 +428,8 @@ def test_product_answers_writes_antigravity_clis_install_wide_widest_in_force_in
     answers = _antigravity(tmp_path, {"permissions": {"allow": ["command(python3 *)"]}})
     assert answers["permissions.agent.widest_configured"]["value"] == "interpreter-or-shell"
     widest = answers["permissions.agent.widest_in_force"]
-    # No claims row says Antigravity CLI's auto sets rules aside (R5 is Claude Code's): the rule stays in force.
-    assert widest["value"] == "interpreter-or-shell" and widest["strength"] == "likely"
+    # Auto mode is auto-mode (owner, 2026-12-05).
+    assert widest["value"] == "auto-mode" and widest["strength"] == "likely"
     assert "not-looked-at" in widest["missing"]
 
 
@@ -490,7 +490,7 @@ def test_write_scan_writes_codexs_install_wide_widest_in_force_on_both_codex_lin
         agent = codex[uid]["permissions"]["agent"]
         assert agent["widest_in_force"]["strength"] in ("likely", "unknown"), uid
         if agent["starting_mode"]["strength"] != "unknown":
-            assert agent["widest_in_force"]["value"] in ("bypass-mode", "interpreter-or-shell"), uid
+            assert agent["widest_in_force"]["value"] in ("bypass-mode", "auto-mode", "interpreter-or-shell"), uid
 
 
 @pytest.mark.happy

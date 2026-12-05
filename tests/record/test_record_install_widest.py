@@ -50,11 +50,11 @@ def test_install_widest_in_force_with_no_mode_set_is_the_widest_configured_group
 
 @pytest.mark.happy
 def test_install_widest_in_force_sets_aside_what_auto_mode_drops_for_certain(product: Product) -> None:
-    """Auto mode drops the shell and interpreter groups for certain (claims R5); narrow rules stay."""
+    """In auto a classifier decides, not the rules (owner, 2026-12-05): auto-mode, whatever rules R5 drops."""
     answer = _widest(product, _sets(_set("user", {"unrestricted-shell": 1, "narrow": 1}, "auto")))
-    assert answer["value"] == "narrow-rules-only"
+    assert answer["value"] == "auto-mode"
     answer = _widest(product, _sets(_set("user", {"interpreter-or-shell": 2}, "auto")))
-    assert answer["value"] == "no-allow-rules"
+    assert answer["value"] == "auto-mode"
 
 
 @pytest.mark.happy
@@ -150,13 +150,13 @@ SHELL_AND_NARROW = {"unrestricted-shell": 1, "narrow": 1}
 @pytest.mark.happy
 @pytest.mark.parametrize(
     ("agent_id", "version", "value"),
-    [("claude-code", "2.1.283", "narrow-rules-only"), ("antigravity-cli", "1.5.7", "unrestricted-shell")],
+    [("claude-code", "2.1.283", "auto-mode"), ("antigravity-cli", "1.5.7", "auto-mode")],
 )
 def test_install_widest_in_force_with_no_mode_set_takes_the_documented_default(
     product: Product, agent_id: str, version: str, value: str
 ) -> None:
-    """Claude Code from v2.1.283 (claims R2 step 3, R3) and Antigravity CLI from v1.5.7 (claims AG3) start in auto.
-    Only Claude Code's auto sets the shell group aside (claims R5); no row says Antigravity CLI's does."""
+    """Claude Code from v2.1.283 (claims R2 step 3, R3) and Antigravity CLI from v1.5.7 (claims AG3) start in auto,
+    which is auto-mode (owner, 2026-12-05)."""
     widest = product.function("install_widest_in_force")
     answer = widest(_sets(_set("user", SHELL_AND_NARROW)), agent_id=agent_id, version=version)
     assert answer["value"] == value
@@ -272,7 +272,7 @@ def test_install_widest_in_force_lets_the_next_scope_decide_past_an_ignored_proj
     assert widest(_sets(user, project), agent_id="claude-code", version="2.1.300")["value"] == "bypass-mode"
     unset = _set("user", SHELL_AND_NARROW)
     answer = widest(_sets(unset, project), agent_id="claude-code", version="2.1.300")
-    assert answer["value"] == "narrow-rules-only"  # the documented default, auto, sets the shell rule aside
+    assert answer["value"] == "auto-mode"  # the documented default, auto
 
 
 # --- Codex (owner, 2026-12-05; Codex's #100 follow-up): the rule sets carry no mode; the reader's install-wide
@@ -298,7 +298,7 @@ def _mode(value: str) -> dict:
 def test_install_widest_in_force_takes_codexs_starting_mode_for_every_context(
     product: Product, mode: str, value: str
 ) -> None:
-    """Bypass is bypass-mode; auto and manual keep every rule, since no claims row says Codex sets any aside."""
+    """Bypass is bypass-mode, auto is auto-mode; manual keeps every rule, since no row says Codex sets any aside."""
     widest = product.function("install_widest_in_force")
     answer = widest(_sets(_set("user", CODEX_RULES)), agent_id="codex-cli", version=None, starting_mode=_mode(mode))
     assert answer["value"] == value
@@ -344,3 +344,44 @@ def test_rollup_problems_holds_codexs_install_widest_in_force_to_its_starting_mo
     assert "permissions.agent.widest_in_force: not the widest group in force over the rule sets" in (
         product.function("rollup_problems")(line)
     )
+
+
+# --- Owner's ruling, 2026-12-05: auto mode is its own in-force value, auto-mode, wherever the mode is auto.
+@pytest.mark.happy
+@pytest.mark.parametrize(
+    ("agent_id", "version", "starting"),
+    [
+        ("claude-code", "2.1.300", None),
+        ("antigravity-cli", None, None),
+        ("codex-cli", None, "auto"),
+        (None, None, None),
+    ],
+)
+def test_install_widest_in_force_is_auto_mode_wherever_the_mode_is_auto(
+    product: Product, agent_id: object, version: object, starting: object
+) -> None:
+    """A vendor classifier or sandbox decides in auto, not the rules: the answer is auto-mode."""
+    widest = product.function("install_widest_in_force")
+    mode = "not-set" if agent_id in ("claude-code", "antigravity-cli") or starting else "auto"
+    rule_sets = _sets(_set("user", SHELL_AND_NARROW, mode))
+    answer = widest(rule_sets, agent_id=agent_id, version=version, starting_mode=_mode(starting) if starting else None)
+    assert answer["value"] == "auto-mode"
+
+
+@pytest.mark.unhappy
+def test_install_widest_in_force_keeps_bypass_wider_than_auto_mode(product: Product) -> None:
+    """A project in bypass is wider than the user's auto: bypass-mode wins (the order puts it first)."""
+    widest = product.function("install_widest_in_force")
+    user = _set("user", {}, "auto")
+    project = _set("project", {}, "bypass", project="~/work/payments-api")
+    assert widest(_sets(user, project), agent_id="claude-code", version="2.1.100")["value"] == "bypass-mode"
+
+
+@pytest.mark.unhappy
+def test_rollup_problems_holds_a_sessions_auto_mode_to_auto_mode(product: Product) -> None:
+    """Example 1's session in auto is auto-mode; a group written instead is a problem."""
+    line = spec.example(1)
+    assert line["run"]["instances"]["value"][0]["widest_in_force"]["value"] == "auto-mode"
+    line["run"]["instances"]["value"][0]["widest_in_force"]["value"] = "runs-other-commands"
+    problems = product.function("rollup_problems")(line)
+    assert any("widest_in_force: not the widest group that may still be in force" in p for p in problems)
