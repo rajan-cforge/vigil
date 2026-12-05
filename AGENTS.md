@@ -17,11 +17,15 @@ Full text: `docs/product-definition.md`. Record: `docs/record-format.md`. Claims
 
 ## Invariants (full text: `docs/invariants.md`)
 
-- **INV-A. No credential value, ever.** Not read, stored, logged, displayed or printed, in
-  the product and in your own session output. Command lines and permission-rule text count
-  as credential-bearing: never print them, not even a first word. Inspect real files only
-  with scripts that report file, line, variable name, kind and counts. Masking is not a
-  safeguard. Fixtures use the shapes seen in evidence with invented values, never real ones.
+- **INV-A. No credential value leaves the parser** (owner, 2026-12-04). The product may parse
+  files in memory with ordinary parsers. No credential value is stored, logged, displayed,
+  written to the record or report, or put in an error message or traceback: only names,
+  kinds, counts, paths and protection states leave a reader. Command lines and
+  permission-rule text count as credential-bearing: only their reduced shape leaves. Masking
+  is not a safeguard. For agents working on Vigil the old rule stands: never read a real
+  credential value into your own session, because your session goes to your vendor. Inspect
+  real files only with scripts that report file, line, variable name, kind and counts.
+  Fixtures use the shapes seen in evidence with invented values, never real ones.
 - **INV-B. The reports cannot execute data.** Text from a machine or a record is placed as
   text only: no `innerHTML`, no `eval`, no inline handlers.
 - **INV-C. Tri-state everywhere.** Yes, no or unknown, and unknown carries its reason.
