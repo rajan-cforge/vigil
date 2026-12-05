@@ -28,14 +28,20 @@ _SETTINGS = (
     (".npmrc", "package-registry-token", _npm),
     (".pypirc", "package-registry-token", _pypi),
 )
-_SECRET_LIKE = re.compile(
-    r"(?:^|[^A-Za-z0-9])(?:gh[pousr]_|github_pat_|glpat-|npm_|xox[abprs]-|sk-|AIza|AKIA|ASIA)"
-    r"|-----BEGIN|[A-Za-z0-9+/=_-]{32,}"
+_SECRET_PREFIX = re.compile(
+    r"(?:^|[^A-Za-z0-9])(?:gh[pousr]_|github_pat_|glpat-|npm_|xox[abprs]-|sk-|AIza|AKIA|ASIA)|-----BEGIN"
 )
+_LONG_RUN = re.compile(r"[A-Za-z0-9+/=_-]{32,}")
+_OPAQUE = re.compile(r"(?=[A-Za-z0-9]*[0-9])[A-Za-z0-9]{32,}")
+_UUID = re.compile(r"[0-9A-Fa-f]{8}(?:-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}")
 _HOST = re.compile(r"[A-Za-z0-9][A-Za-z0-9.-]{0,252}(?::[0-9]{1,5})?")
 _HOST_LABEL = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?")
 _NAME = re.compile(r"[^\s]{1,120}")
-_ALIAS = {"login": "account", "user": "account"}
+_FIXED = {
+    "access_key_id": re.compile(r"(?:AKIA|ASIA)[A-Z0-9]{16}"),
+    "fingerprint": re.compile(r"SHA256:[A-Za-z0-9+/]{43}"),
+}
+_ALIAS = {"login": "account", "user": "account", "file_name": "file"}
 _Identity = dict[str, str]
 _Select = Callable[[str], tuple[list[_Identity], bool]]
 _Observation = tuple[str, str | None, _Identity]
@@ -140,10 +146,23 @@ def _ssh_observations(home: Path, paths: Sequence[Path] | None, gaps: set[str]) 
             yield "ssh-private-key", protection, entry
 
 
+def _secret_like(value: str) -> bool:
+    # Keep the filter in step with the record validator so a bad name never refuses an agent line.
+    return bool(
+        _SECRET_PREFIX.search(value)
+        or _UUID.search(value)
+        or _OPAQUE.search(value)
+        or any(
+            re.search(r"[A-Z]", run) and re.search(r"[a-z]", run) and re.search(r"[0-9]", run)
+            for run in _LONG_RUN.findall(value)
+        )
+    )
+
+
 def _safe_host(value: str) -> bool:
     return bool(
         _HOST.fullmatch(value)
-        and not _SECRET_LIKE.search(value)
+        and not _secret_like(value)
         and all(_HOST_LABEL.fullmatch(label) for label in value.split(":", 1)[0].split("."))
     )
 
@@ -151,9 +170,13 @@ def _safe_host(value: str) -> bool:
 def _safe(entry: _Identity) -> _Identity:
     safe = {}
     for key, value in entry.items():
-        if key in ("access_key_id", "fingerprint") or (key == "host" and _safe_host(value)):
-            safe[key] = value
-        elif key != "host" and _NAME.fullmatch(value) and value.isprintable() and not _SECRET_LIKE.search(value):
+        if pattern := _FIXED.get(key):
+            if pattern.fullmatch(value):
+                safe[key] = value
+        elif key == "host":
+            if _safe_host(value):
+                safe[key] = value
+        elif _NAME.fullmatch(value) and value.isprintable() and not _secret_like(value):
             safe[_ALIAS.get(key, key)] = value
     return safe
 

@@ -294,6 +294,7 @@ def _plant_credential_sources(home):
         kind: f"fixture-value-{kind}"
         for kind in (
             "aws-secret",
+            "aws-malplaced",
             "aws-session",
             "gcloud-refresh",
             "github-oauth",
@@ -304,6 +305,7 @@ def _plant_credential_sources(home):
             "ssh-private",
         )
     }
+    markers["aws-malplaced"] = "ghp_" + "fixture-as-a-profile"
     key_id = "AKIA" + "C" * 16
     docker_auth = b64encode(f"fixture-user:{markers['docker-password']}".encode()).decode()
 
@@ -324,7 +326,8 @@ def _plant_credential_sources(home):
     fixtures = {
         ".aws/credentials": f"[fixture]\naws_access_key_id={key_id}\naws_secret_access_key={markers['aws-secret']}"
         f"\naws_session_token={markers['aws-session']}\n",
-        ".aws/config": "[profile fixture-sso]\nsso_session=fixture\nsso_account_id=111111111111\n",
+        ".aws/config": "[profile fixture-sso]\nsso_session=fixture\nsso_account_id=111111111111\n"
+        f"[profile {markers['aws-malplaced']}]\nsso_session=fixture\n",
         ".config/gcloud/configurations/config_default": "[core]\naccount=fixture@example.invalid\n"
         f"project=fixture-project\n[auth]\nrefresh_token={markers['gcloud-refresh']}\n",
         ".config/gh/hosts.yml": f"github.com:\n  user: fixture-user\n  oauth_token: {markers['github-oauth']}\n",
