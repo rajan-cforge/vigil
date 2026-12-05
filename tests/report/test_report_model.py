@@ -466,3 +466,56 @@ def test_machine_view_shows_a_question_answer_of_the_wrong_shape_as_invalid(valu
     row = _agent_view(item)["details"][0]
     for key in ("listening", "credentials_used", "tool_servers"):
         assert "Invalid value" in row[key] and "None found" not in row[key], key
+
+
+# --- The install-wide answer (#81, #88): with no session listed, it decides what the report says is in force.
+def _install_wide(item: dict, value: str) -> dict:
+    item["run"]["instances"] = {"value": None, "strength": "unknown", "reason": "no-reader"}
+    item["permissions"]["agent"]["widest_configured"]["value"] = "no-allow-rules"
+    item["permissions"]["agent"]["widest_in_force"] = {
+        "value": value,
+        "strength": "likely",
+        "basis": ["settings-file", "vendor-documentation"],
+        "coverage": "partial",
+        "missing": ["not-looked-at"],
+    }
+    return item
+
+
+@pytest.mark.unhappy
+def test_machine_view_shows_bypass_from_the_settings_default_mode_never_narrower() -> None:
+    """A bypass default mode in the settings is in force, though the configured rules allow nothing."""
+    view = _agent_view(_install_wide(spec.example(1), "bypass-mode"))
+    assert view["agents"][0]["without_asking"].startswith("Anything, in bypass mode")
+    assert view["counts"]["act_without_asking"]["known"] == 1
+
+
+@pytest.mark.happy
+def test_machine_view_uses_the_install_wide_answer_over_the_configured_rules() -> None:
+    """Auto mode set Bash(*) aside: the install-wide answer, not the configured group, is shown."""
+    item = _install_wide(spec.example(1), "narrow-rules-only")
+    item["permissions"]["agent"]["widest_configured"]["value"] = "unrestricted-shell"
+    view = _agent_view(item)
+    assert view["agents"][0]["without_asking"].startswith("Narrow rules only")
+    assert "(partial: not looked at in this version" in view["agents"][0]["without_asking"]
+
+
+# --- Owner, 2026-12-04: the computer name first, as MDM tools show it; the network host name after it.
+@pytest.mark.happy
+def test_machine_view_names_the_computer_first_then_the_host_names(tmp_path: Path) -> None:
+    """The computer name, local host name and network host name are each carried, as text."""
+    machine = _view(tmp_path, _examples())["machine"]
+    assert (machine["computer"], machine["local_host"], machine["host"]) == (
+        "Example Mac",
+        "Example-Mac",
+        "example-mac",
+    )
+
+
+@pytest.mark.unhappy
+def test_machine_view_says_when_the_computer_name_is_not_in_the_record(tmp_path: Path) -> None:
+    """A record without the names says so for each, never a blank."""
+    scan = spec.example(7)
+    del scan["machine"]["computer_name"], scan["machine"]["local_host_name"]
+    machine = _view(tmp_path, [scan])["machine"]
+    assert machine["computer"] == machine["local_host"] == "Not in this record"

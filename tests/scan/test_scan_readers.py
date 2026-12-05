@@ -57,15 +57,29 @@ def _every_product(tmp_path: Path) -> dict:
     (home / ".gemini" / "antigravity-cli" / "brain").mkdir(parents=True)
     (home / ".ssh").mkdir()
     key = home / ".ssh" / "id_example"
-    # An unencrypted OpenSSH header, made at runtime; it carries no key material.
-    header = b"openssh-key-v1\0" + (4).to_bytes(4, "big") + b"none" + (4).to_bytes(4, "big") + b"none"
-    key.write_bytes(b"-----BEGIN OPENSSH PRIVATE KEY-----\n" + base64.b64encode(header + bytes(range(64))) + b"\n")
+    key.write_bytes(_invented_openssh_key())
     system = tmp_path / "etc-codex"
     system.mkdir()
     machine["codex_system_config"] = system / "config.toml"
     machine["codex_requirements"] = system / "requirements.toml"
     machine["codex_legacy_managed"] = system / "managed_config.toml"
     return machine
+
+
+def _field(data: bytes) -> bytes:
+    return len(data).to_bytes(4, "big") + data
+
+
+def _invented_openssh_key() -> bytes:
+    """An unencrypted OpenSSH key file made at runtime from invented bytes: the structure is complete, so a reader
+    can take its fingerprint; there is no real key material in it."""
+    public = _field(b"ssh-ed25519") + _field(bytes(range(32)))
+    private = bytes(range(64))
+    body = b"openssh-key-v1\0" + _field(b"none") + _field(b"none") + _field(b"")
+    body += (1).to_bytes(4, "big") + _field(public) + _field(private)
+    armour = base64.b64encode(body)
+    lines = [armour[i : i + 70] for i in range(0, len(armour), 70)]
+    return b"-----BEGIN OPENSSH PRIVATE KEY-----\n" + b"\n".join(lines) + b"\n-----END OPENSSH PRIVATE KEY-----\n"
 
 
 def _no_reader(node: object, path: str = "") -> set[str]:
@@ -203,7 +217,11 @@ def test_credentials_in_reach_of_readers_that_all_failed_is_unknown(
     monkeypatch.setattr(
         _readers, "read_developer_credentials_in_reach", lambda _home: {"credentials.in_reach": unknown}
     )
-    monkeypatch.setattr(_readers, "read_ssh_credentials_in_reach", lambda _paths: {"credentials.in_reach": unknown})
+    monkeypatch.setattr(
+        _readers,
+        "read_identified_credentials_in_reach",
+        lambda _home, ssh_paths=None: {"credentials.in_reach": unknown},
+    )
     answer = _readers.credentials_in_reach(_roots(tmp_path), {})["credentials.in_reach"]
     assert answer["strength"] == "unknown" and answer["value"] is None
 
@@ -290,3 +308,137 @@ def test_write_scan_records_a_failed_sweep(tmp_path: Path, monkeypatch: pytest.M
     first = _scan(tmp_path, _every_product(tmp_path))[0]
     assert first["possible_tools"] == {"value": None, "strength": "unknown", "reason": "unreadable"}
     assert first["scan_coverage"]["readers"]["unlisted-sweep"] == {"state": "failed", "reason": "unreadable"}
+
+
+# --- Owner, 2026-12-05: credential identifiers (#89) and listening ports (#79) in a full scan.
+def _identified_home(home: Path) -> None:
+    """Invented credential files: a profile with a placeholder key ID and a secret line the reader must not keep."""
+    aws = home / ".aws"
+    aws.mkdir(exist_ok=True)
+    key_id = "AKIA" + "EXAMPLE0" * 2
+    secret = "zq" + "Secret0" * 5
+    (aws / "credentials").write_text(
+        f"[example-deploy]\naws_access_key_id = {key_id}\naws_secret_access_key = {secret}\n", encoding="utf-8"
+    )
+    (aws / "credentials").chmod(0o600)
+    kube = home / ".kube"
+    kube.mkdir(exist_ok=True)
+    (kube / "config").write_text(
+        json.dumps({"contexts": [{"name": "staging-admin", "context": {"cluster": "example-staging"}}]}),
+        encoding="utf-8",
+    )
+
+
+@pytest.fixture
+def _one_listener(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The socket layer is stubbed: one listener on every interface for whatever process the scan matched."""
+    from vigil.runstate import exposure
+
+    def snapshot(state: object) -> object:
+        pids = [process.pid for process in getattr(state, "processes", None) or ()]
+        if not pids:
+            return exposure.ListenerSnapshot(())
+        return exposure.ListenerSnapshot((exposure.Listener(pid=pids[0], port=8765, scope="every-interface"),))
+
+    monkeypatch.setattr(exposure, "snapshot_listeners", snapshot)
+
+
+@pytest.mark.happy
+def test_write_scan_writes_credential_identifiers_and_listening_ports(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, _one_listener: None
+) -> None:
+    """A full scan against invented files: identifiers that pass the validator, never the secret, and the running
+    agent's listening port with its owner."""
+    _discovery_settled(monkeypatch, {"claude-code"})
+    machine = _every_product(tmp_path)
+    _identified_home(machine["roots"].home)
+    lines = _scan(tmp_path, machine)
+    claude = [line for line in lines[1:] if line["ai_agent"]["uid"] == "claude-code"][0]
+    entries = {entry["kind"]: entry for entry in claude["credentials"]["in_reach"]["value"]}
+    assert entries["aws-long-lived-key"]["identifiers"] == [
+        {"profile": "example-deploy", "access_key_id": "AKIA" + "EXAMPLE0" * 2}
+    ]
+    assert entries["kube-context"]["identifiers"] == [{"cluster": "example-staging", "context": "staging-admin"}]
+    assert "Secret0" not in json.dumps(lines)
+    assert claude["exposure"]["listening"]["value"] == [{"port": 8765, "bound": "every-interface", "owner": "agent"}]
+
+
+@pytest.mark.unhappy
+def test_credentials_in_reach_drops_identifiers_the_validator_refuses(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An identifier that fails identifier_problems is left out, with an unreadable gap; the entry is kept."""
+    from vigil.scan import _readers
+
+    bad = {
+        "value": [
+            {
+                "kind": "kube-context",
+                "count": 1,
+                "protection": "plain-file",
+                "identifiers": [{"cluster": "ghp_" + "a1B2" * 9}],
+            }
+        ],
+        "strength": "likely",
+        "basis": ["file-metadata"],
+        "coverage": "complete",
+    }
+    monkeypatch.setattr(
+        _readers, "read_identified_credentials_in_reach", lambda _home, ssh_paths=None: {"credentials.in_reach": bad}
+    )
+    answer = _readers.credentials_in_reach(_roots(tmp_path), {})["credentials.in_reach"]
+    kube = [entry for entry in answer["value"] if entry["kind"] == "kube-context"][0]
+    assert "identifiers" not in kube and kube["count"] == 1
+    assert "unreadable" in answer["missing"]
+
+
+@pytest.mark.unhappy
+def test_write_scan_records_listening_ports_it_could_not_read(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A socket layer that raises is a failed reader; the listening answer is unknown, never an empty list."""
+    from vigil.runstate import exposure
+
+    def broken(_state: object) -> None:
+        raise OSError("zq")
+
+    monkeypatch.setattr(exposure, "snapshot_listeners", broken)
+    _discovery_settled(monkeypatch, {"claude-code"})
+    lines = _scan(tmp_path, _every_product(tmp_path))
+    claude = [line for line in lines[1:] if line["ai_agent"]["uid"] == "claude-code"][0]
+    assert claude["exposure"]["listening"] == {"value": None, "strength": "unknown", "reason": "unreadable"}
+    assert lines[0]["scan_coverage"]["readers"]["listening-sockets"] == {"state": "failed", "reason": "unreadable"}
+
+
+# --- Owner, 2026-12-05: Antigravity CLI's install-wide answer; a mode not set means auto (claims AG3).
+def _antigravity(tmp_path: Path, settings: dict, version: str | None = None) -> dict:
+    from vigil.registry import Agent, Tri, TriValue
+    from vigil.scan._readers import product_answers
+
+    machine = _every_product(tmp_path)
+    path = machine["roots"].home / ".gemini" / "antigravity-cli" / "settings.json"
+    path.write_text(json.dumps(settings), encoding="utf-8")
+    agent = Agent(
+        id="antigravity-cli", name="Antigravity CLI", known=True, installed=TriValue(Tri.YES), version=version
+    )
+    return product_answers(agent, machine, machine["roots"], {})
+
+
+@pytest.mark.happy
+def test_product_answers_writes_antigravity_clis_install_wide_widest_in_force_in_auto(tmp_path: Path) -> None:
+    """No agentMode set: auto, which sets aside an interpreter rule for certain; launch flags remain a gap."""
+    answers = _antigravity(tmp_path, {"permissions": {"allow": ["command(python3 *)"]}})
+    assert answers["permissions.agent.widest_configured"]["value"] == "interpreter-or-shell"
+    widest = answers["permissions.agent.widest_in_force"]
+    assert widest["value"] == "no-allow-rules" and widest["strength"] == "likely"
+    assert "not-looked-at" in widest["missing"]
+
+
+@pytest.mark.unhappy
+def test_product_answers_keeps_antigravity_clis_bypass_and_earlier_versions(tmp_path: Path) -> None:
+    """Always proceed is bypass; before v1.5.7 auto is not the documented default, so nothing is set aside."""
+    rules = {"allow": ["command(python3 *)"]}
+    answers = _antigravity(tmp_path, {"toolPermission": "always-proceed", "permissions": rules})
+    assert answers["permissions.agent.widest_in_force"]["value"] == "bypass-mode"
+    earlier = tmp_path / "earlier"
+    earlier.mkdir()
+    answers = _antigravity(earlier, {"permissions": rules}, version="1.5.6")
+    assert answers["permissions.agent.widest_in_force"]["value"] == "interpreter-or-shell"

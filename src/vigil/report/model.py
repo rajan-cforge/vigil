@@ -110,7 +110,7 @@ def _shown(answer: object, words: Mapping[str, str]) -> str:
 
 
 def _in_force(item: Mapping) -> object:
-    """What applies: the widest group in force over the running sessions; with none, what the next start applies.
+    """What applies: the widest group in force over the running sessions; with none, the install-wide answer.
 
     Sessions that could not all be listed leave the answer partial, with their reasons: a session not listed could
     be wider (Codex's review of 3347de6)."""
@@ -120,12 +120,15 @@ def _in_force(item: Mapping) -> object:
         [_dig(s, "widest_in_force") for s in sessions if isinstance(s, Mapping)] if isinstance(sessions, list) else []
     )
     if not answers:
+        # With no session listed: the install-wide answer (#81, #88), then a whole-install bypass mode, then the rules.
         mode = _dig(item, "permissions.agent.starting_mode.value")
-        found = (
-            {"value": "bypass-mode", "strength": "exact"}
-            if mode == "bypass"
-            else _dig(item, "permissions.agent.widest_configured")
-        )
+        found = _dig(item, "permissions.agent.widest_in_force")
+        if found is None:
+            found = (
+                {"value": "bypass-mode", "strength": "exact"}
+                if mode == "bypass"
+                else _dig(item, "permissions.agent.widest_configured")
+            )
     else:
         unknown = [answer for answer in answers if _why(answer) is not None]
         order = list(WIDEST_WORDS)
@@ -357,6 +360,8 @@ def machine_view(found: RecordFile) -> dict[str, object]:
     return {
         "refused": found.refused,
         "machine": {
+            "computer": _text(_dig(scan, "machine.computer_name")),
+            "local_host": _text(_dig(scan, "machine.local_host_name")),
             "host": _text(_dig(scan, "machine.host_name")),
             "user": _text(_dig(scan, "scan.account_name")),
             "serial": _text(_dig(scan, "machine.serial_number")),

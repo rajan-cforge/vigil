@@ -638,3 +638,60 @@ def test_read_identified_credentials_in_reach_filters_before_record_validation(f
     from vigil.readers.credentials.identifiers import _safe
 
     assert _safe({field: value}) == {}
+
+
+@pytest.mark.unhappy
+@pytest.mark.parametrize("parsed", ["npm", "pypi"])
+def test_read_identified_credentials_in_reach_keeps_unparsed_registry_sibling(tmp_path, parsed):
+    from vigil.readers.credentials.identifiers import read_identified_credentials_in_reach
+
+    fixtures = {
+        "npm": (".npmrc", "//npm.example.invalid/:username=fixture-user\n"),
+        "pypi": (".pypirc", "[fixture]\nrepository=https://pypi.example.invalid\nusername=fixture-user\n"),
+    }
+    for name, (filename, content) in fixtures.items():
+        path = tmp_path / filename
+        path.write_text(content if name == parsed else "invented invalid input")
+        path.chmod(0o600)
+
+    answer = read_identified_credentials_in_reach(tmp_path, ssh_paths=())["credentials.in_reach"]
+    assert answer["value"] == [
+        {
+            "kind": "package-registry-token",
+            "count": 2,
+            "protection": "owner-only-file",
+            "identifiers": [{"host": f"{parsed}.example.invalid", "account": "fixture-user"}],
+        }
+    ]
+    assert "unreadable" in answer["missing"]
+    assert str(tmp_path) not in repr(answer)
+    assert "invented invalid input" not in repr(answer)
+
+
+@pytest.mark.unhappy
+def test_read_identified_credentials_in_reach_keeps_unparsed_gcloud_configuration(tmp_path):
+    from vigil.readers.credentials.identifiers import read_identified_credentials_in_reach
+
+    configs = tmp_path / ".config/gcloud/configurations"
+    configs.mkdir(parents=True)
+    (configs / "config_first").write_text("[core]\naccount=fixture@example.invalid\n")
+    (configs / "config_second").write_text("invented invalid input")
+
+    answer = read_identified_credentials_in_reach(tmp_path, ssh_paths=())["credentials.in_reach"]
+    assert len(answer["value"]) == 1
+    (entry,) = answer["value"]
+    assert entry["kind"] == "gcloud-config" and entry["count"] == 2
+    assert entry["identifiers"] == [{"account": "fixture@example.invalid"}]
+    assert "unreadable" in answer["missing"]
+
+
+@pytest.mark.happy
+def test_read_identified_credentials_in_reach_does_not_double_count_a_file_alias(tmp_path):
+    from vigil.readers.credentials.identifiers import read_identified_credentials_in_reach
+
+    parsed = tmp_path / ".npmrc"
+    parsed.write_text("//npm.example.invalid/:username=fixture-user\n")
+    (tmp_path / ".pypirc").hardlink_to(parsed)
+    answer = read_identified_credentials_in_reach(tmp_path, ssh_paths=())["credentials.in_reach"]
+    assert len(answer["value"]) == 1
+    assert answer["value"][0]["count"] == 1

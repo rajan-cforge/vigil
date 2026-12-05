@@ -117,3 +117,11 @@ def test_machine_report_html_has_a_section_for_connections_ports_and_activity() 
     """The page shows the details table and the possible AI tools, placed as text."""
     html = page.machine_report_html(model.machine_view(read_record(Path("/nonexistent"))))
     assert 'id = "details"' in html and "Possible AI tools, not assessed" in html
+
+
+@pytest.mark.happy
+def test_machine_report_html_heads_the_page_with_the_computer_name() -> None:
+    """The heading is the computer name; the network host name follows in the line below it."""
+    html = page.machine_report_html(model.machine_view(read_record(Path("/nonexistent"))))
+    assert 'el("h1", m.computer)' in html
+    assert html.index("m.computer") < html.index("m.host")
