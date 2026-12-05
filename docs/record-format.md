@@ -338,7 +338,7 @@ what an app has been granted here is in `permissions.os.privacy_grants`.
 | States | Enabled; running; process and descendant counts; whether it runs as a background service; connections open now (a count); whether it was ever used; the time it was last active and the last-opened **date**; for each running session its start **date** and the kind of program that launched it |
 | Modes | Starting mode per instance and how it was determined, launch flags by kind, the rules a starting mode sets aside (a range), the agent's own sandbox mode, managed settings, whether bypass is available or was accepted before, which other agents share its settings, counts of trusted projects, of undocumented settings keys and of projects known and read |
 | Rules | Per settings scope: counts of allow, ask and deny rules, counts per rule group, the default mode set there, and the two roll-ups (`widest_configured`, `widest_in_force`). Never rule text |
-| Credential kinds | Kind, count and protection, and whether an SSH key is loaded in the agent. Credentials used: kind, count, how, and the times of its first and last use. A credential found inside a settings file: kind, count, the settings scope it sits in and the project's path |
+| Credential kinds | Kind, count and protection, whether an SSH key is loaded in the agent, and which credentials they are ("Credential identifiers"), never a secret. Credentials used: kind, count, how, and the times of its first and last use. A credential found inside a settings file: kind, count, the settings scope it sits in and the project's path |
 | Tool servers | A server's real name (owner, 2026-12-04). Scope, transport, running count, where it is configured (its source), whether it is enabled, and the kinds of program it has launched |
 | Hooks, plugins | Counts by event and by source. Plugin names are not carried in format 1.0 |
 | Browser and channel facts | An extension's site access, its browser permission names, the count of sites the user has withheld, profile counts, and the registry ids and signature state of the programs it can message; a remote-control channel's kind, whether it is on, its policy, sender counts and whether a channel credential exists (never the credential); declared macOS capabilities; privacy grants when they were read |
@@ -368,6 +368,27 @@ A company leaves any of them out with `--omit` ("How a company leaves things out
 Credential values. Prompt or response text. Transcript text. Keychain item names. Command
 output. Environment variable values. File contents. **Rule text. Command lines and arguments.** There is no option
 that turns these on.
+
+### Credential identifiers
+
+Owner, 2026-12-04. An entry of `credentials.in_reach` may carry `identifiers`: a list, at most
+`count` long, of maps that say which credential is counted, so a fleet can find the same key on
+two machines. Each kind takes only its own keys:
+
+| Kind | Keys |
+|---|---|
+| `aws-long-lived-key` | `profile`; `access_key_id` (`AKIA` or `ASIA` and 16 capitals or digits) |
+| `aws-sso-profile` | `profile` |
+| `ssh-private-key` | `fingerprint` (`SHA256:` and 43 base64 characters) |
+| `github-cli-login`, `netrc-entry` | `account`, `host` |
+| `kube-context` | `cluster`, `context` |
+| `docker-login`, `package-registry-token` | `host` (the registry), `account` (its user) |
+
+Any other kind carries none. `host` is a host name (dot-separated labels of at most 63 characters) with an optional port.
+Every other value is a name of at most 120 characters with no space. A host or name shaped like a token (a known token prefix,
+a key block, or 32 or more opaque characters) fails the line: an identifier is never a secret,
+and a secret written where a name belongs is refused rather than carried. An entry whose
+identifiers were not read leaves the list out; a missing list says nothing about the credentials.
 
 ### Reduced shapes
 
@@ -441,6 +462,7 @@ vigil scan --omit project-paths,server-names
 | `rule-shapes` | `rule_sets[].rule_shapes` ("Reduced shapes") |
 | `server-programs` | `connections.tool_servers[].program` ("Reduced shapes") |
 | `evidence` | Every `evidence` field ("Evidence") |
+| `credential-identifiers` | Every `credentials.in_reach[].identifiers` list ("Credential identifiers"). `profile-names` and `account-names` leave the lists out too, since they carry those names |
 
 A name that is left out but whose field the record needs is written `[omitted]`; it is not numbered, so
 with `project-paths` omitted two projects' rule sets cannot be told apart. Machine identity has no
@@ -483,7 +505,7 @@ the reader knows, is a defect in the writer and is an invalid value. The four co
 | `project` reference | The project's path, home written as `~`, or `[omitted]` (owner, 2026-12-04). Pattern: `^(\[omitted\]\|~(/[^/]+)+\|(/[^/]+)+)$` |
 | `context.run_as` | `user`. (`root` is reserved for a later design and is not written by format 1.0) |
 | `disclosure.source` | `default`, `command-line`, `managed-preferences` |
-| `disclosure.omitted` | `project-paths`, `server-names`, `variable-names`, `profile-names`, `account-names`, `unrecognised-names`, `rule-shapes`, `server-programs`, `evidence` |
+| `disclosure.omitted` | `project-paths`, `server-names`, `variable-names`, `profile-names`, `account-names`, `unrecognised-names`, `rule-shapes`, `server-programs`, `evidence`, `credential-identifiers` |
 | `ai_agent.type_id` / `type` | `0` / `Unknown`, `1` / `Native`, `2` / `LangChain`, `3` / `AutoGen`, `4` / `CrewAI`, `99` / the framework's name |
 | `install.kind` | `app`, `native-program`, `package`, `browser-extension`, `editor-extension`, `built-in-feature` |
 | `install.state` | `ok`, `cannot-start`, `incomplete` |
@@ -723,7 +745,7 @@ Each entry is an answer object unless marked "plain".
 | `permissions.agent.starting_mode` | The mode for the install as a whole. Written only when the agent has no per-session processes the scan can list, so its mode is one setting: a browser extension, a built-in feature, an app with a single mode switch. When `run.instances` has entries, each carries its own `starting_mode` and this field is absent. Same vocabulary and `determined_by` |
 | `permissions.agent.rule_sets[]` | `scope`; `project` (the project's path, absent for user and managed); `allow`, `ask`, `deny` (counts); `groups` (group → count); `default_mode`; `rule_shapes` (left out with `--omit rule-shapes`) |
 | `permissions.browser` | For a browser extension or an agent built into a browser: `site_access`; `withheld` (count of sites the user has withheld); `powers` (list); `profiles` (`{enabled, total}`; `enabled` is left out, and coverage is `partial`, where the browser does not record it) |
-| `credentials.in_reach` | List of `{kind, count, protection}`; an `ssh-private-key` entry also has `loaded_in_agent`. `protection` and `loaded_in_agent` may each be an unknown answer, `{"value": null, "strength": "unknown", "reason": ...}` with a reason code, when that fact could not be read; the entry is still written, and `kind` and `count` are always plain. `signed-in-web-sessions` is the kind for an agent that acts inside the browser: `count` is the number of browser profiles it can act in, never a count of sites or cookies, which are not read |
+| `credentials.in_reach` | List of `{kind, count, protection}`; an `ssh-private-key` entry also has `loaded_in_agent`. Any entry may carry `identifiers` ("Credential identifiers"). `protection` and `loaded_in_agent` may each be an unknown answer, `{"value": null, "strength": "unknown", "reason": ...}` with a reason code, when that fact could not be read; the entry is still written, and `kind` and `count` are always plain. `signed-in-web-sessions` is the kind for an agent that acts inside the browser: `count` is the number of browser profiles it can act in, never a count of sites or cookies, which are not read |
 | `credentials.in_settings` | List of `{kind, count, scope, project}`: a credential written inside a settings file, for example in an allow rule. The kind, the count and where it sits; never the name or the value |
 | `credentials.used` | List of `{kind, count, how, first_used_at, last_used_at}`, the first and last use within the window, UTC to the second; `window_days` |
 | `connections.tool_servers[]` | `name`; `scope`; `source`; `transport`; `enabled`; `running` (count); `launched` (kinds of program it has started, for example `browser`); `program` (left out with `--omit server-programs`) |
