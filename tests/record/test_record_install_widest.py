@@ -201,3 +201,21 @@ def test_rollup_problems_holds_the_install_widest_in_force_to_the_products_docum
     }
     problems = product.function("rollup_problems")(line)
     assert "permissions.agent.widest_in_force: not the widest group in force over the rule sets" in problems
+
+
+@pytest.mark.happy
+def test_documented_default_mode_of_claude_code_from_v2_1_283_is_auto() -> None:
+    """Called directly: the documented default holds from the version the vendor names."""
+    from vigil.record.rollup import documented_default_mode
+
+    assert documented_default_mode("claude-code", "2.1.283") == "auto"
+    assert documented_default_mode("antigravity-cli", "1.6.0-beta") == "auto"
+
+
+@pytest.mark.unhappy
+@pytest.mark.parametrize(("agent_id", "version"), [("claude-code", "2.0.999"), ("claude-code", 7), (5, "2.1.300")])
+def test_documented_default_mode_is_none_when_not_settled(agent_id: object, version: object) -> None:
+    """An earlier version, a version that is not text, or an id that is not text has no documented default."""
+    from vigil.record.rollup import documented_default_mode
+
+    assert documented_default_mode(agent_id, version) is None
