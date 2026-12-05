@@ -656,8 +656,8 @@ def test_write_scan_always_writes_the_last_active_time_not_the_date(tmp_path: Pa
 def test_write_scan_takes_claude_codes_documented_default_mode_when_none_is_set(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Claude Code from v2.1.283 starts in auto when no settings file sets a mode (claims R2, R3): a Bash(*) rule
-    makes it auto-mode (owner, 2026-12-05), whatever the rules allow. Discovery supplies the version."""
+    """Claude Code from v2.1.283 starts in auto when no settings file sets a mode (claims R2, R3): the answer is
+    auto-mode (owner, 2026-12-05), whatever the rules allow, a Bash(*) rule included. Discovery supplies the version."""
     import dataclasses
 
     real = scan.discover

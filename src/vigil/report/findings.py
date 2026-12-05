@@ -23,7 +23,11 @@ from vigil.report import model
 
 RANKS = ("critical", "high", "medium", "low", "not-checked")
 UNSOURCED = "Fix not yet sourced"
-_WIDE = frozenset({"bypass-mode", "unrestricted-shell", "interpreter-or-shell"})
+_WIDE = frozenset({"bypass-mode", "auto-mode", "unrestricted-shell", "interpreter-or-shell"})
+_SANDBOXED_AUTO = frozenset({"codex-cli", "chatgpt-desktop"})
+"""Products whose auto is on-request with workspace-write (claims X20, FX10): High, Critical if the sandbox allows
+network access (owner, 2026-12-05). Claude Code's and Antigravity CLI's auto count as any command."""
+_NETWORK_UNREAD = "whether the sandbox allows network access is not read"
 _MEDIUM = frozenset({"runs-other-commands", "package-runner-or-installer"})
 _NARROW = frozenset({"narrow-rules-only", "no-allow-rules"})
 _LONG_LIVED = frozenset(
@@ -125,7 +129,12 @@ def _permission(item: Mapping, agent: str, in_force: object) -> list[dict]:
     wide = _is(value, _WIDE) if known else True
     if not wide:
         return []
+    if known and value == "auto-mode" and _is(model._dig(item, "ai_agent.uid"), _SANDBOXED_AUTO):
+        so_what = "It acts without asking inside its sandbox; if the sandbox allows network access, data can leave."
+        title = f"{agent} acts without asking in its sandbox"
+        return [_finding("critical", agent, title, so_what, in_force, unconfirmed=f"unconfirmed: {_NETWORK_UNREAD}")]
     doing = model.WIDEST_WORDS[str(value)].lower() if known else "possibly any command"
+    doing = "any command, as a vendor classifier allows" if value == "auto-mode" else doing
     unconfirmed = [] if known else [why or "invalid value"]
     # The worst case on each side: an unknown in force with credentials yes or maybe, or a known wide in force with
     # credentials maybe or unknown, is Critical, unconfirmed. Both unknown was a Not checked row above.

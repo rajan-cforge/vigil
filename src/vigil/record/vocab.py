@@ -78,7 +78,7 @@ _VOCABULARY_WORDS = {
     ),
     "credential loaded_in_agent": ("yes no"),
     "widest_in_force": (
-        "bypass-mode unrestricted-shell interpreter-or-shell runs-other-commands package-runner-or-installer "
+        "bypass-mode auto-mode unrestricted-shell interpreter-or-shell runs-other-commands package-runner-or-installer "
         "file-rule-on-home-or-credential-location destructive-privileged-or-network "
         "cloud-cluster-or-source-control system-control whole-tool-server bare-tool-name narrow-rules-only "
         "no-allow-rules"

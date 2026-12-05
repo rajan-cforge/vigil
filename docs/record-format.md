@@ -529,7 +529,7 @@ the reader knows, is a defect in the writer and is an invalid value. The four co
 | credential `kind` | `signed-in-web-sessions`, `aws-long-lived-key`, `aws-sso-profile`, `ssh-private-key`, `gcloud-config`, `github-cli-login`, `kube-context`, `docker-login`, `package-registry-token`, `netrc-entry`, `agent-login-file`, `project-env-file`, `token-shaped-in-settings`, `password-like-in-settings`, `other` |
 | credential `protection` | `plain-file`, `owner-only-file`, `no-passphrase`, `passphrase`, `system-keychain`, `in-settings-file`, `browser-profile` |
 | credential `loaded_in_agent` | `yes`, `no`; present only for `ssh-private-key` |
-| `widest_in_force` | In order, widest first: `bypass-mode`, `unrestricted-shell`, `interpreter-or-shell`, `runs-other-commands`, `package-runner-or-installer`, `file-rule-on-home-or-credential-location`, `destructive-privileged-or-network`, `cloud-cluster-or-source-control`, `system-control`, `whole-tool-server`, `bare-tool-name`, `narrow-rules-only`, `no-allow-rules` |
+| `widest_in_force` | In order, widest first: `bypass-mode`, `auto-mode`, `unrestricted-shell`, `interpreter-or-shell`, `runs-other-commands`, `package-runner-or-installer`, `file-rule-on-home-or-credential-location`, `destructive-privileged-or-network`, `cloud-cluster-or-source-control`, `system-control`, `whole-tool-server`, `bare-tool-name`, `narrow-rules-only`, `no-allow-rules` |
 | `widest_configured` | In order, widest first: `unrestricted-shell`, `interpreter-or-shell`, `runs-other-commands`, `package-runner-or-installer`, `file-rule-on-home-or-credential-location`, `destructive-privileged-or-network`, `cloud-cluster-or-source-control`, `system-control`, `whole-tool-server`, `bare-tool-name`, `narrow-rules-only`, `no-allow-rules`. (The `widest_in_force` list without its first value: a mode is not a configured rule) |
 | `rule_sets` reference | `managed`, `user`, `user-local`, or `project:` or `local:` and a project reference. Pattern: `^(managed\|user\|user-local\|(project\|local):(\[omitted\]\|~(/[^/]+)+\|(/[^/]+)+))$` |
 | `used.how` | `named-in-command`, `default-use` |
@@ -598,7 +598,9 @@ Three roll-ups are computed from the groups, and they answer different questions
   `partial` when a project's rule sets were not read, because one of them could be
   wider.
 - `run.instances[].widest_in_force`: what applies to one running session. It is
-  `bypass-mode` if that is the starting mode. Otherwise it is computed from the rule
+  `bypass-mode` if that is the starting mode, and `auto-mode` if the starting mode is `auto`
+  (owner, 2026-12-05): a vendor classifier or sandbox decides what runs, not the rules, though
+  `dropped_in_starting_mode` still counts the rules auto sets aside. Otherwise it is computed from the rule
   sets that apply to the instance, after setting aside the rules its starting mode
   drops. `dropped_in_starting_mode.low` counts the allow rules in groups the vendor
   names outright (`unrestricted-shell`, `interpreter-or-shell`); `high` adds the groups
@@ -617,7 +619,7 @@ Three roll-ups are computed from the groups, and they answer different questions
   (the rule sets with no project), and in each project (those and the project's own). In
   each context the starting mode is the first `default_mode` set, in settings precedence
   (`managed`, `local`, `project`, `user-local`, `user`; claims K1), which is step 2 of the
-  order that decides the starting mode (claims R2). From Claude Code v2.1.257, `auto` and `bypass`
+  order that decides the starting mode (claims R2). `auto` gives `auto-mode` (owner, 2026-12-05). From Claude Code v2.1.257, `auto` and `bypass`
   set in `project` or `local` settings do not take effect (claims R6): those entries are skipped
   and the next scope decides; before that version, or with none known, they count. `bypass` gives `bypass-mode`.
   Otherwise the rules that starting mode drops for certain are set aside, as for an
@@ -969,7 +971,7 @@ Shown indented here; in the file it is one line.
           "starting_mode": {"value": "auto", "strength": "likely", "basis": ["process-table", "vendor-documentation"], "determined_by": "built-in-default-for-version"},
           "rule_sets": ["user", "project:~/work/payments-api", "local:~/work/payments-api"],
           "dropped_in_starting_mode": {"value": {"low": 7, "high": 22}, "strength": "likely", "basis": ["settings-file", "vendor-documentation"]},
-          "widest_in_force": {"value": "runs-other-commands", "strength": "likely", "basis": ["settings-file", "vendor-documentation"]}
+          "widest_in_force": {"value": "auto-mode", "strength": "likely", "basis": ["settings-file", "vendor-documentation"]}
         },
         {
           "instance_uid": "1029384756afbecd", "version": "3.9.1", "started_on": "2027-09-03", "project": "~/work/payments-api",
@@ -1070,8 +1072,8 @@ Three things the example shows on purpose. `widest_configured` is `interpreter-o
 with `partial` coverage, because four project folders were not read and one of them
 could be wider. The two sessions share the same rule sets and differ in
 `widest_in_force`: the older one started in manual mode, where every rule applies; the
-newer one started in auto mode, which drops the 7 interpreter rules for certain and perhaps the 10 wrapper and 5 package-runner rules (hence 7 to 22), so the widest group that may still be in force is
-`runs-other-commands`, marked `likely`. And `credentials.used` is `likely` as a whole
+newer one started in auto mode, which drops the 7 interpreter rules for certain and perhaps the 10 wrapper and 5 package-runner rules (hence 7 to 22); a classifier, not those rules, decides what it runs, so its
+`widest_in_force` is `auto-mode`, marked `likely`. And `credentials.used` is `likely` as a whole
 while one of its parts is `exact`.
 
 ## Example 2: an AI-enabled app (placeholder data)

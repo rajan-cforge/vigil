@@ -57,10 +57,10 @@ def test_machine_view_of_the_worked_examples_lists_every_item_and_what_was_check
 
 @pytest.mark.happy
 def test_machine_view_describes_example_1_in_words(tmp_path: Path) -> None:
-    """Example 1: running, runs any interpreter without asking, its credential kinds, last active."""
+    """Example 1: running, its newer session in auto mode (owner, 2026-12-05), its credential kinds, last active."""
     row = _view(tmp_path, [spec.example(7), spec.example(1)])["agents"][0]
     assert row["type"] == "Agent" and row["status"] == "Running"
-    assert row["without_asking"] == "Any interpreter"
+    assert row["without_asking"] == "Acts without asking; a vendor classifier or sandbox decides"
     assert row["credentials"].startswith("AWS long-lived key")
     assert row["last_active"] == spec.example(1)["run"]["last_active_at"]["value"]
 

@@ -13,7 +13,7 @@ import pytest
 from tests.record import checks, spec
 from tests.record.conftest import Product
 
-NOT_GROUPS_IN_WIDEST = ("bypass-mode", "narrow-rules-only", "no-allow-rules")
+NOT_GROUPS_IN_WIDEST = ("bypass-mode", "auto-mode", "narrow-rules-only", "no-allow-rules")
 
 
 def test_plan02_document_every_vocabulary_row_parses_to_a_list_without_repeats() -> None:
@@ -78,10 +78,11 @@ def test_plan02_document_rule_groups_agree_between_tables() -> None:
 
 
 def test_plan02_document_widest_configured_is_widest_in_force_without_its_first_value() -> None:
-    """A mode is not a configured rule: the configured order is the in-force order minus ``bypass-mode``."""
+    """A mode is not a configured rule: the configured order is the in-force order minus the two modes, bypass-mode
+    and auto-mode (owner, 2026-12-05)."""
     in_force = spec.vocabularies()["widest_in_force"]
-    assert in_force[0] == "bypass-mode"
-    assert spec.vocabularies()["widest_configured"] == in_force[1:]
+    assert in_force[:2] == ("bypass-mode", "auto-mode")
+    assert spec.vocabularies()["widest_configured"] == in_force[2:]
 
 
 def test_plan02_document_a_program_belongs_to_one_rule_group_only() -> None:

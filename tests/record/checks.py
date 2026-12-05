@@ -364,7 +364,13 @@ def _instance_problems(line: dict, instance: dict) -> list[str]:
     if dropped["low"] != dropped["high"] and force.get("strength") != "likely":
         problems.append(f"{path}.widest_in_force: must be likely when the dropped range is uncertain")
     certain = spec.dropped_groups().get(mode["value"], ((), ()))[0]
-    if force.get("value") != widest(spec.vocabularies()["widest_in_force"], counts, total, certain):
+    # Owner, 2026-12-05: in auto a vendor classifier decides, not the rules, so the value is auto-mode.
+    expected = (
+        "auto-mode"
+        if mode.get("value") == "auto"
+        else widest(spec.vocabularies()["widest_in_force"], counts, total, certain)
+    )
+    if force.get("value") != expected:
         problems.append(f"{path}.widest_in_force: not the widest group that may still be in force")
     return problems
 

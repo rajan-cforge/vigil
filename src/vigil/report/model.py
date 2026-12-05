@@ -26,6 +26,7 @@ REASON_WORDS: Mapping[str, str] = {
 }
 WIDEST_WORDS: Mapping[str, str] = {
     "bypass-mode": "Anything, in bypass mode",
+    "auto-mode": "Acts without asking; a vendor classifier or sandbox decides",
     "unrestricted-shell": "Any shell command",
     "interpreter-or-shell": "Any interpreter",
     "runs-other-commands": "Commands that run other commands",

@@ -807,7 +807,7 @@ VALID_ROLL_UPS = [
         "an instance counting only the rule sets it names",
         _one_instance(
             _mode("auto", "likely"),
-            _force("runs-other-commands", "likely"),
+            _force("auto-mode", "likely"),
             {"low": 4, "high": 7},
             ["project:~/work/payments-api"],
         ),
@@ -815,7 +815,7 @@ VALID_ROLL_UPS = [
     (
         "a widest group counted exactly once",
         _with_user_set(
-            _one_instance(_mode("auto"), _force("bare-tool-name"), {"low": 0, "high": 0}, ["user"]),
+            _one_instance(_mode("auto"), _force("auto-mode"), {"low": 0, "high": 0}, ["user"]),
             1,
             {"bare-tool-name": 1},
         ),
@@ -823,10 +823,10 @@ VALID_ROLL_UPS = [
     (
         "narrow rules only",
         _with_user_set(
-            _one_instance(_mode("auto"), _force("narrow-rules-only"), {"low": 0, "high": 0}, ["user"]), 1, {"narrow": 1}
+            _one_instance(_mode("auto"), _force("auto-mode"), {"low": 0, "high": 0}, ["user"]), 1, {"narrow": 1}
         ),
     ),
-    ("no allow rules", _one_instance(_mode("auto"), _force("no-allow-rules"), {"low": 0, "high": 0}, ["user"])),
+    ("no allow rules", _one_instance(_mode("auto"), _force("auto-mode"), {"low": 0, "high": 0}, ["user"])),
     (
         "a mode that sets nothing aside",
         _one_instance(
@@ -1012,12 +1012,13 @@ def test_validate_line_accepts_a_server_program_that_is_a_base_name(product: Pro
 
 
 def _auto_instance_over(user: tuple[int, dict[str, int]], project: tuple[int, dict[str, int]] | None, force: str):
-    """Return example 1 whose instance, started in auto mode, names the user set and maybe the project set."""
+    """Return example 1 whose instance, started in auto mode, names the user set and maybe the project set. Its
+    widest_in_force is auto-mode (owner, 2026-12-05) whatever group force names; the dropped range is still checked."""
     references = ["user"] if project is None else ["user", "project:~/work/payments-api"]
     line = _with_user_set(
         _one_instance(
             _mode("auto"),
-            _force(force),
+            _force("auto-mode"),
             {"low": user[1].get("interpreter-or-shell", 0), "high": user[1].get("interpreter-or-shell", 0)},
             references,
         ),
@@ -1209,7 +1210,7 @@ def test_validate_line_accepts_widest_configured_of_narrow_rules_only(product: P
 def test_validate_line_counts_bare_tool_names_in_neither_bound(product: Product) -> None:
     """Agent and Monitor rules are dropped in auto mode but share bare-tool-name with rules that stay: 0 and 0."""
     line = _with_user_set(
-        _one_instance(_mode("auto"), _force("bare-tool-name"), {"low": 0, "high": 0}, ["user"]),
+        _one_instance(_mode("auto"), _force("auto-mode"), {"low": 0, "high": 0}, ["user"]),
         2,
         {"bare-tool-name": 2},
     )
