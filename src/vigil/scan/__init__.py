@@ -20,6 +20,7 @@ from vigil.readers.claude_code_transcripts import default_claude_code_transcript
 from vigil.record import RecordError, install_widest_in_force, write_record
 from vigil.registry import FEATURE_FIELDS, KNOWN_AGENTS, REGISTRY_VERSION, TIER_AGENT, Agent, RegistryEntry, Tri
 from vigil.runstate import ProcessInfo, compute_run_states, run_state_answers
+from vigil.runstate.exposure import listening_answers
 from vigil.scan._readers import credentials_in_reach, product_answers
 
 _VERSION = re.compile(r"[A-Za-z0-9][A-Za-z0-9._+-]{0,63}")
@@ -111,6 +112,13 @@ def _run_states(machine: Mapping, installed: list[Agent], readers: dict[str, dic
         readers["processes"] = dict(_FAILED)
         return {agent.id: {"run.running": _unknown("unreadable")} for agent in installed}
     readers["processes"] = dict(_RAN) if snapshot is not None else dict(_FAILED)
+    readers["listening-sockets"] = dict(_RAN)
+    for agent in installed:
+        try:
+            answers[agent.id].update(listening_answers(states[agent.id]))
+        except Exception:  # noqa: BLE001 - a package that raises is a failed reader; the scan goes on.
+            readers["listening-sockets"] = dict(_FAILED)
+            answers[agent.id]["exposure.listening"] = _unknown("unreadable")
     return answers
 
 
