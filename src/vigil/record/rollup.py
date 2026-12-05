@@ -18,6 +18,13 @@ DROPPED: Mapping[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
 """Per starting mode that sets rules aside: the groups set aside for certain, and those perhaps set aside."""
 WITHOUT_RANGE = ("bypass",)
 """Starting modes whose row says the dropped range does not arise."""
+DOCUMENTED_DEFAULT_MODES: Mapping[str, tuple[str, tuple[int, int, int]]] = {
+    "claude-code": ("auto", (2, 1, 283)),
+    "antigravity-cli": ("auto", (1, 5, 7)),
+}
+"""Per registry id, the starting mode the vendor documents when no settings file sets one, and the first version it
+holds for: Claude Code, claims R2 step 3 and R3; Antigravity CLI, claims AG3. Before that version, or for a product
+not listed, the default is not settled (R3: it depends on the plan), so nothing is set aside."""
 PRECEDENCE = ("managed", "local", "project", "user-local", "user")
 """Settings scopes, highest first (claims K1): the first default mode set among them is the starting mode."""
 
@@ -92,12 +99,21 @@ def _widest(order: tuple[str, ...], counts: Mapping[str, int], total: int, set_a
     return "narrow-rules-only" if total > 0 else "no-allow-rules"
 
 
-def _context_widest(sets: list[dict]) -> str:
+def documented_default_mode(agent_id: object, version: object) -> str | None:
+    """The vendor's documented starting mode for a product and version when no settings file sets one, or None."""
+    found = DOCUMENTED_DEFAULT_MODES.get(agent_id) if isinstance(agent_id, str) else None
+    parts = re.match(r"(\d+)\.(\d+)\.(\d+)", version) if isinstance(version, str) else None
+    if found is None or parts is None:
+        return None
+    return found[0] if tuple(int(part) for part in parts.groups()) >= found[1] else None
+
+
+def _context_widest(sets: list[dict], default: str | None) -> str:
     """The widest group in force in one context: the first mode set in settings precedence decides (claims K1, R2)."""
     modes = [
         rule_set.get("default_mode") for scope in PRECEDENCE for rule_set in sets if rule_set.get("scope") == scope
     ]
-    mode = next((m for m in modes if isinstance(m, str) and m != "not-set"), None)
+    mode = next((m for m in modes if isinstance(m, str) and m != "not-set"), default)
     if mode == "bypass":
         return "bypass-mode"
     certain, _possible = DROPPED.get(str(mode), ((), ()))
@@ -106,7 +122,7 @@ def _context_widest(sets: list[dict]) -> str:
     return _widest(VOCABULARIES["widest_in_force"], counts, total - low, certain)
 
 
-def install_widest_in_force(rule_sets: object) -> dict[str, object]:
+def install_widest_in_force(rule_sets: object, *, agent_id: object = None, version: object = None) -> dict[str, object]:
     """permissions.agent.widest_in_force: the widest group in force for a session started now without a launch flag.
 
     The widest over every context the rule sets describe: outside any project, and in each project. Launch flags are
@@ -126,7 +142,8 @@ def install_widest_in_force(rule_sets: object) -> dict[str, object]:
     projects = {str(rule_set["project"]) for rule_set in sets if rule_set.get("project")}
     contexts = [shared] + [shared + [s for s in sets if str(s.get("project")) == p] for p in sorted(projects)]
     order = VOCABULARIES["widest_in_force"]
-    widest = min((_context_widest(context) for context in contexts), key=order.index)
+    default = documented_default_mode(agent_id, version)
+    widest = min((_context_widest(context, default) for context in contexts), key=order.index)
     strength = max("likely", str(rule_sets.get("strength")), key=_rank)
     return {
         "value": widest,
@@ -142,7 +159,12 @@ def _install(line: dict) -> list[str]:
     if not isinstance(force, dict) or force.get("strength") == "unknown":
         return []
     problems = []
-    if force.get("value") != install_widest_in_force(_dig(line, "permissions.agent.rule_sets")).get("value"):
+    found = install_widest_in_force(
+        _dig(line, "permissions.agent.rule_sets"),
+        agent_id=_dig(line, "ai_agent.uid"),
+        version=_dig(line, "ai_agent.version"),
+    )
+    if force.get("value") != found.get("value"):
         problems.append("permissions.agent.widest_in_force: not the widest group in force over the rule sets")
     if _rank(force.get("strength")) < _rank("likely"):
         problems.append("permissions.agent.widest_in_force: never stronger than likely, as launch flags are not read")

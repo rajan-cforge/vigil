@@ -633,11 +633,21 @@ def test_write_scan_always_writes_the_last_active_time_not_the_date(tmp_path: Pa
 
 
 @pytest.mark.happy
-def test_write_scan_takes_claude_codes_documented_default_mode_when_none_is_set(tmp_path: Path) -> None:
+def test_write_scan_takes_claude_codes_documented_default_mode_when_none_is_set(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Claude Code from v2.1.283 starts in auto when no settings file sets a mode (claims R2, R3): a Bash(*) rule
-    is set aside, so the install-wide answer is narrower than what is configured."""
-    machine, program = _plant(tmp_path, ["Bash(*)", "Bash(git status)"])
-    program.rename(program.parent / "2.1.290")
+    is set aside, so the install-wide answer is narrower than what is configured. Discovery supplies the version."""
+    import dataclasses
+
+    real = scan.discover
+
+    def versioned(*args: object, **kwargs: object) -> tuple:
+        found = real(*args, **kwargs)
+        return tuple(dataclasses.replace(a, version="2.1.290") if a.id == "claude-code" else a for a in found)
+
+    monkeypatch.setattr(scan, "discover", versioned)
+    machine, _program = _plant(tmp_path, ["Bash(*)", "Bash(git status)"])
     agent = _item(_scan(tmp_path, machine), "claude-code")["permissions"]["agent"]
     assert agent["widest_configured"]["value"] == "unrestricted-shell"
     assert agent["widest_in_force"]["value"] == "narrow-rules-only"
