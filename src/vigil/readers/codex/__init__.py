@@ -80,8 +80,10 @@ def _sandbox(layers: Sequence[tuple[str | None, tuple[_Fact, ...]]]) -> dict[str
             if fact.value not in values:
                 return _unknown("cannot-be-known-from-disk")
             return _answer(values[fact.value], "likely", missing={"not-looked-at", "held-in-vendor-account"})
-    # X4 documents the sandbox default. X3 does not document an approval-policy default.
-    return _answer("read-only", "likely", "vendor-documentation", missing={"not-looked-at", "held-in-vendor-account"})
+    # FX10 uses the wider documented sandbox default when the local settings omit it.
+    return _answer(
+        "workspace-write", "likely", "vendor-documentation", missing={"not-looked-at", "held-in-vendor-account"}
+    )
 
 
 def _configured_mode(
@@ -109,7 +111,17 @@ def _configured_mode(
             answer = _answer(mode, "likely", basis, missing={"not-looked-at", "held-in-vendor-account"})
             answer["determined_by"] = "managed-settings" if index == 0 else "settings-file"
             return answer
-    return _unknown("cannot-be-known-from-disk")
+    if sandbox["value"] is None:
+        return _unknown(sandbox["reason"])
+    # FX10 supplies the absent approval policy; X20 maps it with the resolved sandbox.
+    answer = _answer(
+        _starting_mode("on-request", sandbox["value"]),  # always mapped for a known sandbox
+        "likely",
+        "vendor-documentation",
+        missing={"not-looked-at", "held-in-vendor-account"},
+    )
+    answer["determined_by"] = "built-in-default-for-version"
+    return answer
 
 
 def _observed_mode(modes: set[str], gaps: set[str], strength: str, vendor_inferred_bypass: bool) -> dict[str, object]:
