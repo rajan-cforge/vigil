@@ -42,7 +42,7 @@ def test_machine_view_of_the_worked_examples_lists_every_item_and_what_was_check
     assert [row["name"] for row in view["agents"]] == [spec.example(n)["ai_agent"]["name"] for n in range(1, 7)]
     assert view["machine"]["scanned_at"] == "2027-12-02T17:00:00Z"
     assert view["checked"]["products"] == 7 + 2
-    assert view["checked"]["not_found"] == ["example-meeting-assistant", "example-other-cli"]
+    assert view["checked"]["not_found"] == "example-meeting-assistant, example-other-cli"
     readers = {row["name"]: row["state"] for row in view["checked"]["readers"]}
     assert readers["install-identity"] == "Ran"
     assert readers["privacy-grants"] == "Skipped: not looked at, it needs Full Disk Access"
@@ -290,3 +290,90 @@ def test_machine_view_counts_a_session_answer_of_any_shape_as_unknown(answer: ob
     for instance in item["run"]["instances"]["value"]:
         instance["widest_in_force"] = answer
     assert _agent_view(item)["counts"]["act_without_asking"]["text"] == "0, and 1 unknown"
+
+
+# --- Codex's P2s on 3347de6: the page never states more than the record supports.
+@pytest.mark.unhappy
+@pytest.mark.parametrize("value", [7, True, "text", {"kind": "ssh-private-key"}, [1], ["x", {"kind": "netrc-entry"}]])
+def test_machine_view_shows_a_credential_answer_of_the_wrong_shape_as_invalid(value: object) -> None:
+    """A credential value that is not a list of entries is invalid, never 'None found', and never raises."""
+    from vigil.record import RecordFile
+
+    item = spec.example(1)
+    item["credentials"]["in_reach"] = {"value": value, "strength": "exact", "basis": ["file-metadata"]}
+    view = model.machine_view(RecordFile(scan=spec.example(7), items=(item,)))
+    assert "Invalid value" in view["agents"][0]["credentials"]
+    assert "None found" not in view["agents"][0]["credentials"]
+    assert view["counts"]["credentials_in_reach"]["unknown"] == 1
+    assert "invalid value" in view["counts"]["credentials_in_reach"]["reasons"]
+
+
+@pytest.mark.unhappy
+def test_machine_view_keeps_the_valid_entries_of_a_credential_list_with_a_bad_one() -> None:
+    """The valid entries are still named and counted; the bad one is shown as invalid."""
+    item = spec.example(1)
+    item["credentials"]["in_reach"] = {
+        "value": [{"kind": "netrc-entry", "count": 2, "protection": "plain-file"}, 5],
+        "strength": "exact",
+        "basis": ["file-metadata"],
+    }
+    view = _agent_view(item)
+    assert view["agents"][0]["credentials"] == "Netrc entry, Invalid value"
+    assert view["counts"]["credentials_in_reach"]["text"] == "2, and 1 unknown"
+
+
+@pytest.mark.unhappy
+@pytest.mark.parametrize(
+    ("answer", "shown"),
+    [
+        ({"value": None, "strength": "unknown", "reason": "unreadable"}, "Unknown: could not be read"),
+        (
+            {
+                "value": ["example-other-cli"],
+                "strength": "exact",
+                "basis": ["file-metadata"],
+                "coverage": "partial",
+                "missing": ["not-looked-at"],
+            },
+            "example-other-cli (partial: not looked at in this version)",
+        ),
+        ({"value": [], "strength": "exact", "basis": ["file-metadata"], "coverage": "complete"}, "none"),
+    ],
+)
+def test_machine_view_keeps_the_gaps_of_the_products_not_found(tmp_path: Path, answer: dict, shown: str) -> None:
+    """An unknown or partial not-installed list keeps its reasons; only a complete empty list reads 'none'."""
+    scan = spec.example(7)
+    scan["not_installed"] = answer
+    view = _view(tmp_path, [scan, *(spec.example(number) for number in range(1, 7))])
+    assert view["checked"]["not_found"] == shown
+    if answer["strength"] == "unknown":
+        assert view["checked"]["products"] == "Unknown: could not be read"
+
+
+@pytest.mark.unhappy
+@pytest.mark.parametrize(
+    "instances",
+    [
+        {"value": None, "strength": "unknown", "reason": "no-reader"},
+        {"value": [], "strength": "exact", "basis": ["process-table"], "coverage": "partial", "missing": ["no-reader"]},
+    ],
+)
+def test_machine_view_carries_the_gaps_of_the_sessions_into_what_is_in_force(instances: dict) -> None:
+    """Sessions that could not all be listed leave the in-force headline partial, never a bare count."""
+    item = spec.example(1)
+    item["run"]["instances"] = instances
+    view = _agent_view(item)
+    assert view["agents"][0]["without_asking"].endswith("no reader yet)")
+    counts = view["counts"]["act_without_asking"]
+    assert counts["unknown"] == 1 and "no reader yet" in counts["reasons"]
+
+
+@pytest.mark.unhappy
+def test_machine_view_carries_partial_sessions_with_entries_into_what_is_in_force() -> None:
+    """A partial session list with entries still shows its widest group, marked partial."""
+    item = spec.example(1)
+    item["run"]["instances"]["coverage"] = "partial"
+    item["run"]["instances"]["missing"] = ["unreadable"]
+    view = _agent_view(item)
+    assert "(partial: could not be read" in view["agents"][0]["without_asking"]
+    assert view["counts"]["act_without_asking"]["unknown"] == 1
