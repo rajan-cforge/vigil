@@ -756,3 +756,11 @@ def test_read_codex_excludes_invalid_or_secret_shaped_server_names(tmp_path, bad
     assert [server["name"] for server in answer["value"]] == ["good"]
     assert answer["missing"] == ["held-in-vendor-account", "unreadable"]
     assert bad_name not in repr(answer)
+
+
+@pytest.mark.happy
+def test_read_codex_keeps_long_descriptive_tool_server_names(tmp_path):
+    name = "fixture-shared-developer-documentation-server"
+    config = _file(tmp_path, "config", f'[mcp_servers.{name}]\ncommand = "fixture"\n')
+    answer = read_codex(_agent(), **_settings(tmp_path, user=config))["connections.tool_servers"]
+    assert [server["name"] for server in answer["value"]] == [name]
