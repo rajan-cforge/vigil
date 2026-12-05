@@ -290,3 +290,101 @@ def test_write_scan_records_a_failed_sweep(tmp_path: Path, monkeypatch: pytest.M
     first = _scan(tmp_path, _every_product(tmp_path))[0]
     assert first["possible_tools"] == {"value": None, "strength": "unknown", "reason": "unreadable"}
     assert first["scan_coverage"]["readers"]["unlisted-sweep"] == {"state": "failed", "reason": "unreadable"}
+
+
+# --- Owner, 2026-12-05: credential identifiers (#89) and listening ports (#79) in a full scan.
+def _identified_home(home: Path) -> None:
+    """Invented credential files: a profile with a placeholder key ID and a secret line the reader must not keep."""
+    aws = home / ".aws"
+    aws.mkdir(exist_ok=True)
+    key_id = "AKIA" + "EXAMPLE0" * 2
+    secret = "zq" + "Secret0" * 5
+    (aws / "credentials").write_text(
+        f"[example-deploy]\naws_access_key_id = {key_id}\naws_secret_access_key = {secret}\n", encoding="utf-8"
+    )
+    (aws / "credentials").chmod(0o600)
+    kube = home / ".kube"
+    kube.mkdir(exist_ok=True)
+    (kube / "config").write_text(
+        json.dumps({"contexts": [{"name": "staging-admin", "context": {"cluster": "example-staging"}}]}),
+        encoding="utf-8",
+    )
+
+
+@pytest.fixture
+def _one_listener(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The socket layer is stubbed: one listener on every interface for whatever process the scan matched."""
+    from vigil.runstate import exposure
+
+    def snapshot(state: object) -> object:
+        pids = [process.pid for process in getattr(state, "processes", None) or ()]
+        if not pids:
+            return exposure.ListenerSnapshot(())
+        return exposure.ListenerSnapshot((exposure.Listener(pid=pids[0], port=8765, scope="every-interface"),))
+
+    monkeypatch.setattr(exposure, "snapshot_listeners", snapshot)
+
+
+@pytest.mark.happy
+def test_write_scan_writes_credential_identifiers_and_listening_ports(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, _one_listener: None
+) -> None:
+    """A full scan against invented files: identifiers that pass the validator, never the secret, and the running
+    agent's listening port with its owner."""
+    _discovery_settled(monkeypatch, {"claude-code"})
+    machine = _every_product(tmp_path)
+    _identified_home(machine["roots"].home)
+    lines = _scan(tmp_path, machine)
+    claude = [line for line in lines[1:] if line["ai_agent"]["uid"] == "claude-code"][0]
+    entries = {entry["kind"]: entry for entry in claude["credentials"]["in_reach"]["value"]}
+    assert entries["aws-long-lived-key"]["identifiers"] == [
+        {"profile": "example-deploy", "access_key_id": "AKIA" + "EXAMPLE0" * 2}
+    ]
+    assert entries["kube-context"]["identifiers"] == [{"cluster": "example-staging", "context": "staging-admin"}]
+    assert "Secret0" not in json.dumps(lines)
+    assert claude["exposure"]["listening"]["value"] == [{"port": 8765, "bound": "every-interface", "owner": "agent"}]
+
+
+@pytest.mark.unhappy
+def test_credentials_in_reach_drops_identifiers_the_validator_refuses(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An identifier that fails identifier_problems is left out, with an unreadable gap; the entry is kept."""
+    from vigil.scan import _readers
+
+    bad = {
+        "value": [
+            {
+                "kind": "kube-context",
+                "count": 1,
+                "protection": "plain-file",
+                "identifiers": [{"cluster": "ghp_" + "a1B2" * 9}],
+            }
+        ],
+        "strength": "likely",
+        "basis": ["file-metadata"],
+        "coverage": "complete",
+    }
+    monkeypatch.setattr(
+        _readers, "read_identified_credentials_in_reach", lambda _home, ssh_paths=None: {"credentials.in_reach": bad}
+    )
+    answer = _readers.credentials_in_reach(_roots(tmp_path), {})["credentials.in_reach"]
+    kube = [entry for entry in answer["value"] if entry["kind"] == "kube-context"][0]
+    assert "identifiers" not in kube and kube["count"] == 1
+    assert "unreadable" in answer["missing"]
+
+
+@pytest.mark.unhappy
+def test_write_scan_records_listening_ports_it_could_not_read(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A socket layer that raises is a failed reader; the listening answer is unknown, never an empty list."""
+    from vigil.runstate import exposure
+
+    def broken(_state: object) -> None:
+        raise OSError("zq")
+
+    monkeypatch.setattr(exposure, "snapshot_listeners", broken)
+    _discovery_settled(monkeypatch, {"claude-code"})
+    lines = _scan(tmp_path, _every_product(tmp_path))
+    claude = [line for line in lines[1:] if line["ai_agent"]["uid"] == "claude-code"][0]
+    assert claude["exposure"]["listening"] == {"value": None, "strength": "unknown", "reason": "unreadable"}
+    assert lines[0]["scan_coverage"]["readers"]["listening-sockets"] == {"state": "failed", "reason": "unreadable"}
