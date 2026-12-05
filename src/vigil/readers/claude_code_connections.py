@@ -204,8 +204,8 @@ def _build_list_answer(items: list[dict[str, object]], missing: set[str], checke
 
 def read_claude_code_connections(
     *,
-    managed_mcp_path: Path,
-    managed_settings_path: Path,
+    managed_mcp_path: Path | None = None,
+    managed_settings_path: Path | None = None,
     user_settings_path: Path,
     user_state_path: Path | None = None,
     remote_settings_path: Path | None = None,
@@ -213,8 +213,8 @@ def read_claude_code_connections(
     project_dirs: Sequence[Path] | None = None,
 ) -> dict[str, dict[str, object]]:
     """Read Claude Code tool servers, hooks, and plugins without buffering secret values."""
-    _require_path(managed_mcp_path, "managed_mcp_path")
-    _require_path(managed_settings_path, "managed_settings_path")
+    _require_path(managed_mcp_path, "managed_mcp_path", allow_none=True)
+    _require_path(managed_settings_path, "managed_settings_path", allow_none=True)
     _require_path(user_settings_path, "user_settings_path")
     _require_path(user_state_path, "user_state_path", allow_none=True)
     _require_path(remote_settings_path, "remote_settings_path", allow_none=True)
@@ -240,15 +240,18 @@ def read_claude_code_connections(
         plugin_missing.update(plugin_index.plugin_missing)
 
     # 1. Managed MCP
-    mm_st, mm_items = read_json_file(
-        managed_mcp_path, lambda s: parse_mcp_stream(s, allow_flat=False, declared=()), max_bytes=max_bytes
-    )
-    if mm_st == "unreadable":
-        server_missing.add("unreadable")
+    if managed_mcp_path is None:
+        server_missing.add("not-looked-at")
     else:
-        server_ok = True
-        if mm_items:
-            _append_user_servers(servers, mm_items, scope="managed", source="managed", counter=user_srv_num)
+        mm_st, mm_items = read_json_file(
+            managed_mcp_path, lambda s: parse_mcp_stream(s, allow_flat=False, declared=()), max_bytes=max_bytes
+        )
+        if mm_st == "unreadable":
+            server_missing.add("unreadable")
+        else:
+            server_ok = True
+            if mm_items:
+                _append_user_servers(servers, mm_items, scope="managed", source="managed", counter=user_srv_num)
 
     # 2. User state (~/.claude.json): user MCP + local project MCP
     proj_keys = tuple(str(p) for p in projects) if projects is not None else ()
@@ -311,12 +314,16 @@ def read_claude_code_connections(
 
     remote_used = apply_settings(remote_settings_path, "managed") if remote_settings_path is not None else False
     if not remote_used:
-        apply_settings(managed_settings_path, "managed")
-        dropins, drop_gaps = _dropin_paths(managed_settings_path)
-        hook_missing.update(drop_gaps)
-        plugin_missing.update(drop_gaps)
-        for dp in dropins:
-            apply_settings(dp, "managed")
+        if managed_settings_path is None:
+            hook_missing.add("not-looked-at")
+            plugin_missing.add("not-looked-at")
+        else:
+            apply_settings(managed_settings_path, "managed")
+            dropins, drop_gaps = _dropin_paths(managed_settings_path)
+            hook_missing.update(drop_gaps)
+            plugin_missing.update(drop_gaps)
+            for dp in dropins:
+                apply_settings(dp, "managed")
 
     # 5. Enabled plugins
     if plugin_index is None:
