@@ -291,5 +291,7 @@ def test_product_answers_keeps_antigravity_clis_bypass_and_earlier_versions(tmp_
     rules = {"allow": ["command(python3 *)"]}
     answers = _antigravity(tmp_path, {"toolPermission": "always-proceed", "permissions": rules})
     assert answers["permissions.agent.widest_in_force"]["value"] == "bypass-mode"
-    answers = _antigravity(tmp_path, {"permissions": rules}, version="1.5.6")
+    earlier = tmp_path / "earlier"
+    earlier.mkdir()
+    answers = _antigravity(earlier, {"permissions": rules}, version="1.5.6")
     assert answers["permissions.agent.widest_in_force"]["value"] == "interpreter-or-shell"

@@ -29,6 +29,7 @@ from vigil.readers.claude_code_transcripts import default_claude_code_transcript
 from vigil.readers.codex import read_codex
 from vigil.readers.credentials import read_credentials_in_reach
 from vigil.readers.credentials.ssh import read_ssh_credentials_in_reach
+from vigil.record import install_widest_in_force
 from vigil.registry import Agent
 
 FILE_LIST_LIMIT = 10_000
@@ -179,6 +180,10 @@ def product_answers(agent: Agent, machine: Mapping, roots: Roots, readers: dict)
             "agent-settings",
             _AG_PERM_FIELDS,
             lambda: read_antigravity_cli_permissions(settings_path=settings, home=home),
+        )
+        # The install-wide answer; a mode not set means auto (claims AG3; owner, 2026-12-05).
+        perms["permissions.agent.widest_in_force"] = install_widest_in_force(
+            perms.get("permissions.agent.rule_sets"), agent_id=agent.id, version=agent.version
         )
         brain = default_antigravity_cli_transcripts_dir(home)
         answers = _call(

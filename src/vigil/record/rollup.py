@@ -18,13 +18,14 @@ DROPPED: Mapping[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
 """Per starting mode that sets rules aside: the groups set aside for certain, and those perhaps set aside."""
 WITHOUT_RANGE = ("bypass",)
 """Starting modes whose row says the dropped range does not arise."""
-DOCUMENTED_DEFAULT_MODES: Mapping[str, tuple[str, tuple[int, int, int]]] = {
-    "claude-code": ("auto", (2, 1, 283)),
-    "antigravity-cli": ("auto", (1, 5, 7)),
+DOCUMENTED_DEFAULT_MODES: Mapping[str, tuple[str, tuple[int, int, int], bool]] = {
+    "claude-code": ("auto", (2, 1, 283), False),
+    "antigravity-cli": ("auto", (1, 5, 7), True),
 }
 """Per registry id, the starting mode the vendor documents when no settings file sets one, and the first version it
 holds for: Claude Code, claims R2 step 3 and R3; Antigravity CLI, claims AG3. Before that version, or for a product
-not listed, the default is not settled (R3: it depends on the plan), so nothing is set aside."""
+not listed, the default is not settled (R3: it depends on the plan), so nothing is set aside. The last item says
+whether the default holds when the version is not known: for Antigravity CLI it does (owner, 2026-12-05)."""
 PRECEDENCE = ("managed", "local", "project", "user-local", "user")
 """Settings scopes, highest first (claims K1): the first default mode set among them is the starting mode."""
 
@@ -103,8 +104,10 @@ def documented_default_mode(agent_id: object, version: object) -> str | None:
     """The vendor's documented starting mode for a product and version when no settings file sets one, or None."""
     found = DOCUMENTED_DEFAULT_MODES.get(agent_id) if isinstance(agent_id, str) else None
     parts = re.match(r"(\d+)\.(\d+)\.(\d+)", version) if isinstance(version, str) else None
-    if found is None or parts is None:
+    if found is None:
         return None
+    if parts is None:
+        return found[0] if found[2] and version is None else None
     return found[0] if tuple(int(part) for part in parts.groups()) >= found[1] else None
 
 
