@@ -148,15 +148,18 @@ SHELL_AND_NARROW = {"unrestricted-shell": 1, "narrow": 1}
 
 
 @pytest.mark.happy
-@pytest.mark.parametrize(("agent_id", "version"), [("claude-code", "2.1.283"), ("antigravity-cli", "1.5.7")])
+@pytest.mark.parametrize(
+    ("agent_id", "version", "value"),
+    [("claude-code", "2.1.283", "narrow-rules-only"), ("antigravity-cli", "1.5.7", "unrestricted-shell")],
+)
 def test_install_widest_in_force_with_no_mode_set_takes_the_documented_default(
-    product: Product, agent_id: str, version: str
+    product: Product, agent_id: str, version: str, value: str
 ) -> None:
-    """Claude Code from v2.1.283 (claims R2 step 3, R3) and Antigravity CLI from v1.5.7 (claims AG3) start in auto,
-    which sets aside the shell group for certain."""
+    """Claude Code from v2.1.283 (claims R2 step 3, R3) and Antigravity CLI from v1.5.7 (claims AG3) start in auto.
+    Only Claude Code's auto sets the shell group aside (claims R5); no row says Antigravity CLI's does."""
     widest = product.function("install_widest_in_force")
     answer = widest(_sets(_set("user", SHELL_AND_NARROW)), agent_id=agent_id, version=version)
-    assert answer["value"] == "narrow-rules-only"
+    assert answer["value"] == value
     answer = widest(_sets(_set("user", SHELL_AND_NARROW, "manual")), agent_id=agent_id, version=version)
     assert answer["value"] == "unrestricted-shell"
 
@@ -270,3 +273,74 @@ def test_install_widest_in_force_lets_the_next_scope_decide_past_an_ignored_proj
     unset = _set("user", SHELL_AND_NARROW)
     answer = widest(_sets(unset, project), agent_id="claude-code", version="2.1.300")
     assert answer["value"] == "narrow-rules-only"  # the documented default, auto, sets the shell rule aside
+
+
+# --- Codex (owner, 2026-12-05; Codex's #100 follow-up): the rule sets carry no mode; the reader's install-wide
+# starting mode (X20, with FX10's defaults) is every context's mode, and Codex's auto sets no rule aside.
+CODEX_RULES = {"interpreter-or-shell": 1}
+
+
+def _mode(value: str) -> dict:
+    return {
+        "value": value,
+        "strength": "likely",
+        "basis": ["settings-file"],
+        "coverage": "partial",
+        "missing": ["held-in-vendor-account", "not-looked-at"],
+        "determined_by": "settings-file",
+    }
+
+
+@pytest.mark.happy
+@pytest.mark.parametrize(
+    ("mode", "value"), [("auto", "interpreter-or-shell"), ("manual", "interpreter-or-shell"), ("bypass", "bypass-mode")]
+)
+def test_install_widest_in_force_takes_codexs_starting_mode_for_every_context(
+    product: Product, mode: str, value: str
+) -> None:
+    """Bypass is bypass-mode; auto and manual keep every rule, since no claims row says Codex sets any aside."""
+    widest = product.function("install_widest_in_force")
+    answer = widest(_sets(_set("user", CODEX_RULES)), agent_id="codex-cli", version=None, starting_mode=_mode(mode))
+    assert answer["value"] == value
+    assert answer["missing"] == ["held-in-vendor-account", "not-looked-at"]
+
+
+@pytest.mark.unhappy
+@pytest.mark.parametrize(
+    ("starting", "reason"),
+    [
+        ({"value": None, "strength": "unknown", "reason": "unreadable"}, "unreadable"),
+        ("auto", "unreadable"),
+        ({"value": None, "strength": "unknown", "reason": "not-looked-at"}, "not-looked-at"),
+    ],
+)
+def test_install_widest_in_force_is_unknown_when_codexs_starting_mode_is(
+    product: Product, starting: object, reason: str
+) -> None:
+    """An unknown or malformed starting mode could be bypass: the answer is unknown with its reason, never narrower."""
+    widest = product.function("install_widest_in_force")
+    answer = widest(_sets(_set("user", CODEX_RULES)), agent_id="chatgpt-desktop", version=None, starting_mode=starting)
+    assert answer == {"value": None, "strength": "unknown", "reason": reason}
+
+
+@pytest.mark.unhappy
+def test_rollup_problems_holds_codexs_install_widest_in_force_to_its_starting_mode(product: Product) -> None:
+    """The validator reads the line's starting mode too: a Codex line in bypass written as rules only is refused,
+    and the right answer passes."""
+    line = spec.example(1)
+    line["ai_agent"].update(uid="codex-cli", version="0.50.0")
+    line["permissions"]["agent"]["rule_sets"] = _sets(_set("user", CODEX_RULES))
+    line["permissions"]["agent"]["starting_mode"] = _mode("bypass")
+    del line["run"]["instances"]
+    right = product.function("install_widest_in_force")(
+        line["permissions"]["agent"]["rule_sets"],
+        agent_id="codex-cli",
+        version="0.50.0",
+        starting_mode=_mode("bypass"),
+    )
+    line["permissions"]["agent"]["widest_in_force"] = right
+    assert not [p for p in product.function("rollup_problems")(line) if "widest_in_force" in p]
+    line["permissions"]["agent"]["widest_in_force"] = dict(right, value="interpreter-or-shell")
+    assert "permissions.agent.widest_in_force: not the widest group in force over the rule sets" in (
+        product.function("rollup_problems")(line)
+    )
