@@ -190,6 +190,45 @@ class JsonStream:
             return exact
         return matched_prefix if matched_prefix is not None else UNKNOWN_KEY
 
+    def capture_string(self, limit: int) -> str | None:
+        """Scan a JSON string and return its text when it is at most limit characters; a longer one is drained and
+        None returned, so no more than limit characters are ever kept."""
+        if self._next() != 34:
+            raise BadJson
+        kept: list[str] = []
+        too_long = False
+        while (ch := self._next_string_char()) is not None:
+            if len(kept) < limit:
+                kept.append(ch)
+            else:
+                too_long = True
+        return None if too_long else "".join(kept)
+
+    def scan_named_object(self, limit: int, on_entry: Callable[[str | None, int], None]) -> None:
+        """Scan a JSON object whose keys are names to keep: each key's text if at most limit characters, else None."""
+        if self.ws() != 123:
+            raise BadJson
+        self._next()
+        if self.ws() == 125:
+            self._next()
+            return
+        while True:
+            key_line = self._line
+            name = self.capture_string(limit)
+            if self.ws() != 58:
+                raise BadJson
+            self._next()
+            on_entry(name, key_line)
+            sep = self.ws()
+            if sep == 44:
+                self._next()
+                self.ws()
+                continue
+            if sep == 125:
+                self._next()
+                return
+            raise BadJson
+
     def hash_string(self) -> bytes:
         """Stream a JSON string into SHA-256 without retaining text and return a 16-byte digest."""
         if self._next() != 34:
