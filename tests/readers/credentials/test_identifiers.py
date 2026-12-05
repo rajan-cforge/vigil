@@ -347,9 +347,8 @@ def _plant_credential_sources(home):
 
 @pytest.mark.happy
 def test_read_identified_credentials_in_reach_projects_and_writes_only_identifiers(tmp_path):
-    from vigil.readers.credentials.identifiers import read_identified_credentials_in_reach
-
     from tests.record.test_record_write import _agent, _machine, _scan_fields
+    from vigil.readers.credentials.identifiers import read_identified_credentials_in_reach
     from vigil.record import write_record
 
     forbidden = _plant_credential_sources(tmp_path)
@@ -404,3 +403,205 @@ def test_read_identified_credentials_in_reach_reports_listing_read_and_parse_gap
     assert set(found["missing"]) >= {"unreadable", "not-looked-at"}
     assert marker not in repr(found)
     assert identifiers.read_identified_credentials_in_reach(None)["credentials.in_reach"]["reason"] == "not-looked-at"
+
+
+@pytest.mark.unhappy
+@pytest.mark.parametrize(
+    ("selector", "source"),
+    [
+        ("docker", '{"auths": {}, "auths": []}'),
+        ("npm", "[unexpected]\noption=value"),
+        ("npm", "//bad host/:username=fixture"),
+        ("pypi", "unexpected"),
+        ("github", "\tgithub.com:"),
+        ("github", "github.com:\n    user: fixture\n  user: other"),
+        ("github", "github.com:\n  unexpected"),
+        ("github", "invalid/host:\n  user: fixture"),
+        ("github", "github.com:\n  user:\n    text: fixture"),
+        ("github", "github.com:\n  oauth_token: fixture"),
+        ("github", "github.com:\n  user: invalid user"),
+        ("kube", "- unexpected"),
+        ("kube", "contexts:\n  invalid"),
+        ("kube", "contexts: []\n- name: fixture"),
+        ("kube", "contexts:\n- name:\n    unexpected: value\n  context:\n    cluster: fixture"),
+        ("kube", '{"contexts":false}'),
+        ("kube", '{"contexts":[false]}'),
+        ("kube", '{"contexts":[{"context":{"cluster":"fixture"},"name":null}]}'),
+        ("kube", '{"contexts":[{"context":{"cluster":"invalid cluster"},"name":"fixture"}]}'),
+    ],
+)
+def test_identifier_selectors_treat_wrong_structures_as_unreadable(selector, source):
+    from vigil.readers.credentials import _identifiers
+
+    choices = {
+        "docker": _identifiers._docker,
+        "npm": _identifiers._npm,
+        "pypi": _identifiers._pypi,
+        "github": _identifiers._github,
+        "kube": _identifiers._kube,
+    }
+    assert choices[selector](source) == ([], True)
+
+
+@pytest.mark.happy
+def test_identifier_selectors_cover_valid_empty_and_optional_shapes():
+    from vigil.readers.credentials._identifiers import _basic_user, _docker, _github, _kube, _npm, _pypi, _yaml_lines
+
+    assert _basic_user("%%%%") is None
+    assert _basic_user("Zml4dHVyZQ==") is None
+    assert _docker('{"auths":{"docker.example.invalid:8443":{"identitytoken":"fixture"}}}') == (
+        [{"host": "docker.example.invalid:8443"}],
+        True,
+    )
+    assert _npm("registry=https://example.invalid/") == ([], False)
+    assert _pypi("[distutils]\nindex-servers=fixture\n[fixture]\nrepository=https://example.invalid") == ([], False)
+    assert _github("github.com: {}") == ([], False)
+    assert _github("") == ([], False)
+    assert _kube("contexts: []") == ([], False)
+    assert _kube('{"contexts":[{"context":{"cluster":"fixture"},"name":"fixture"}]}') == (
+        [{"cluster": "fixture", "context": "fixture"}],
+        False,
+    )
+    assert _yaml_lines("#comment\n---\ncontexts: []\n") == [(0, "contexts: []")]
+
+
+@pytest.mark.unhappy
+@pytest.mark.parametrize(
+    "case",
+    [
+        "bad-name",
+        "bad-magic",
+        "short-field",
+        "field-length",
+        "no-keys",
+        "bad-algorithm",
+        "only-algorithm",
+        "missing-private",
+        "wrong-private-length",
+    ],
+)
+def test_ssh_identifier_rejects_invalid_parts_of_a_key_header(case):
+    from base64 import b64encode
+
+    from vigil.readers.credentials._identifiers import _openssh
+
+    def field(data):
+        return len(data).to_bytes(4, "big") + data
+
+    prefix = b"openssh-key-v1\0" + field(b"none") + field(b"none") + field(b"")
+    count = (1).to_bytes(4, "big")
+    public = field(b"ssh-ed25519") + field(bytes(range(32)))
+    suffix = field(b"fixture")
+    filename = "id_fixture"
+    if case == "bad-name":
+        filename = "../id_fixture"
+    elif case == "bad-magic":
+        prefix = b"not an OpenSSH key"
+    elif case == "short-field":
+        public, suffix = b"", b""
+    elif case == "field-length":
+        public = b"\xff\xff\xff\xff"
+    elif case == "no-keys":
+        count = bytes(4)
+    elif case == "bad-algorithm":
+        public = field(b"invalid") + field(bytes(range(32)))
+    elif case == "only-algorithm":
+        public = field(b"ssh-ed25519")
+    elif case == "missing-private":
+        suffix = b""
+    else:
+        suffix += b"unexpected"
+    source = "\n".join(
+        (
+            "-----BEGIN OPENSSH PRIVATE KEY-----",
+            b64encode(prefix + count + field(public) + suffix).decode(),
+            "-----END OPENSSH PRIVATE KEY-----",
+        )
+    )
+    assert _openssh(source, filename) == ([], True)
+
+
+@pytest.mark.unhappy
+def test_read_identified_credentials_in_reach_has_bounded_safe_file_handling(tmp_path, monkeypatch):
+    import os
+    from pathlib import Path
+    from types import SimpleNamespace
+
+    from vigil.readers.credentials import identifiers
+
+    home = tmp_path / "home"
+    home.mkdir()
+    bad_home = home / "absent"
+    field = "credentials.in_reach"
+    assert identifiers.read_identified_credentials_in_reach(Path("relative"))[field]["reason"] == "unreadable"
+    assert identifiers.read_identified_credentials_in_reach(bad_home)[field]["value"] == []
+    ssh = home / ".ssh"
+    ssh.mkdir()
+    unsupported = ssh / "other-fixture"
+    unsupported.write_text("invalid")
+    (ssh / "config").touch()
+    link = ssh / "linked"
+    link.symlink_to(unsupported)
+    (home / ".netrc").touch()
+    fixed = home / ".aws"
+    fixed.mkdir()
+    key_id = "ASIA" + "C" * 16
+    repeated = f"[fixture]\naws_access_key_id={key_id}"
+    (fixed / "credentials").write_text(repeated)
+    (fixed / "config").write_text(
+        f"[profile fixture]\naws_access_key_id={key_id}\n[profile ghp_fixture]\nsso_session=f"
+    )
+    answer = identifiers.read_identified_credentials_in_reach(
+        home,
+        ssh_paths=(unsupported, ssh / "config", ssh / "absent", link, bad_home),
+    )[field]
+    assert {entry["kind"]: entry["count"] for entry in answer["value"]} == {
+        "aws-long-lived-key": 1,
+        "aws-sso-profile": 1,
+        "netrc-entry": 1,
+    }
+    assert "ghp_fixture" not in repr(answer)
+    assert answer["missing"] == ["not-looked-at", "unreadable"]
+
+    with monkeypatch.context() as patch:
+        original = os.fstat
+        patch.setattr(os, "fstat", lambda fd: SimpleNamespace(st_size=0, st_mode=original(fd).st_mode))
+        patch.setattr(identifiers, "_MAX_BYTES", 1)
+        assert identifiers._read_text(home, Path(".aws/config")) == (None, None, "unreadable")
+    unsupported.write_bytes(b"\xff")
+    assert identifiers._read_text(home, Path(".ssh/other-fixture")) == (None, None, "unreadable")
+
+
+@pytest.mark.unhappy
+def test_read_identified_credentials_in_reach_records_gcloud_listing_and_netrc_gaps(tmp_path, monkeypatch):
+    from pathlib import Path
+
+    from vigil.readers.credentials import identifiers
+
+    root = tmp_path / ".config/gcloud/configurations"
+    root.mkdir(parents=True)
+    for name in ("config_first", "config_second", "other"):
+        (root / name).touch()
+    paths, reason = identifiers._gcloud_paths(tmp_path)
+    assert len(paths) == 2 and reason is None
+    with monkeypatch.context() as patch:
+        patch.setattr(identifiers, "_MAX_FILES", 1)
+        assert identifiers._gcloud_paths(tmp_path)[1] == "not-looked-at"
+    (tmp_path / ".netrc").symlink_to(root / "config_first")
+    root.rename(root.with_name("moved"))
+    root.write_text("invalid folder")
+    assert identifiers.read_identified_credentials_in_reach(tmp_path)["credentials.in_reach"]["missing"] == [
+        "not-looked-at",
+        "unreadable",
+    ]
+    assert identifiers._gcloud_paths(Path("/invented\x00fixture")) == ((), "unreadable")
+
+
+@pytest.mark.unhappy
+@pytest.mark.parametrize(
+    "unsafe", ["[::1]", "glpat-fixture.example.invalid", "a" * 64 + ".example.invalid", "-a.invalid"]
+)
+def test_read_identified_credentials_in_reach_drops_unsafe_registry_hosts(unsafe):
+    from vigil.readers.credentials.identifiers import _safe
+
+    assert _safe({"host": unsafe, "user": "fixture-user"}) == {"account": "fixture-user"}

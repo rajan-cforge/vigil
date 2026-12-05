@@ -73,7 +73,7 @@ def _gcloud(source: str) -> _Selection:
 
 _REGISTRY_URL = re.compile(
     r"(?:https?://|//)?(?:[^/?#\s]+@)?(?P<host>[a-z0-9][a-z0-9.-]{0,252}|\[[0-9a-f:]+\])"
-    r"(?::[0-9]{1,5})?(?:[/?#][^\r\n]*)?",
+    r"(?P<port>:[0-9]{1,5})?(?:[/?#][^\r\n]*)?",
     re.ASCII | re.IGNORECASE,
 )
 _USER = re.compile(r"[A-Za-z0-9][A-Za-z0-9._@+%-]{0,127}")
@@ -86,7 +86,7 @@ _SSH_ALGORITHM = re.compile(rb"(?:ssh-|ecdsa-|sk-)[a-zA-Z0-9@._-]{2,100}")
 
 def _host(value: str) -> str | None:
     match = _REGISTRY_URL.fullmatch(value)
-    return match["host"].lower() if match else None
+    return (match["host"].lower() + (match["port"] or "")) if match else None
 
 
 def _user(value: object) -> str | None:
@@ -225,6 +225,11 @@ def _openssh(source: str, file_name: str) -> _Selection:
                 return [], True
             fingerprint = base64.b64encode(hashlib.sha256(public).digest()).decode("ascii").rstrip("=")
             entries.append({"file_name": file_name, "fingerprint": "SHA256:" + fingerprint})
+        if offset + 4 >= len(data):
+            return [], True
+        private_size = int.from_bytes(data[offset : offset + 4], "big")
+        if offset + 4 + private_size != len(data):
+            return [], True
         return entries, False
     except ValueError:
         return [], True
@@ -255,9 +260,7 @@ def _yaml_lines(source: str) -> _YamlLines:
 
 def _yaml_atom(text: str) -> str:
     if text.startswith('"') and text.endswith('"'):
-        value = json.loads(text)
-        if isinstance(value, str):
-            return value
+        return json.loads(text)
     if text.startswith("'") and text.endswith("'") and len(text) >= 2:
         return text[1:-1].replace("''", "'")
     atom = text.partition(" #")[0].rstrip()
