@@ -6,9 +6,11 @@ writes or shows says in its description how each one still holds.
 The invariants come from the brief under which Vigil was first built; the owner confirmed
 this wording for this repository on 2026-12-03.
 
-## INV-A. No credential value, ever
+## INV-A. No credential value leaves the parser
 
-Vigil never reads, stores, logs or displays a credential value.
+Vigil never stores, logs, displays or transmits a credential value. It may parse a file in
+memory with an ordinary parser; what leaves a reader is only what this section allows (owner,
+2026-12-04, replacing "never reads"; the zero-buffer scanners already built stay).
 
 - Names, kinds, counts, key names, paths and protection states only.
 - The same holds for prompt text, model output, command output and file contents.
@@ -16,8 +18,9 @@ Vigil never reads, stores, logs or displays a credential value.
   on real machines they do. They are never stored or shown; a reduced shape (the tool
   and the program name) is the most that is kept.
 - Safety never rests on masking. If text would need masking to be safe, it is not kept.
-- This covers test output, logs, error messages and anything a developer or an agent
-  prints while working on Vigil, not only the product.
+- Error messages, logs and tracebacks never include file content.
+- Agents working on Vigil never read a real credential value into their own session, and
+  never print one: their sessions are sent to their vendors.
 
 ## INV-B. The reports cannot execute data
 
