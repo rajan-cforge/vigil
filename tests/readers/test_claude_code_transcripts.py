@@ -57,7 +57,7 @@ def test_read_claude_code_transcripts_absent_dir_gives_honest_absence(tmp_path: 
             "window_days": 7,
         },
     }
-    assert "run.last_active_on" not in result
+    assert "run.last_active_at" not in result
 
     # Existing empty projects directory with zero transcripts also yields likely (K25 30-day retention), never exact.
     empty_dir = tmp_path / "empty-projects"
@@ -69,13 +69,14 @@ def test_read_claude_code_transcripts_absent_dir_gives_honest_absence(tmp_path: 
         "strength": "likely",
         "basis": ["transcript", "vendor-documentation"],
     }
-    assert "run.last_active_on" not in empty_res
+    assert "run.last_active_at" not in empty_res
 
     record = example(4)
     record["activity"]["window_days"] = result["activity.window_days"]
     record["activity"]["active_days"] = result["activity.active_days"]
     record["activity"]["tool_uses"] = result["activity.tool_uses"]
     record["run"]["ever_used"] = result["run.ever_used"]
+    record["run"].pop("last_active_at", None)
     record["run"].pop("last_active_on", None)
     record["credentials"]["used"] = result["credentials.used"]
     assert validate_line(json.dumps(record)) == []
@@ -99,9 +100,17 @@ def test_read_claude_code_transcripts_live_session_unfinished_last_line_stays_co
         "basis": ["transcript"],
         "coverage": "complete",
     }
-    assert res["run.last_active_on"] == {"value": "2026-12-03", "strength": "exact", "basis": ["transcript"]}
+    assert res["run.last_active_at"] == {"value": "2026-12-03T10:00:00Z", "strength": "exact", "basis": ["transcript"]}
     assert res["credentials.used"] == {
-        "value": [{"kind": "github-cli-login", "count": 1, "how": "default-use"}],
+        "value": [
+            {
+                "kind": "github-cli-login",
+                "count": 1,
+                "how": "default-use",
+                "first_used_at": "2026-12-03T10:00:00Z",
+                "last_used_at": "2026-12-03T10:00:00Z",
+            }
+        ],
         "strength": "likely",
         "basis": ["transcript"],
         "coverage": "complete",
@@ -213,13 +222,15 @@ def test_read_claude_code_transcripts_counts_window_dedups_ids_and_validates(tmp
             "coverage": "complete",
         },
         "run.ever_used": {"value": "yes", "strength": "exact", "basis": ["transcript"]},
-        "run.last_active_on": {"value": "2026-12-04", "strength": "exact", "basis": ["transcript"]},
+        "run.last_active_at": {"value": "2026-12-04T00:00:01Z", "strength": "exact", "basis": ["transcript"]},
         "credentials.used": {
             "value": [
                 {
                     "kind": "aws-long-lived-key",
                     "count": 1,
                     "how": "named-in-command",
+                    "first_used_at": "2026-12-02T10:00:00Z",
+                    "last_used_at": "2026-12-02T10:00:00Z",
                     "strength": "exact",
                     "basis": ["transcript"],
                 },
@@ -227,6 +238,8 @@ def test_read_claude_code_transcripts_counts_window_dedups_ids_and_validates(tmp
                     "kind": "github-cli-login",
                     "count": 1,
                     "how": "default-use",
+                    "first_used_at": "2026-12-02T10:00:00Z",
+                    "last_used_at": "2026-12-02T10:00:00Z",
                     "strength": "likely",
                     "basis": ["transcript"],
                 },
@@ -246,7 +259,8 @@ def test_read_claude_code_transcripts_counts_window_dedups_ids_and_validates(tmp
     record["activity"]["active_days"] = result["activity.active_days"]
     record["activity"]["tool_uses"] = result["activity.tool_uses"]
     record["run"]["ever_used"] = result["run.ever_used"]
-    record["run"]["last_active_on"] = result["run.last_active_on"]
+    record["run"]["last_active_at"] = result["run.last_active_at"]
+    record["run"].pop("last_active_on", None)
     record["credentials"]["used"] = result["credentials.used"]
     assert validate_line(json.dumps(record), known_server_names={"browser-driver"}) == []
     assert checks.schema_problems(record) == []
@@ -296,14 +310,15 @@ def test_read_claude_code_transcripts_counts_all_shell_programs_and_file_credent
         ],
     )
     shell_res = read_claude_code_transcripts(transcripts_dir=tmp_path / "projects", observed_at=NOW)
+    t10 = "2026-12-03T10:00:00Z"
     assert shell_res["credentials.used"] == {
         "value": [
-            {"kind": "aws-long-lived-key", "count": 2, "how": "default-use"},
-            {"kind": "gcloud-config", "count": 1, "how": "default-use"},
-            {"kind": "github-cli-login", "count": 2, "how": "default-use"},
-            {"kind": "kube-context", "count": 1, "how": "default-use"},
-            {"kind": "other", "count": 3, "how": "default-use"},
-            {"kind": "ssh-private-key", "count": 1, "how": "default-use"},
+            {"kind": "aws-long-lived-key", "count": 2, "how": "default-use", "first_used_at": t10, "last_used_at": t10},
+            {"kind": "gcloud-config", "count": 1, "how": "default-use", "first_used_at": t10, "last_used_at": t10},
+            {"kind": "github-cli-login", "count": 2, "how": "default-use", "first_used_at": t10, "last_used_at": t10},
+            {"kind": "kube-context", "count": 1, "how": "default-use", "first_used_at": t10, "last_used_at": t10},
+            {"kind": "other", "count": 3, "how": "default-use", "first_used_at": t10, "last_used_at": t10},
+            {"kind": "ssh-private-key", "count": 1, "how": "default-use", "first_used_at": t10, "last_used_at": t10},
         ],
         "strength": "likely",
         "basis": ["transcript"],
@@ -342,17 +357,79 @@ def test_read_claude_code_transcripts_counts_all_shell_programs_and_file_credent
         ],
     )
     file_res = read_claude_code_transcripts(transcripts_dir=tmp_path / "file-projects", observed_at=NOW)
+    t11 = "2026-12-03T11:00:00Z"
     assert file_res["credentials.used"] == {
         "value": [
-            {"kind": "docker-login", "count": 1, "how": "named-in-command"},
-            {"kind": "project-env-file", "count": 1, "how": "named-in-command"},
-            {"kind": "ssh-private-key", "count": 1, "how": "named-in-command"},
+            {"kind": "docker-login", "count": 1, "how": "named-in-command", "first_used_at": t11, "last_used_at": t11},
+            {
+                "kind": "project-env-file",
+                "count": 1,
+                "how": "named-in-command",
+                "first_used_at": t11,
+                "last_used_at": t11,
+            },
+            {
+                "kind": "ssh-private-key",
+                "count": 1,
+                "how": "named-in-command",
+                "first_used_at": t11,
+                "last_used_at": t11,
+            },
         ],
         "strength": "exact",
         "basis": ["transcript"],
         "coverage": "complete",
         "window_days": 7,
     }
+
+    # Out-of-order multi-use timestamps record exact min first_used_at and max last_used_at + scan wiring.
+    from vigil.discovery import Roots
+    from vigil.registry import Agent, Tri, TriValue
+    from vigil.scan._readers import product_answers
+
+    home = tmp_path / "cc-home"
+    mproj = default_claude_code_transcripts_dir(home) / "p1"
+    _write_jsonl(
+        mproj / "s1.jsonl",
+        [
+            {
+                "type": "assistant",
+                "timestamp": "2026-12-03T14:20:00Z",
+                "message": {
+                    "content": [{"type": "tool_use", "id": "m2", "name": "Bash", "input": {"command": "gh pr"}}]
+                },
+            },
+            {
+                "type": "assistant",
+                "timestamp": "2026-12-02T09:15:30-02:00",
+                "message": {
+                    "content": [{"type": "tool_use", "id": "m1", "name": "Bash", "input": {"command": "gh pr"}}]
+                },
+            },
+            {
+                "type": "assistant",
+                "timestamp": "2026-12-03T18:45:12.999Z",
+                "message": {
+                    "content": [{"type": "tool_use", "id": "m3", "name": "Bash", "input": {"command": "gh pr"}}]
+                },
+            },
+        ],
+    )
+    mres = read_claude_code_transcripts(transcripts_dir=default_claude_code_transcripts_dir(home), observed_at=NOW)
+    assert mres["run.last_active_at"] == {"value": "2026-12-03T18:45:12Z", "strength": "exact", "basis": ["transcript"]}
+    assert mres["credentials.used"]["value"] == [
+        {
+            "kind": "github-cli-login",
+            "count": 3,
+            "how": "default-use",
+            "first_used_at": "2026-12-02T11:15:30Z",
+            "last_used_at": "2026-12-03T18:45:12Z",
+        }
+    ]
+    agent = Agent(id="claude-code", name="Claude Code", known=True, installed=TriValue(Tri.YES))
+    roots = Roots(home=home, applications=(), brew=tmp_path / "brew")
+    ans = product_answers(agent, {"now": NOW.timestamp()}, roots, {})
+    assert ans["run.last_active_at"] == mres["run.last_active_at"]
 
 
 @pytest.mark.happy
@@ -373,7 +450,11 @@ def test_read_claude_code_transcripts_old_only_activity_gives_empty_window_and_n
         "coverage": "complete",
     }
     assert result["run.ever_used"] == {"value": "yes", "strength": "exact", "basis": ["transcript"]}
-    assert result["run.last_active_on"] == {"value": "2026-10-15", "strength": "exact", "basis": ["transcript"]}
+    assert result["run.last_active_at"] == {
+        "value": "2026-10-15T12:00:00Z",
+        "strength": "exact",
+        "basis": ["transcript"],
+    }
     assert result["credentials.used"] == {
         "value": [],
         "strength": "exact",
@@ -477,8 +558,8 @@ def test_read_claude_code_transcripts_recovers_bad_and_truncated_lines_and_recor
         "missing": ["unreadable"],
     }
     assert result["run.ever_used"] == {"value": "yes", "strength": "exact", "basis": ["transcript"]}
-    assert result["run.last_active_on"] == {
-        "value": "2026-12-03",
+    assert result["run.last_active_at"] == {
+        "value": "2026-12-03T09:00:00Z",
         "strength": "exact",
         "basis": ["transcript"],
         "coverage": "partial",
@@ -519,7 +600,7 @@ def test_read_claude_code_transcripts_handles_symlinks_fifo_oversize_permissions
     assert sym_res["activity.active_days"] == unknown_nla
     assert sym_res["activity.tool_uses"] == unknown_nla
     assert sym_res["run.ever_used"] == unknown_nla
-    assert sym_res["run.last_active_on"] == unknown_nla
+    assert sym_res["run.last_active_at"] == unknown_nla
     assert sym_res["credentials.used"] == unknown_nla
 
     # Non-directory transcripts_dir -> unknown / unreadable
@@ -530,7 +611,7 @@ def test_read_claude_code_transcripts_handles_symlinks_fifo_oversize_permissions
     assert file_res["activity.active_days"] == unknown_unr
     assert file_res["activity.tool_uses"] == unknown_unr
     assert file_res["run.ever_used"] == unknown_unr
-    assert file_res["run.last_active_on"] == unknown_unr
+    assert file_res["run.last_active_at"] == unknown_unr
     assert file_res["credentials.used"] == unknown_unr
 
     # Mixed gaps: symlinked project/file, FIFO, oversized file, plain file in projects_dir
@@ -545,7 +626,7 @@ def test_read_claude_code_transcripts_handles_symlinks_fifo_oversize_permissions
     over.write_text('{"type": "user", "timestamp": "2026-12-03T10:00:00Z"}\n', encoding="utf-8")
     mix_res = read_claude_code_transcripts(transcripts_dir=mix, observed_at=NOW, max_file_bytes=10)
     assert mix_res["run.ever_used"] == unknown_unr
-    assert mix_res["run.last_active_on"] == unknown_unr
+    assert mix_res["run.last_active_at"] == unknown_unr
     assert mix_res["activity.active_days"] == unknown_unr
     assert mix_res["activity.tool_uses"] == unknown_unr
     assert mix_res["credentials.used"] == unknown_unr
@@ -559,7 +640,7 @@ def test_read_claude_code_transcripts_handles_symlinks_fifo_oversize_permissions
     (part / "p1" / "sess-x" / "subagents").symlink_to(ext)
     part_res = read_claude_code_transcripts(transcripts_dir=part, observed_at=NOW)
     assert part_res["run.ever_used"] == unknown_nla
-    assert part_res["run.last_active_on"] == unknown_nla
+    assert part_res["run.last_active_at"] == unknown_nla
     assert part_res["activity.active_days"]["missing"] == ["not-looked-at"]  # type: ignore[index]
     assert part_res["activity.tool_uses"]["missing"] == ["not-looked-at"]  # type: ignore[index]
     assert part_res["credentials.used"] == {
@@ -616,9 +697,9 @@ def test_read_claude_code_transcripts_handles_symlinks_fifo_oversize_permissions
     assert read_claude_code_transcripts(transcripts_dir=perm, observed_at=NOW)["run.ever_used"] == unknown_unr
     monkeypatch.setattr(Path, "iterdir", real_iterdir)
 
-    # Activity record with no valid timestamp -> ever_used=yes, last_active_on=unknown(unreadable)
+    # Activity record with no valid timestamp -> ever_used=yes, last_active_at=unknown(unreadable)
     no_ts = tmp_path / "no-ts-projects"
     _write_jsonl(no_ts / "p1" / "s1.jsonl", [{"type": "user", "message": {"content": "hi"}}])
     no_ts_res = read_claude_code_transcripts(transcripts_dir=no_ts, observed_at=NOW)
     assert no_ts_res["run.ever_used"] == {"value": "yes", "strength": "exact", "basis": ["transcript"]}
-    assert no_ts_res["run.last_active_on"] == unknown_unr
+    assert no_ts_res["run.last_active_at"] == unknown_unr

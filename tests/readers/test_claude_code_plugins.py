@@ -426,3 +426,176 @@ def test_load_claude_code_plugin_index_and_read_claude_code_plugins_PluginIndex_
         locked_sk.chmod(0o755)
     assert sk_res.provides["skills"] == 1
     assert sk_res.plugin_missing == frozenset({"not-looked-at", "unreadable"})
+
+
+@pytest.mark.happy
+def test_read_claude_code_plugins_answer_and_scan_wiring(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    from vigil.discovery import Roots
+    from vigil.readers.claude_code_plugins import read_claude_code_plugins_answer
+    from vigil.registry import Agent, Tri, TriValue
+    from vigil.scan._readers import product_answers
+
+    home = tmp_path / "home"
+    plugins_dir = home / ".claude" / "plugins"
+    p1 = plugins_dir / "cache" / "claude-plugins-official" / "pw" / "1.0"
+    (p1 / "skills" / "browse").mkdir(parents=True)
+    (p1 / "skills" / "browse" / "SKILL.md").write_text("# s", encoding="utf-8")
+    p2 = plugins_dir / "cache" / "other-mkt" / "extra" / "1.0"
+    (p2 / "commands").mkdir(parents=True)
+    (p2 / "commands" / "run.md").write_text("# c", encoding="utf-8")
+    _write_json(
+        plugins_dir / "known_marketplaces.json",
+        {"claude-plugins-official": {"source": {"source": "github", "repo": "anthropics/claude-plugins-official"}}},
+    )
+    _write_json(
+        plugins_dir / "installed_plugins.json",
+        {
+            "plugins": {
+                "pw@claude-plugins-official": [{"scope": "user", "installPath": str(p1)}],
+                "extra@other-mkt": [{"scope": "user", "installPath": str(p2)}],
+            }
+        },
+    )
+
+    user_settings = home / ".claude" / "settings.json"
+    _write_json(
+        user_settings,
+        {
+            "env": {"SECRET_KEY": "invented-secret-value"},
+            "enabledPlugins": {
+                "pw@claude-plugins-official": True,
+                "extra@other-mkt": True,
+                "uninstalled@other": True,
+            },
+        },
+    )
+    proj = tmp_path / "proj"
+    _write_json(proj / ".claude" / "settings.json", {"enabledPlugins": {"extra@other-mkt": False}})
+    managed = tmp_path / "managed" / "managed-settings.json"
+    _write_json(managed, {"enabledPlugins": {"extra@other-mkt": True}})
+    _write_json(tmp_path / "managed" / "managed-settings.d" / "10.json", {"enabledPlugins": {"extra@other-mkt": False}})
+    (tmp_path / "managed" / "managed-settings.d" / ".hidden.json").write_text("{bad", encoding="utf-8")
+    (tmp_path / "managed" / "managed-settings.d" / "README.txt").write_text("x", encoding="utf-8")
+
+    # Local managed drop-in disables extra, leaving only pw enabled.
+    res = read_claude_code_plugins_answer(
+        plugins_dir=plugins_dir,
+        user_settings_path=user_settings,
+        managed_settings_path=managed,
+        remote_settings_path=home / ".claude" / "remote-settings.json",
+        project_dirs=[proj, proj],
+    )
+    assert res == {
+        "connections.plugins": {
+            "value": {
+                "count": 1,
+                "known_marketplace": 1,
+                "provides": {"skills": 1, "subagents": 0, "commands": 0, "tool_servers": 0, "hooks": 0},
+            },
+            "strength": "exact",
+            "basis": ["settings-file"],
+        }
+    }
+
+    # Remote settings with a policy key outranks local managed settings (K4).
+    remote = home / ".claude" / "remote-settings.json"
+    _write_json(remote, {"enabledPlugins": {"extra@other-mkt": True}})
+    res_remote = read_claude_code_plugins_answer(
+        plugins_dir=plugins_dir,
+        user_settings_path=user_settings,
+        managed_settings_path=managed,
+        remote_settings_path=remote,
+        project_dirs=[proj],
+    )
+    assert res_remote["connections.plugins"]["value"]["count"] == 2
+    assert res_remote["connections.plugins"]["value"]["provides"]["commands"] == 1
+
+    # Wired into scan._readers.product_answers for claude-code.
+    agent = Agent(id="claude-code", name="Claude Code", known=True, installed=TriValue(Tri.YES))
+    roots = Roots(home=home, applications=(), brew=tmp_path / "brew")
+    readers: dict[str, dict[str, object]] = {}
+    ans = product_answers(
+        agent,
+        {"now": 1_700_000_000, "claude_code_managed_settings": managed, "project_dirs": [proj]},
+        roots,
+        readers,
+    )
+    assert ans["connections.plugins"] == res_remote["connections.plugins"]
+    assert readers["agent-settings"] == {"state": "ran"}
+
+    # Absent plugins dir -> clean zero counts with no gap.
+    empty = read_claude_code_plugins_answer(
+        plugins_dir=tmp_path / "no-plugins",
+        user_settings_path=tmp_path / "no-settings.json",
+    )
+    assert empty["connections.plugins"]["value"]["count"] == 0
+    assert "missing" not in empty["connections.plugins"]
+
+    captured = capsys.readouterr()
+    combined = json.dumps(res) + json.dumps(ans) + captured.out + captured.err
+    assert "invented-secret-value" not in combined
+    assert "extra@other-mkt" not in combined
+
+
+@pytest.mark.unhappy
+def test_read_claude_code_plugins_answer_validates_args_and_records_gaps(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from vigil.discovery import Roots
+    from vigil.readers.claude_code_plugins import read_claude_code_plugins_answer
+    from vigil.registry import Agent, Tri, TriValue
+    from vigil.scan import _readers
+
+    with pytest.raises(TypeError, match=r"^plugins_dir and user_settings_path must be Path$"):
+        read_claude_code_plugins_answer(plugins_dir="x", user_settings_path=tmp_path / "u")  # type: ignore[arg-type]
+    with pytest.raises(TypeError, match=r"^managed_settings_path must be a Path or None$"):
+        read_claude_code_plugins_answer(
+            plugins_dir=tmp_path / "p",
+            user_settings_path=tmp_path / "u",
+            managed_settings_path="m",  # type: ignore[arg-type]
+        )
+    with pytest.raises(TypeError, match=r"^remote_settings_path must be a Path or None$"):
+        read_claude_code_plugins_answer(
+            plugins_dir=tmp_path / "p",
+            user_settings_path=tmp_path / "u",
+            remote_settings_path="r",  # type: ignore[arg-type]
+        )
+    with pytest.raises(TypeError, match=r"^project_dirs must be a sequence of Path instances or None$"):
+        read_claude_code_plugins_answer(
+            plugins_dir=tmp_path / "p",
+            user_settings_path=tmp_path / "u",
+            project_dirs="bad",  # type: ignore[arg-type]
+        )
+
+    # Unreadable installed_plugins.json -> unknown/unreadable
+    bad_plug = tmp_path / "bad-plug"
+    bad_plug.mkdir()
+    (bad_plug / "installed_plugins.json").write_text("{broken", encoding="utf-8")
+    assert read_claude_code_plugins_answer(plugins_dir=bad_plug, user_settings_path=tmp_path / "u") == {
+        "connections.plugins": {"value": None, "strength": "unknown", "reason": "unreadable"}
+    }
+
+    # Installed plugin with missing managed/project scopes and unreadable user settings records gaps
+    plug = tmp_path / "plug"
+    p1 = plug / "cache" / "m" / "p1" / "1"
+    p1.mkdir(parents=True)
+    _write_json(plug / "installed_plugins.json", {"plugins": {"p1@m": [{"installPath": str(p1)}]}})
+    bad_user = tmp_path / "bad-user.json"
+    bad_user.write_text("{broken", encoding="utf-8")
+    gap_res = read_claude_code_plugins_answer(plugins_dir=plug, user_settings_path=bad_user)
+    assert gap_res["connections.plugins"]["coverage"] == "partial"
+    assert gap_res["connections.plugins"]["missing"] == ["not-looked-at", "unreadable"]
+
+    # When plugin loading raises inside scan._readers.product_answers, connections.plugins fails safely
+    from vigil.readers import claude_code_connections
+
+    def boom(*_args: object, **_kwargs: object) -> object:
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(claude_code_connections, "load_claude_code_plugin_index", boom)
+    agent = Agent(id="claude-code", name="Claude Code", known=True, installed=TriValue(Tri.YES))
+    roots = Roots(home=tmp_path / "h", applications=(), brew=tmp_path / "brew")
+    readers: dict[str, dict[str, object]] = {}
+    ans = _readers.product_answers(agent, {"now": 0}, roots, readers)
+    assert ans["connections.plugins"] == {"value": None, "strength": "unknown", "reason": "unreadable"}
+    assert readers["agent-settings"] == {"state": "failed", "reason": "unreadable"}

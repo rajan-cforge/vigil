@@ -36,6 +36,9 @@ def machine_mapping(home: Path, *, identity: HardwareIdentity) -> dict[str, obje
         "hardware_uuid": identity.hardware_uuid,
         "serial_number": identity.serial_number,
         "host_name": platform.node(),
+        # The two names System Settings shows (Codex's #74): MDM tools show the computer name first.
+        "computer_name": identity.computer_name,
+        "local_host_name": identity.local_host_name,
         "account_name": pwd.getpwuid(os.getuid()).pw_name,
         "codex_system_config": _CODEX_ETC / "config.toml",
         "codex_requirements": _CODEX_ETC / "requirements.toml",
@@ -51,7 +54,6 @@ def machine_mapping(home: Path, *, identity: HardwareIdentity) -> dict[str, obje
             brew=_BREW.get(arch, _BREW["arm64"]),
             system_launch_agents=_SYSTEM_LAUNCH_AGENTS,
         ),
-        "project_dirs": None,
         "claude_code_managed_settings": MANAGED_SETTINGS_PATH,
         "processes": snapshot_processes(),
         "launchd_pids": snapshot_launchd_pids(),

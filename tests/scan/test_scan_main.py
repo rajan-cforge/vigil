@@ -20,7 +20,9 @@ from vigil.scan import __main__ as cli
 DOCUMENTED_MANAGED = Path("/" + "Library/Application Support/ClaudeCode/managed-settings.json")
 """Claims K2: the managed settings file on macOS."""
 HARDWARE_UUID = "12345678-ABCD-4EF0-9ABC-DEF012345678"
-IDENTITY = HardwareIdentity(HARDWARE_UUID, "EXAMPLE0001", None)
+IDENTITY = HardwareIdentity(
+    HARDWARE_UUID, "EXAMPLE0001", None, computer_name="Example Mac", local_host_name="Example-Mac"
+)
 
 
 @pytest.fixture(autouse=True)
@@ -66,8 +68,8 @@ def test_machine_mapping_gives_this_user_its_folders_and_the_snapshots(tmp_path:
     assert Path("/Applications") in roots.applications
     assert machine["processes"] == () and machine["launchd_pids"] == {}
     assert machine["arch"] == platform.machine() and machine["os_version"] == platform.mac_ver()[0]
-    # Project folders are not yet found by the scan: None leaves them not looked at, never "none".
-    assert machine["project_dirs"] is None
+    # The mapping supplies no project folders: the scan finds them itself, with their gaps.
+    assert "project_dirs" not in machine
 
 
 @pytest.mark.unhappy
@@ -167,6 +169,7 @@ def test_machine_mapping_names_this_machine_and_its_account_and_codex_system_fil
     home = tmp_path / "someone"
     machine = cli.machine_mapping(home, identity=IDENTITY)
     assert machine["serial_number"] == "EXAMPLE0001" and machine["host_name"] == platform.node()
+    assert machine["computer_name"] == "Example Mac" and machine["local_host_name"] == "Example-Mac"
     assert machine["account_name"] == pwd.getpwuid(os.getuid()).pw_name
     etc = Path("/" + "etc/codex")
     assert machine["codex_system_config"] == etc / "config.toml"

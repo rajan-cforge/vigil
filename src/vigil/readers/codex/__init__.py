@@ -7,6 +7,7 @@ from collections.abc import Sequence
 from pathlib import Path
 
 from vigil.readers._toml_stream import _Fact, scan_toml
+from vigil.readers.codex._modes import _APPROVALS, _starting_mode, _vendor_inferred_bypass
 from vigil.readers.codex._sessions import _session_evidence
 from vigil.registry import Agent
 
@@ -17,6 +18,8 @@ _MCP = ("mcp_servers", "*")
 _FIELDS = {
     ("sandbox_mode",): frozenset(_MODES),
     ("default_permissions",): frozenset(_PROFILES),
+    ("approval_policy",): frozenset(_APPROVALS),
+    ("approval_policy", "granular"): frozenset(),
     ("projects",): frozenset(),
     ("projects", "*"): frozenset(),
     ("projects", "*", "trust_level"): frozenset({"trusted", "untrusted"}),
@@ -58,7 +61,7 @@ def _reason(gaps: set[str]) -> str:
 def _read(path: Path | None) -> tuple[str | None, tuple[_Fact, ...]]:
     if path is None:
         return "not-looked-at", ()
-    status, facts = scan_toml(path, _FIELDS, key_parts=_CREDENTIAL_PARTS)
+    status, facts = scan_toml(path, _FIELDS, key_parts=_CREDENTIAL_PARTS, server_names=True)
     return ("unreadable" if status == "unreadable" else None), facts
 
 
@@ -75,6 +78,44 @@ def _sandbox(layers: Sequence[tuple[str | None, tuple[_Fact, ...]]]) -> dict[str
             if fact.value not in values:
                 return _unknown("cannot-be-known-from-disk")
             return _answer(values[fact.value], "likely", missing={"not-looked-at", "held-in-vendor-account"})
+    return _unknown("cannot-be-known-from-disk")
+
+
+def _configured_mode(
+    layers: Sequence[tuple[str | None, tuple[_Fact, ...]]], sandbox: dict[str, object]
+) -> dict[str, object]:
+    for index, (gap, facts) in enumerate(reversed(layers)):
+        if gap:
+            return _unknown(gap)
+        for fact in facts:
+            if fact.path[0] != "approval_policy":
+                continue
+            if fact.form in ("table", "header"):
+                return _unknown("not-looked-at")
+            if fact.form != "string":
+                return _unknown("unreadable")
+            if sandbox["value"] is None:
+                return _unknown(sandbox["reason"])
+            mode = _starting_mode(fact.value, sandbox["value"])
+            if mode is None:
+                return _unknown("cannot-be-known-from-disk")
+            basis = "vendor-documentation" if _vendor_inferred_bypass(fact.value, sandbox["value"]) else "settings-file"
+            answer = _answer(mode, "likely", basis, missing={"not-looked-at", "held-in-vendor-account"})
+            answer["determined_by"] = "managed-settings" if index == 0 else "settings-file"
+            return answer
+    return _unknown("cannot-be-known-from-disk")
+
+
+def _observed_mode(modes: set[str], gaps: set[str], strength: str, vendor_inferred_bypass: bool) -> dict[str, object]:
+    if len(modes) == 1:
+        if vendor_inferred_bypass:
+            return _answer("bypass", "likely", "vendor-documentation", missing=gaps)
+        return _answer(next(iter(modes)), strength, "transcript", missing=gaps)
+    if modes:
+        return _unknown("cannot-be-known-from-disk")
+    for reason in ("unreadable", "shared-with-another-agent", "not-looked-at"):
+        if reason in gaps:
+            return _unknown(reason)
     return _unknown("cannot-be-known-from-disk")
 
 
@@ -103,7 +144,6 @@ def _inventory(
     credential_gaps = set()
     credentials: Counter[tuple[str, str | None]] = Counter()
     servers: list[dict[str, str]] = []
-    identities: dict[bytes, int] = {}
     project_number = 0
     for scope, (gap, facts) in layers:
         if scope == "project":
@@ -140,7 +180,7 @@ def _inventory(
                     credential_gaps.add("not-looked-at" if fact.form == "table" else "unreadable")
                 grouped.setdefault(fact.groups[0], {})[suffix] = fact
 
-        for identity, group in grouped.items():
+        for group in grouped.values():
             declaration = group.get(())
             if declaration and declaration.form != "header":
                 gaps.add("not-looked-at" if declaration.form == "table" else "unreadable")
@@ -150,10 +190,13 @@ def _inventory(
             if len(typed_transports) != 1 or typed_transports[0][0] != "string" or (enabled and enabled.value is None):
                 gaps.add("unreadable")
                 continue
-            number = identities.setdefault(identity, len(identities) + 1)
+            name = next(iter(group.values())).server_name
+            if name is None:
+                gaps.add("unreadable")
+                continue
             servers.append(
                 {
-                    "name": f"user-defined-{number}",
+                    "name": name,
                     "scope": scope,
                     "source": {"user": "user-config", "project": "project-config", "managed": "managed"}[scope],
                     "transport": typed_transports[0][1],
@@ -191,7 +234,7 @@ def read_codex(
     projects = [_read(path) for path in trusted_projects or ()]
     requirements_status = scan_toml(managed, {})[0] if managed is not None else "not-looked-at"
     legacy_status, legacy_facts = (
-        scan_toml(legacy_managed, _FIELDS, key_parts=_CREDENTIAL_PARTS)
+        scan_toml(legacy_managed, _FIELDS, key_parts=_CREDENTIAL_PARTS, server_names=True)
         if legacy_managed is not None
         else ("not-looked-at", ())
     )
@@ -228,15 +271,25 @@ def read_codex(
             missing=project_gaps,
         )
     )
-    use, modes, session_gaps = _session_evidence(agent.id, sessions)
-    sandbox = _sandbox((system_layer, user_layer, profile_layer, *projects, legacy))
-    if modes:
-        mode = next(iter(modes)) if len(modes) == 1 else "some-sessions"
-        sandbox = _answer(mode, basis="transcript", missing=session_gaps)
-    elif sessions is not None and session_gaps and sandbox["value"] is not None:
-        sandbox["missing"] = sorted(set(sandbox["missing"]) | session_gaps)
+    evidence = _session_evidence(agent.id, sessions)
+    strength = "exact" if agent.id == "codex-cli" else "likely"
+    layers = (system_layer, user_layer, profile_layer, *projects, legacy)
+    sandbox = _sandbox(layers)
+    starting = _configured_mode(layers, sandbox)
+    if evidence.used or (sessions is not None and starting["value"] is None and evidence.gaps):
+        starting = _observed_mode(
+            evidence.modes, evidence.gaps | evidence.mode_gaps, strength, evidence.vendor_inferred_bypass
+        )
+    elif sessions is not None and starting["value"] is not None:
+        starting["missing"] = sorted(set(starting["missing"]) | evidence.gaps)
+    if evidence.sandboxes:
+        mode = next(iter(evidence.sandboxes)) if len(evidence.sandboxes) == 1 else "some-sessions"
+        sandbox = _answer(mode, strength, "transcript", missing=evidence.gaps)
+    elif sessions is not None and evidence.gaps and sandbox["value"] is not None:
+        sandbox["missing"] = sorted(set(sandbox["missing"]) | evidence.gaps)
     return {
         "permissions.agent.sandbox": sandbox,
+        "permissions.agent.starting_mode": starting,
         "permissions.agent.managed_settings": management,
         "permissions.agent.bypass_available": (
             _answer("yes", "likely", "vendor-documentation")
@@ -249,7 +302,7 @@ def read_codex(
         "permissions.agent.projects": project_answer,
         "connections.tool_servers": servers,
         "credentials.in_settings": credentials,
-        "run.ever_used": _answer("yes", basis="transcript")
-        if use
-        else _unknown(next(iter(session_gaps)) if len(session_gaps) == 1 else "cannot-be-known-from-disk"),
+        "run.ever_used": _answer("yes", strength, "transcript")
+        if evidence.used
+        else _unknown(next(iter(evidence.gaps)) if len(evidence.gaps) == 1 else "cannot-be-known-from-disk"),
     }

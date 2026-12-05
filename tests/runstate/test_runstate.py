@@ -657,7 +657,13 @@ def test_run_state_answers_for_running_agent_with_uncertain_service(registry, jo
 
     answers = runstate.run_state_answers(state)
     assert answers["run.running"] == {"value": "yes", "strength": "exact", "basis": ["process-table"]}
-    assert answers["run.process_count"] == {"value": None, "strength": "unknown", "reason": reason}
+    assert answers["run.process_count"] == {
+        "value": 1,
+        "strength": "exact",
+        "basis": ["process-table"],
+        "coverage": "partial",
+        "missing": [reason],
+    }
     assert answers["run.as_background_service"] == {"value": None, "strength": "unknown", "reason": reason}
 
 
@@ -668,12 +674,24 @@ def test_run_state_answers_for_running_agent_with_uncertain_service(registry, jo
 )
 def test_run_state_answers_for_incomplete_process_count(registry, extra_path, reason):
     agent = registry[2]
-    procs = [IDLE, _process(10, agent.anchors[0]), _process(11, extra_path)]
+    procs = [
+        IDLE,
+        _process(10, agent.anchors[0]),
+        _process(11, extra_path),
+        _process(12, None, parent=10),
+        _process(13, agent.anchors[0], uid=USER + 1),
+    ]
     state = _compute([agent], procs, {})[agent.id]
 
     assert runstate.run_state_answers(state) == {
         "run.running": {"value": "yes", "strength": "exact", "basis": ["process-table"]},
-        "run.process_count": {"value": None, "strength": "unknown", "reason": reason},
+        "run.process_count": {
+            "value": 1,
+            "strength": "exact",
+            "basis": ["process-table"],
+            "coverage": "partial",
+            "missing": [reason],
+        },
         "run.as_background_service": {"value": "no", "strength": "exact", "basis": ["service-registration"]},
     }
 

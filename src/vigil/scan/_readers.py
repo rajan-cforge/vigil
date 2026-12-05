@@ -15,15 +15,21 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from vigil.discovery import Roots
+from vigil.readers.antigravity_cli_permissions import (
+    default_antigravity_cli_settings_path,
+    read_antigravity_cli_permissions,
+)
 from vigil.readers.antigravity_cli_transcripts import (
     default_antigravity_cli_transcripts_dir,
     read_antigravity_cli_transcripts,
 )
+from vigil.readers.claude_code_connections import default_claude_code_connection_paths, read_claude_code_connections
 from vigil.readers.claude_code_modes import default_claude_code_mode_paths, read_claude_code_modes
 from vigil.readers.claude_code_transcripts import default_claude_code_transcripts_dir, read_claude_code_transcripts
 from vigil.readers.codex import read_codex
 from vigil.readers.credentials import read_credentials_in_reach
 from vigil.readers.credentials.ssh import read_ssh_credentials_in_reach
+from vigil.readers.grok_build_permissions import default_grok_build_permission_paths, read_grok_build_permissions
 from vigil.registry import Agent
 
 FILE_LIST_LIMIT = 10_000
@@ -31,9 +37,35 @@ _RAN = {"state": "ran"}
 _FAILED = {"state": "failed", "reason": "unreadable"}
 _MODES = ("managed_settings", "sandbox", "bypass_available", "bypass_previously_accepted")
 _MODE_FIELDS = tuple(f"permissions.agent.{name}" for name in _MODES)
-_ACTIVITY = ("activity.active_days", "activity.tool_uses", "run.ever_used", "run.last_active_on", "credentials.used")
+_ACTIVITY = (
+    "activity.active_days",
+    "activity.tool_uses",
+    "run.ever_used",
+    "run.last_active_at",
+    "run.last_active_on",
+    "credentials.used",
+)
+_CC_CONN_FIELDS = ("connections.tool_servers", "connections.hooks", "connections.plugins")
 _CODEX_FIELDS = (*_MODE_FIELDS, "permissions.agent.shared_settings_with", "permissions.agent.trusted_projects")
 _CODEX_FIELDS += ("permissions.agent.projects", "connections.tool_servers", "credentials.in_settings", "run.ever_used")
+_GROK_PERM_FIELDS = (
+    "permissions.agent.managed_settings",
+    "permissions.agent.starting_mode",
+    "permissions.agent.bypass_available",
+    "permissions.agent.sandbox",
+    "permissions.agent.projects",
+    "permissions.agent.rule_sets",
+    "permissions.agent.widest_configured",
+)
+_AG_PERM_FIELDS = (
+    "permissions.agent.managed_settings",
+    "permissions.agent.sandbox",
+    "permissions.agent.bypass_available",
+    "permissions.agent.trusted_projects",
+    "permissions.agent.rule_sets",
+    "permissions.agent.widest_configured",
+    "credentials.in_settings",
+)
 _IN_REACH = "credentials.in_reach"
 _ORDER = ("verified", "exact", "likely", "unknown")
 
@@ -106,17 +138,30 @@ def product_answers(agent: Agent, machine: Mapping, roots: Roots, readers: dict)
     observed = datetime.fromtimestamp(now if isinstance(now, int | float) else 0, tz=UTC)
     if agent.id == "claude-code":
         managed = machine.get("claude_code_managed_settings")
+        managed_mcp = machine.get("claude_code_managed_mcp")
         _managed, user, remote = default_claude_code_mode_paths(home)
+        _mm, _ms, user_state, user_settings, remote_settings, plugins_dir = default_claude_code_connection_paths(home)
         modes = lambda: read_claude_code_modes(  # noqa: E731 - one call, named for _call
             managed_path=managed if isinstance(managed, Path) else None,
             user_path=user,
             project_dirs=machine.get("project_dirs"),
             remote_managed_path=remote,
         )
+        connections = lambda: read_claude_code_connections(  # noqa: E731 - one call, named for _call
+            managed_mcp_path=managed_mcp if isinstance(managed_mcp, Path) else None,
+            managed_settings_path=managed if isinstance(managed, Path) else None,
+            user_settings_path=user_settings,
+            user_state_path=user_state,
+            remote_settings_path=remote_settings,
+            plugins_dir=plugins_dir,
+            project_dirs=machine.get("project_dirs"),
+        )
         transcripts = default_claude_code_transcripts_dir(home)
         return {
+            "run.last_active_at": _unknown("cannot-be-known-from-disk"),
             "run.last_active_on": _unknown("cannot-be-known-from-disk"),
             **_call(readers, "agent-settings", _MODE_FIELDS, modes),
+            **_call(readers, "agent-settings", _CC_CONN_FIELDS, connections),
             **_call(
                 readers,
                 "transcripts",
@@ -138,6 +183,13 @@ def product_answers(agent: Agent, machine: Mapping, roots: Roots, readers: dict)
         )
         return _call(readers, "agent-settings", _CODEX_FIELDS, codex)
     if agent.id == "antigravity-cli":
+        settings = default_antigravity_cli_settings_path(home)
+        perms = _call(
+            readers,
+            "agent-settings",
+            _AG_PERM_FIELDS,
+            lambda: read_antigravity_cli_permissions(settings_path=settings, home=home),
+        )
         brain = default_antigravity_cli_transcripts_dir(home)
         answers = _call(
             readers,
@@ -145,6 +197,19 @@ def product_answers(agent: Agent, machine: Mapping, roots: Roots, readers: dict)
             _ACTIVITY,
             lambda: read_antigravity_cli_transcripts(transcripts_dir=brain, observed_at=observed),
         )
-        # With no transcript the reader leaves the last-active date out; it ran, so the reason is not no-reader.
-        return {"run.last_active_on": _unknown("cannot-be-known-from-disk"), **answers}
+        # With no transcript the reader leaves the last-active time out; it ran, so the reason is not no-reader.
+        return {
+            "run.last_active_at": _unknown("cannot-be-known-from-disk"),
+            "run.last_active_on": _unknown("cannot-be-known-from-disk"),
+            **perms,
+            **answers,
+        }
+    if agent.id == "cursor":
+        user_perm, user_sbox = default_grok_build_permission_paths(home)
+        grok = lambda: read_grok_build_permissions(  # noqa: E731 - one call, named for _call
+            user_permissions_path=user_perm,
+            user_sandbox_path=user_sbox,
+            project_dirs=machine.get("project_dirs"),
+        )
+        return _call(readers, "agent-settings", _GROK_PERM_FIELDS, grok)
     return {}

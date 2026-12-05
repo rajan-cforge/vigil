@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import re
 import stat
 from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass
@@ -18,6 +19,15 @@ _QUOTES = (34, 39)
 _BARE_KEY = b"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-"
 _DECIMAL = b"0123456789"
 _BASES = {98: b"01", 111: b"01234567", 120: b"0123456789abcdefABCDEF"}
+_SERVER_ROOT = ("mcp_servers",)
+_SERVER_NAME_LIMIT = 120
+_SERVER_NAME = re.compile(r"[a-zA-Z0-9_-]{1,120}")
+_SECRET_LIKE = re.compile(
+    r"(?:^|[^A-Za-z0-9])(?:gh[pousr]_|github_pat_|glpat-|npm_|xox[abprs]-|sk-|AIza|AKIA|ASIA)"
+    r"|[0-9A-Fa-f]{8}(?:-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}"
+    r"|(?=[A-Za-z0-9]*[0-9])[A-Za-z0-9]{32,}"
+    r"|(?=[A-Za-z0-9_-]*[A-Z])(?=[A-Za-z0-9_-]*[a-z])(?=[A-Za-z0-9_-]*[0-9])[A-Za-z0-9_-]{32,}"
+)
 _ESCAPES = {34: '"', 92: "\\", 98: "\b", 102: "\f", 110: "\n", 114: "\r", 116: "\t"}
 
 _Key = str | bytes
@@ -41,6 +51,7 @@ class _Fact:
     value: _Value | None
     form: _Form
     key_has_marker: bool
+    server_name: str | None = None
 
 
 def _matching(characters: Iterable[str], choices: Iterable[str]) -> str | None:
@@ -54,10 +65,16 @@ def _matching(characters: Iterable[str], choices: Iterable[str]) -> str | None:
 
 class _Toml:
     def __init__(
-        self, source: BinaryIO, fields: Mapping[_Pattern, frozenset[_Value]], key_parts: frozenset[str]
+        self,
+        source: BinaryIO,
+        fields: Mapping[_Pattern, frozenset[_Value]],
+        key_parts: frozenset[str],
+        server_names: bool,
     ) -> None:
         self.source = source
         self.fields = fields
+        self.capture_server_names = server_names
+        self.server_names: dict[bytes, str] = {}
         self.known = frozenset(key for pattern in fields for key in pattern if key != "*")
         self.markers = {hashlib.sha256(part.casefold().encode()).digest() for part in key_parts}
         self.marked: set[bytes] = set()
@@ -176,39 +193,69 @@ class _Toml:
             while self.byte >= 0 and self.byte in _BARE_KEY:
                 yield chr(self.take())
 
-    def key(self) -> _Key:
+    def key(self, *, capture_server_name: bool = False) -> _Key:
+        characters: list[str] = []
         digest = hashlib.sha256()
         part = hashlib.sha256()
+        whole = hashlib.sha256()
         marked = False
 
+        def feed(previous: str, char: str, following: str) -> None:
+            nonlocal part, whole, marked
+            alphanumeric = char.isalnum()
+            if not alphanumeric:
+                marked |= whole.digest() in self.markers
+                whole = hashlib.sha256()
+            if not alphanumeric or (
+                char.isupper() and previous.isalnum() and (not previous.isupper() or following.islower())
+            ):
+                marked |= part.digest() in self.markers
+                part = hashlib.sha256()
+            if alphanumeric:
+                encoded = char.casefold().encode("utf-8")
+                part.update(encoded)
+                whole.update(encoded)
+
         def track() -> Iterator[str]:
-            nonlocal part, marked
-            for char in self.keys():
-                digest.update(char.encode("utf-8"))
+            previous = char = ""
+            for following in self.keys():
+                digest.update(following.encode("utf-8"))
+                if capture_server_name and len(characters) <= _SERVER_NAME_LIMIT:
+                    characters.append(following)
                 if self.markers:
-                    if char.isalnum():
-                        part.update(char.casefold().encode("utf-8"))
-                    else:
-                        marked |= part.digest() in self.markers
-                        part = hashlib.sha256()
-                yield char
+                    feed(previous, char, following)
+                    previous, char = char, following
+                yield following
+            if self.markers:
+                feed(previous, char, "")
+                feed(char, "", "")
 
         match = _matching(track(), self.known)
         key_id = digest.digest()
         if marked or part.digest() in self.markers:
             self.marked.add(key_id)
+        if characters:
+            name = "".join(characters)
+            if _SERVER_NAME.fullmatch(name) and not _SECRET_LIKE.search(name):
+                self.server_names[key_id] = name
         return key_id if match is None else match
 
-    def path(self) -> tuple[_Key, ...]:
+    def path(self, *, table: tuple[_Key, ...] | None = None) -> tuple[_Key, ...]:
         self.space()
-        parts = [self.key()]
+        parts: list[_Key] = []
+
+        def append_part() -> None:
+            capture = self.capture_server_names and table is not None and (*table, *parts) == _SERVER_ROOT
+            parts.append(self.key(capture_server_name=capture))
+
+        append_part()
         self.space()
         while self.byte == 46:
             if len(parts) >= _MAX_DEPTH:
                 raise _InvalidToml
             self.take()
             self.space()
-            parts.append(self.key())
+            append_part()
             self.space()
         return tuple(parts)
 
@@ -351,7 +398,8 @@ class _Toml:
             if key == "*"
         )
         key_has_marker = pattern[-1] == "*" and groups[-1] in self.marked
-        self.facts.append(_Fact(pattern, groups, line, value, form, key_has_marker))
+        name = self.server_names.get(groups[0]) if pattern[:2] == ("mcp_servers", "*") else None
+        self.facts.append(_Fact(pattern, groups, line, value, form, key_has_marker, name))
 
     def document(self) -> tuple[_Fact, ...]:
         table: tuple[_Key, ...] = ()
@@ -365,7 +413,7 @@ class _Toml:
                 array = self.byte == 91
                 if array:
                     self.take()
-                table = self.path()
+                table = self.path(table=())
                 self.expect(93)
                 if array:
                     self.expect(93)
@@ -377,7 +425,7 @@ class _Toml:
                 if pattern is not None:
                     self.remember(pattern, table, line, None, "array" if array else "header")
             else:
-                path = (*table, *self.path())
+                path = (*table, *self.path(table=table))
                 if path in assignments:
                     raise _InvalidToml
                 assignments.add(path)
@@ -394,9 +442,13 @@ class _Toml:
 
 
 def scan_toml(
-    path: Path, fields: Mapping[_Pattern, frozenset[_Value]], *, key_parts: frozenset[str] = frozenset()
+    path: Path,
+    fields: Mapping[_Pattern, frozenset[_Value]],
+    *,
+    key_parts: frozenset[str] = frozenset(),
+    server_names: bool = False,
 ) -> tuple[_Status, tuple[_Fact, ...]]:
-    """Select declared keys, opaque group IDs, safe literals, and wildcard key-part matches."""
+    """Select declared evidence and optionally capture only safe MCP server names."""
     if not path.is_absolute():
         return "unreadable", ()
     try:
@@ -410,6 +462,6 @@ def scan_toml(
             info = os.fstat(source.fileno())
             if not stat.S_ISREG(info.st_mode) or info.st_size > _MAX_BYTES:
                 return "unreadable", ()
-            return "read", _Toml(source, fields, key_parts).document()
+            return "read", _Toml(source, fields, key_parts, server_names).document()
     except (OSError, ValueError):
         return "unreadable", ()

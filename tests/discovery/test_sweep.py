@@ -195,3 +195,31 @@ def test_sweep_unlisted_uses_tool_name_inside_config_folder(tmp_path):
         ("second-tool", "tool-server-config"),
     ]
     assert result.missing == ()
+
+
+@pytest.mark.happy
+def test_sweep_unlisted_skips_registry_product_folders_without_caller_hints(tmp_path, monkeypatch):
+    from vigil.registry import KNOWN_AGENTS
+
+    roots = _roots(tmp_path)
+    cursor = next(entry for entry in KNOWN_AGENTS if entry.slug == "cursor")
+    registered = (".cursor", ".grok-build", ".listed", ".config/cursor", ".config/listed")
+    for name in (*registered, ".unlisted", ".config/different"):
+        directory = roots.home / name
+        directory.mkdir(parents=True)
+        (directory / "mcp.json").write_bytes(b"fixture")
+
+    open_directory = discovery._directory_fd
+
+    def guarded(path, *args):
+        if str(path) in {"cursor", ".cursor", ".grok-build", "listed", ".listed"}:
+            pytest.fail("the sweep entered a known product folder")
+        return open_directory(path, *args)
+
+    monkeypatch.setattr(discovery, "_directory_fd", guarded)
+    answer = sweep_unlisted((cursor, _entry()), roots, signed_apps={})
+    assert [(hit.name, hit.signal) for hit in answer.hits] == [
+        ("different", "tool-server-config"),
+        ("unlisted", "tool-server-config"),
+    ]
+    assert answer.missing == ()
