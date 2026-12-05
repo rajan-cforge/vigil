@@ -185,3 +185,90 @@ def test_read_credentials_in_reach_reports_unknown_when_all_candidates_fail(tmp_
     else:
         bad_home = tmp_path / "invented\x00location"
     assert _answers(bad_home) == _unknown("unreadable")
+
+
+@pytest.mark.happy
+def test_read_developer_credentials_in_reach_counts_locations_in_order_without_opening(tmp_path, monkeypatch):
+    from vigil.readers.credentials import read_developer_credentials_in_reach
+
+    for relative in (
+        ".aws/credentials",
+        ".aws/config",
+        ".config/gh/hosts.yml",
+        ".kube/config",
+        ".docker/config.json",
+        ".npmrc",
+        ".netrc",
+        ".pypirc",
+    ):
+        _file(tmp_path / relative, 0o644 if relative == ".netrc" else 0o600)
+    (tmp_path / ".config/gcloud").mkdir(mode=0o700)
+    _file(tmp_path / ".codex/auth.json")
+
+    def blocked(*args, **kwargs):
+        pytest.fail("credential contents were opened")
+
+    monkeypatch.setattr(Path, "open", blocked)
+    monkeypatch.setattr(builtins, "open", blocked)
+    monkeypatch.setattr(os, "open", blocked)
+    answer = read_developer_credentials_in_reach(tmp_path)[_FIELD]
+    assert answer["value"] == [
+        {"kind": "aws-long-lived-key", "count": 1, "protection": "owner-only-file"},
+        {"kind": "other", "count": 1, "protection": "owner-only-file"},
+        {"kind": "gcloud-config", "count": 1, "protection": _unknown("cannot-be-known-from-disk")},
+        {"kind": "github-cli-login", "count": 1, "protection": "owner-only-file"},
+        {"kind": "kube-context", "count": 1, "protection": "owner-only-file"},
+        {"kind": "docker-login", "count": 1, "protection": "owner-only-file"},
+        {"kind": "package-registry-token", "count": 2, "protection": "owner-only-file"},
+        {"kind": "netrc-entry", "count": 1, "protection": "plain-file"},
+    ]
+    assert answer["strength"] == "likely"
+    assert "cannot-be-known-from-disk" in answer["missing"]
+    record = example(1)
+    record["credentials"]["in_reach"] = answer
+    assert validate_line(json.dumps(record), known_server_names={"browser-driver"}) == []
+
+
+@pytest.mark.unhappy
+def test_read_developer_credentials_in_reach_keeps_gaps_and_never_follows_links(tmp_path, monkeypatch):
+    from vigil.readers.credentials import read_developer_credentials_in_reach
+
+    (tmp_path / ".aws").symlink_to(tmp_path / "invented", target_is_directory=True)
+    (tmp_path / ".docker").mkdir()
+    (tmp_path / ".docker/config.json").mkdir()
+    _file(tmp_path / ".netrc")
+    lstat = Path.lstat
+
+    def guarded(path):
+        if path.parent.name == ".aws":
+            pytest.fail("credential inventory followed a directory symlink")
+        return lstat(path)
+
+    monkeypatch.setattr(Path, "lstat", guarded)
+    answer = read_developer_credentials_in_reach(tmp_path)[_FIELD]
+    assert answer["value"] == [{"kind": "netrc-entry", "count": 1, "protection": "owner-only-file"}]
+    assert answer["missing"] == ["cannot-be-known-from-disk", "not-looked-at", "unreadable"]
+    assert "invented" not in repr(answer)
+    assert read_developer_credentials_in_reach(None)[_FIELD] == _unknown("not-looked-at")
+
+
+@pytest.mark.happy
+def test_read_agent_login_in_reach_attributes_each_file_to_its_owner(tmp_path):
+    from vigil.readers.credentials import read_agent_login_in_reach
+
+    _file(tmp_path / ".codex/auth.json")
+    _file(tmp_path / ".gemini/mcp-oauth-tokens.json", 0o644)
+    for agent_id, protection in (("codex-cli", "owner-only-file"), ("gemini-cli", "plain-file")):
+        answer = read_agent_login_in_reach(tmp_path, agent_id)[_FIELD]
+        assert answer["value"] == [{"kind": "agent-login-file", "count": 1, "protection": protection}]
+    assert read_agent_login_in_reach(tmp_path, "chatgpt-desktop")[_FIELD] == _unknown("no-reader")
+    assert read_agent_login_in_reach(tmp_path, "claude-code")[_FIELD] == _unknown("no-reader")
+
+
+@pytest.mark.unhappy
+def test_read_agent_login_in_reach_reports_an_unreadable_owner_file(tmp_path):
+    from vigil.readers.credentials import read_agent_login_in_reach
+
+    (tmp_path / ".codex/auth.json").mkdir(parents=True)
+    assert read_agent_login_in_reach(tmp_path, "codex-cli")[_FIELD] == _unknown("unreadable")
+    assert read_agent_login_in_reach(tmp_path, "gemini-cli")[_FIELD]["value"] == []

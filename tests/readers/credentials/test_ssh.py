@@ -177,3 +177,28 @@ def test_read_ssh_credentials_in_reach_does_not_open_a_file_in_a_linked_director
 
     assert answer["value"] is None
     assert answer["strength"] == "unknown"
+
+
+@pytest.mark.happy
+def test_read_ssh_credentials_in_reach_real_scan_shape_skips_nonkeys(tmp_path, monkeypatch):
+    import os
+
+    from vigil.readers.credentials import ssh
+
+    folder = tmp_path / ".ssh"
+    folder.mkdir()
+    names = ("config", "known_hosts", "id_fixture.pub", "allowed_signers")
+    for name in names:
+        (folder / name).write_text("invented fixture")
+    (folder / "control").mkdir()
+    real_open = os.open
+
+    def guarded(path, *args, **kwargs):
+        if path in names:
+            pytest.fail("SSH administrative or public-key file was opened")
+        return real_open(path, *args, **kwargs)
+
+    monkeypatch.setattr(ssh.os, "open", guarded)
+    answer = read_ssh_credentials_in_reach(tuple(folder / name for name in names))[_FIELD]
+    assert answer["value"] == []
+    assert answer["missing"] == ["no-reader"]
