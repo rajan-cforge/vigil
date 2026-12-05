@@ -12,6 +12,7 @@ import re
 from collections.abc import Collection, Iterator, Mapping
 
 from vigil.record.evidence import evidence_problems
+from vigil.record.identifiers import identifier_problems
 from vigil.record.rollup import rollup_problems
 from vigil.record.vocab import VOCABULARIES, in_vocabulary
 
@@ -172,6 +173,7 @@ _FIELD_KEYS = frozenset(
         "type type_id uid unattributed_runtime_processes undocumented_settings unreadable_processes "
         "unrecognised used user_uid value version versions_on_disk widest_configured widest_in_force "
         "window_days withheld hardware_uuid serial_number host_name account_name computer_name local_host_name"
+        " identifiers profile access_key_id fingerprint account host cluster"
     ).split()
 )
 """Every field name the record format defines, as the worked examples show them."""
@@ -480,6 +482,7 @@ def validate_line(line: str, *, known_server_names: Collection[str] = ()) -> lis
         if path == "credentials.in_reach.value[]" and isinstance(node, dict):
             if "loaded_in_agent" in node and node.get("kind") != "ssh-private-key":
                 problems.append("credentials.in_reach.value[].loaded_in_agent: only on an ssh-private-key entry")
+            problems.extend(identifier_problems(node))
         if isinstance(node, dict):
             problems.extend(_object(path, node))
         elif not isinstance(node, list):

@@ -11,6 +11,7 @@ from __future__ import annotations
 import argparse
 import os
 import platform
+import pwd
 import sys
 import time
 from collections.abc import Callable, Sequence
@@ -18,6 +19,7 @@ from pathlib import Path
 
 from vigil.discovery import Roots
 from vigil.readers.claude_code import MANAGED_SETTINGS_PATH
+from vigil.report.page import ReportError, write_machine_report
 from vigil.runstate import HardwareIdentity, read_hardware_identity, snapshot_launchd_pids, snapshot_processes
 from vigil.scan import ScanError, write_scan
 
@@ -37,8 +39,7 @@ def machine_mapping(home: Path, *, identity: HardwareIdentity) -> dict[str, obje
         # The two names System Settings shows (Codex's #74): MDM tools show the computer name first.
         "computer_name": identity.computer_name,
         "local_host_name": identity.local_host_name,
-        # The account's short name; the home folder carries it (pwd is not on the standard-library allowlist).
-        "account_name": home.name,
+        "account_name": pwd.getpwuid(os.getuid()).pw_name,
         "codex_system_config": _CODEX_ETC / "config.toml",
         "codex_requirements": _CODEX_ETC / "requirements.toml",
         "codex_legacy_managed": _CODEX_ETC / "managed_config.toml",
@@ -63,6 +64,7 @@ def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="python -m vigil.scan", description="Scan this Mac once; write one record.")
     parser.add_argument("--out", type=Path, default=None, help="folder for the record file (default: this folder)")
     parser.add_argument("--omit", action="append", default=[], help="a disclosure name to leave out; repeatable")
+    parser.add_argument("--report", action="store_true", help="also write the machine report beside the record")
     parser.add_argument("--machine-id", default=None, help="the machine identifier to write instead of the hashed one")
     return parser
 
@@ -85,6 +87,12 @@ def main(argv: Sequence[str] | None = None, *, read_identity: Callable[[], Hardw
         print(f"vigil: {refused}", file=sys.stderr)
         return 1
     print(path)
+    if options.report:
+        try:
+            print(write_machine_report(path, path.with_suffix(".html")))
+        except ReportError as refused:
+            print(f"vigil: {refused}", file=sys.stderr)
+            return 1
     return 0
 
 

@@ -35,6 +35,8 @@ _ITEM_OWNED |= {"tier_reason", "flags", "ai_agent.name", "ai_agent.uid", "ai_age
 _SCAN_OWNED = frozenset({"format", "record_type", "observed_at", "scan.uid", "machine.uid", "disclosure", "context"})
 _SCAN_OWNED |= {"scan.registry_version", "item_count", "item_refused"}
 _OMITTED = "[omitted]"
+_IDENTIFIER_OMITS = frozenset({"credential-identifiers", "profile-names", "account-names"})
+"""Omit names that leave out every credentials.in_reach[].identifiers list, whose names they cover."""
 _SERVERS = "connections.tool_servers.value[]"
 _REFERENCES = "run.instances.value[].rule_sets[]"
 _SCAN_OWNED |= {"machine.hardware_uuid", "machine.serial_number", "machine.host_name", "scan.account_name"}
@@ -131,6 +133,8 @@ def _omit(node: object, omitted: list[str], path: str = "") -> object:
     copy: dict = {}
     for key, value in node.items():
         dropped = {"evidence": "evidence", "rule_shapes": "rule-shapes"}.get(str(key))
+        if key == "identifiers" and _IDENTIFIER_OMITS & set(omitted):
+            continue
         if dropped in omitted or (key == "program" and path == _SERVERS and "server-programs" in omitted):
             continue
         server = key == "program" and node.get("tool") == "tool-server" and "server-names" in omitted
