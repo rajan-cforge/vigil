@@ -24,7 +24,9 @@ _SERVER_NAME_LIMIT = 120
 _SERVER_NAME = re.compile(r"[a-zA-Z0-9_-]{1,120}")
 _SECRET_LIKE = re.compile(
     r"(?:^|[^A-Za-z0-9])(?:gh[pousr]_|github_pat_|glpat-|npm_|xox[abprs]-|sk-|AIza|AKIA|ASIA)"
-    r"|[A-Za-z0-9_-]{32,}"
+    r"|[0-9A-Fa-f]{8}(?:-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}"
+    r"|(?=[A-Za-z0-9]*[0-9])[A-Za-z0-9]{32,}"
+    r"|(?=[A-Za-z0-9_-]*[A-Z])(?=[A-Za-z0-9_-]*[a-z])(?=[A-Za-z0-9_-]*[0-9])[A-Za-z0-9_-]{32,}"
 )
 _ESCAPES = {34: '"', 92: "\\", 98: "\b", 102: "\f", 110: "\n", 114: "\r", 116: "\t"}
 
