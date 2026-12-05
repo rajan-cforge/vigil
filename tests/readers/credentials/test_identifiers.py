@@ -263,12 +263,12 @@ def test_kube_identifiers_read_cluster_and_context_without_auth_fields(indent):
         "  name: fixture-context",
     ]
     contexts = "\n".join(" " * indent + line for line in body)
-    secret = "fixture-kube-token"
-    source = f"apiVersion: v1\ncontexts:\n{contexts}\nusers:\n- name: fixture-user\n  user:\n    token: {secret}\n"
+    marker = "fixture-kube-token"
+    source = f"apiVersion: v1\ncontexts:\n{contexts}\nusers:\n- name: fixture-user\n  user:\n    token: {marker}\n"
     entries, malformed = _kube(source)
     assert not malformed
     assert entries == [{"cluster": "fixture-cluster", "context": "fixture-context"}]
-    assert secret not in json.dumps(entries)
+    assert marker not in json.dumps(entries)
 
 
 @pytest.mark.unhappy

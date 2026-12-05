@@ -228,3 +228,146 @@ def _openssh(source: str, file_name: str) -> _Selection:
         return entries, False
     except ValueError:
         return [], True
+
+
+_YamlLines = list[tuple[int, str]]
+_YamlMap = dict[str, tuple[str, _YamlLines]]
+_YAML_DELIMITER = re.compile(r":(?:[ ]+|$)")
+_YAML_TYPED = re.compile(r"(?:true|false|yes|no|on|off|null|~|[-+]?\d+(?:\.\d+)?)", re.IGNORECASE)
+_LOGIN = re.compile(r"[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,126}[a-zA-Z0-9])?")
+_KUBE_NAME = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9:._/@+-]{0,252}")
+
+
+def _yaml_lines(source: str) -> _YamlLines:
+    # GitHub CLI and kubectl emit block YAML. The selectors below reject flow
+    # nodes, aliases and tags in identifier fields rather than interpreting them.
+    lines = []
+    for line in source.splitlines():
+        text = line.lstrip(" ").rstrip()
+        if not text or text.startswith("#") or (text == "---" and not lines):
+            continue
+        indent = len(line) - len(line.lstrip(" "))
+        if text.startswith("\t") or indent > 64 or len(lines) >= 8192:
+            raise ValueError("unsupported YAML layout")
+        lines.append((indent, text))
+    return lines
+
+
+def _yaml_atom(text: str) -> str:
+    if text.startswith('"') and text.endswith('"'):
+        value = json.loads(text)
+        if isinstance(value, str):
+            return value
+    if text.startswith("'") and text.endswith("'") and len(text) >= 2:
+        return text[1:-1].replace("''", "'")
+    atom = text.partition(" #")[0].rstrip()
+    if not atom or atom[0] in "&*!{}[]|>\"'" or _YAML_TYPED.fullmatch(atom):
+        raise ValueError("unsupported YAML identifier")
+    return atom
+
+
+def _yaml_map(lines: _YamlLines, *, indentless_lists: bool = False) -> _YamlMap:
+    result: _YamlMap = {}
+    if not lines:
+        return result
+    level = lines[0][0]
+    section: _YamlLines = []
+    for indent, text in lines:
+        if indent > level or (indentless_lists and indent == level and text.startswith("- ")):
+            if not result:
+                raise ValueError("missing YAML mapping entry")
+            section.append((indent, text))
+            continue
+        if indent != level:
+            raise ValueError("inconsistent YAML indentation")
+        parts = _YAML_DELIMITER.split(text, maxsplit=1)
+        if len(parts) != 2:
+            raise ValueError("invalid YAML mapping entry")
+        name, value = _yaml_atom(parts[0]), parts[1]
+        if name in result:
+            raise ValueError("duplicate YAML mapping entry")
+        section = []
+        result[name] = (value, section)
+    return result
+
+
+def _yaml_item_maps(lines: _YamlLines) -> list[_YamlMap]:
+    items: list[_YamlLines] = []
+    if not lines:
+        return []
+    level = lines[0][0]
+    for indent, text in lines:
+        if indent == level and text.startswith("- "):
+            items.append([(level + 2, text[2:])])
+        elif indent > level and items:
+            items[-1].append((indent, text))
+        else:
+            raise ValueError("invalid YAML list item")
+    return [_yaml_map(item) for item in items]
+
+
+def _yaml_mapping_field(value: str, lines: _YamlLines) -> _YamlMap:
+    if not value or (value == "{}" and not lines):
+        return _yaml_map(lines)
+    raise ValueError("unsupported YAML mapping")
+
+
+def _github(source: str) -> _Selection:
+    entries: list[dict[str, str]] = []
+    try:
+        for host, (raw, block) in _yaml_map(_yaml_lines(source)).items():
+            if _host(host) != host.lower():
+                raise ValueError("invalid GitHub host")
+            fields = _yaml_mapping_field(raw, block)
+            logins: list[str] = []
+            if "user" in fields:
+                login, nested = fields["user"]
+                if nested:
+                    raise ValueError("invalid GitHub login")
+                logins.append(_yaml_atom(login))
+            if "users" in fields:
+                logins.extend(_yaml_mapping_field(*fields["users"]))
+            if not logins and "oauth_token" in fields:
+                raise ValueError("GitHub login unavailable")
+            for login in dict.fromkeys(logins):
+                if _LOGIN.fullmatch(login) is None:
+                    raise ValueError("invalid GitHub login")
+                entries.append({"host": host.lower(), "login": login})
+    except (ValueError, RecursionError):
+        return entries, True
+    return entries, False
+
+
+def _context(entries: list[dict[str, str]], name: object, cluster: object) -> None:
+    if not isinstance(name, str) or not isinstance(cluster, str):
+        raise ValueError("invalid kubeconfig context")
+    if _KUBE_NAME.fullmatch(name) is None or _KUBE_NAME.fullmatch(cluster) is None:
+        raise ValueError("invalid kubeconfig name")
+    entries.append({"cluster": cluster, "context": name})
+
+
+def _kube(source: str) -> _Selection:
+    entries: list[dict[str, str]] = []
+    try:
+        if source.lstrip().startswith("{"):
+            config = json.loads(source, object_pairs_hook=_unique_map)
+            if not isinstance(config, dict) or not isinstance(contexts := config.get("contexts", []), list):
+                return [], True
+            for item in contexts:
+                if not isinstance(item, dict) or not isinstance(fields := item.get("context"), dict):
+                    return entries, True
+                _context(entries, item.get("name"), fields.get("cluster"))
+        else:
+            config_yaml = _yaml_map(_yaml_lines(source), indentless_lists=True)
+            raw, block = config_yaml.get("contexts", ("", []))
+            if raw and (raw != "[]" or block):
+                return [], True
+            for item in _yaml_item_maps(block):
+                name, children = item.get("name", ("", []))
+                cluster, grandchildren = _yaml_mapping_field(*item.get("context", ("", []))).get("cluster", ("", []))
+                if children or grandchildren:
+                    return entries, True
+                _context(entries, _yaml_atom(name), _yaml_atom(cluster))
+    except (ValueError, RecursionError):
+        return entries, True
+    return entries, False
