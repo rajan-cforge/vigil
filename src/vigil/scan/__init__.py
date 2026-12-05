@@ -34,7 +34,7 @@ ALWAYS_WRITTEN_ITEM = ("enabled", "install.kind", "install.state", "install.iden
 ALWAYS_WRITTEN_ITEM += ("exposure.listening",)
 """Fields every item record carries (record format, 'Which fields are written')."""
 ALWAYS_WRITTEN_AGENT = ("install.source", "install.versions_on_disk", "install.copies", "run.instances")
-ALWAYS_WRITTEN_AGENT += ("run.last_active_on", "run.ever_used", "permissions.agent.managed_settings")
+ALWAYS_WRITTEN_AGENT += ("run.last_active_at", "run.ever_used", "permissions.agent.managed_settings")
 ALWAYS_WRITTEN_AGENT += ("credentials.in_reach", "credentials.used", "connections.remote_relay")
 ALWAYS_WRITTEN_AGENT += ("connections.account_connectors", "activity.tool_uses")
 """Fields every agent record carries besides."""
