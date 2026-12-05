@@ -35,6 +35,7 @@ OWNED_ITEM = {
 OWNED_SCAN = {"format", "record_type", "observed_at", "disclosure", "context", "item_count", "item_refused"}
 MARKER = "zq-machine-marker"
 IDENTITY = ("machine.hardware_uuid", "machine.serial_number", "machine.host_name", "scan.account_name")
+IDENTITY += ("machine.computer_name", "machine.local_host_name")
 """Machine identity the writer owns (owner, 2026-12-04)."""
 
 
@@ -824,8 +825,11 @@ def test_write_record_writes_machine_identity_in_the_scan_record_only(product: P
     """Hardware UUID, serial number, host name and account name are in line 1, by default, and on no item line."""
     write = product.function("write_record")
     machine = _identity_machine(serial_number="EXAMPLE0001", host_name="example-mac", account_name="example-user")
+    machine.update(computer_name="Example’s MacBook Pro", local_host_name="Examples-MacBook-Pro")
     lines = _lines(write(machine, _scan_fields(), {_agent(1)[0]: _agent(1)[2]}, tmp_path))
     first = lines[0]
+    assert first["machine"]["computer_name"] == "Example’s MacBook Pro"
+    assert first["machine"]["local_host_name"] == "Examples-MacBook-Pro"
     assert first["machine"]["hardware_uuid"] == VECTOR["U"]
     assert first["machine"]["serial_number"] == "EXAMPLE0001"
     assert first["machine"]["host_name"] == "example-mac"
@@ -843,7 +847,10 @@ def test_write_record_writes_machine_identity_in_the_scan_record_only(product: P
     [
         ({}, IDENTITY[1:]),
         ({"serial_number": "has space", "host_name": "", "account_name": 7}, IDENTITY[1:]),
-        ({"serial_number": None, "host_name": "\x00\x1b", "account_name": ["x"]}, IDENTITY[1:]),
+        (
+            {"serial_number": None, "host_name": "\x00\x1b", "account_name": ["x"], "computer_name": "\x07"},
+            IDENTITY[1:],
+        ),
     ],
     ids=["not-given", "ill-formed", "control-only"],
 )

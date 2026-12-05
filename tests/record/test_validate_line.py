@@ -1518,3 +1518,15 @@ def test_validate_line_reports_a_possible_tool_name_written_although_unrecognise
     assert message in product.validate_line(json.dumps(line))
     line["possible_tools"]["value"][0]["name"] = "[omitted]"
     assert message not in product.validate_line(json.dumps(line))
+
+
+@pytest.mark.unhappy
+def test_validate_line_keeps_the_machine_names_on_the_scan_record_only() -> None:
+    """The computer name and local host name are machine identity: on an item line they are a problem."""
+    from vigil.record import validate_line
+
+    line = spec.example(1)
+    line["machine"] = {"computer_name": "Example Mac", "local_host_name": "Example-Mac"}
+    problems = validate_line(json.dumps(line))
+    assert "machine.computer_name: only on the scan record" in problems
+    assert "machine.local_host_name: only on the scan record" in problems
