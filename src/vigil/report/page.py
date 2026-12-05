@@ -55,8 +55,8 @@ _SCRIPT = """
   var main = document.getElementById("main");
   var m = data.machine;
   var head = add(main, el("header"));
-  add(head, el("h1", "This Mac"));
-  add(head, el("p", m.host + " \\u00b7 " + m.user + " \\u00b7 serial " + m.serial + " \\u00b7 macOS " + m.os_version +
+  add(head, el("h1", m.computer));
+  add(head, el("p", "host " + m.host + " \\u00b7 local host " + m.local_host + " \\u00b7 " + m.user + " \\u00b7 serial " + m.serial + " \\u00b7 macOS " + m.os_version +
     " \\u00b7 scanned " + m.scanned_at + " \\u00b7 Vigil " + m.vigil_version +
     " \\u00b7 registry " + m.registry_version));
   if (data.refused) { add(main, el("div", "This record could not be used: " + data.refused + ".", "banner")); }
