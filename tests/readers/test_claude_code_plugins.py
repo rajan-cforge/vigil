@@ -586,11 +586,13 @@ def test_read_claude_code_plugins_answer_validates_args_and_records_gaps(
     assert gap_res["connections.plugins"]["coverage"] == "partial"
     assert gap_res["connections.plugins"]["missing"] == ["not-looked-at", "unreadable"]
 
-    # When wired reader raises inside scan._readers.product_answers, it fails safely
-    def boom(**_kwargs: object) -> dict[str, object]:
+    # When plugin loading raises inside scan._readers.product_answers, connections.plugins fails safely
+    from vigil.readers import claude_code_connections
+
+    def boom(*_args: object, **_kwargs: object) -> object:
         raise RuntimeError("boom")
 
-    monkeypatch.setattr(_readers, "read_claude_code_plugins_answer", boom)
+    monkeypatch.setattr(claude_code_connections, "load_claude_code_plugin_index", boom)
     agent = Agent(id="claude-code", name="Claude Code", known=True, installed=TriValue(Tri.YES))
     roots = Roots(home=tmp_path / "h", applications=(), brew=tmp_path / "brew")
     readers: dict[str, dict[str, object]] = {}
