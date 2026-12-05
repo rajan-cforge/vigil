@@ -91,6 +91,7 @@ _FIELDS: Mapping[str, str] = {
     _A + "starting_mode.determined_by": "determined_by",
     _A + "sandbox.value": "permissions.agent.sandbox",
     _A + "widest_configured.value": "widest_configured",
+    _A + "widest_in_force.value": "widest_in_force",
     _RS + "scope": "rule scope",
     _RS + "default_mode": "rule-set default_mode",
     _RS + "rule_shapes[].list": "rule_shapes[].list",
