@@ -89,6 +89,9 @@ BAD = [
     ("a fingerprint of the wrong shape", _with(1, [{"fingerprint": "MD5:aa:bb"}])),
     ("a token as an account", _with(2, [{"account": "ghp_" + "a1B2" * 9, "host": "github.com"}])),
     ("a long opaque string as a profile", _with(0, [{"profile": "Q2hlY2tPdXRUaGlzVmVyeUxvbmdTZWNyZXRUb2tlbg=="}])),
+    ("a lower-case hex key as a profile", _with(0, [{"profile": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b"}])),
+    ("an upper-case base32 key as a cluster", _with(3, [{"cluster": "JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP"}])),
+    ("a uuid as an account", _with(2, [{"account": "3f6c1d0e-1a2b-4c3d-8e4f-5a6b7c8d9e0f", "host": "github.com"}])),
     ("a host with a space", _with(2, [{"account": "example-dev", "host": "git hub.com"}])),
     (
         "an opaque string as a host",
