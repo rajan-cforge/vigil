@@ -6,6 +6,7 @@ from collections import Counter
 from collections.abc import Sequence
 from pathlib import Path
 
+from vigil.readers._common import _add_evidence, _settings_home
 from vigil.readers._toml_stream import _Fact, scan_toml
 from vigil.readers.codex._modes import _APPROVALS, _starting_mode, _vendor_inferred_bypass
 from vigil.readers.codex._sessions import _session_evidence
@@ -35,6 +36,7 @@ _FIELDS = {
     (*_MCP, "http_headers"): frozenset(),
     (*_MCP, "http_headers", "*"): frozenset(),
 }
+_Layer = tuple[Path | None, tuple[str | None, tuple[_Fact, ...]]]
 _TRANSPORTS = (("command", "stdio"), ("url", "streamable-http"))
 _CREDENTIAL_PARTS = frozenset({"key", "token", "secret", "password", "pass", "auth", "authorization", "credential"})
 
@@ -65,11 +67,11 @@ def _read(path: Path | None) -> tuple[str | None, tuple[_Fact, ...]]:
     return ("unreadable" if status == "unreadable" else None), facts
 
 
-def _sandbox(layers: Sequence[tuple[str | None, tuple[_Fact, ...]]]) -> dict[str, object]:
+def _sandbox(layers: Sequence[_Layer], home: Path | None) -> dict[str, object]:
     for key, values in (("default_permissions", _PROFILES), ("sandbox_mode", _MODES)):
-        for gap, facts in reversed(layers):
-            if gap:
-                return _unknown(gap)
+        for path, (gap, facts) in reversed(layers):
+            if gap or path is None:
+                return _unknown(gap or "not-looked-at")
             fact = next((item for item in facts if item.path == (key,)), None)
             if fact is None:
                 continue
@@ -77,16 +79,16 @@ def _sandbox(layers: Sequence[tuple[str | None, tuple[_Fact, ...]]]) -> dict[str
                 return _unknown("unreadable")
             if fact.value not in values:
                 return _unknown("cannot-be-known-from-disk")
-            return _answer(values[fact.value], "likely", missing={"not-looked-at", "held-in-vendor-account"})
+            answer = _answer(values[fact.value], "likely", missing={"not-looked-at", "held-in-vendor-account"})
+            _add_evidence(answer, [(path, fact.line, None)], home)
+            return answer
     return _unknown("cannot-be-known-from-disk")
 
 
-def _configured_mode(
-    layers: Sequence[tuple[str | None, tuple[_Fact, ...]]], sandbox: dict[str, object]
-) -> dict[str, object]:
-    for index, (gap, facts) in enumerate(reversed(layers)):
-        if gap:
-            return _unknown(gap)
+def _configured_mode(layers: Sequence[_Layer], sandbox: dict[str, object], home: Path | None) -> dict[str, object]:
+    for index, (path, (gap, facts)) in enumerate(reversed(layers)):
+        if gap or path is None:
+            return _unknown(gap or "not-looked-at")
         for fact in facts:
             if fact.path[0] != "approval_policy":
                 continue
@@ -102,6 +104,8 @@ def _configured_mode(
             basis = "vendor-documentation" if _vendor_inferred_bypass(fact.value, sandbox["value"]) else "settings-file"
             answer = _answer(mode, "likely", basis, missing={"not-looked-at", "held-in-vendor-account"})
             answer["determined_by"] = "managed-settings" if index == 0 else "settings-file"
+            answer.update((key, value) for key, value in sandbox.items() if key == "evidence")
+            _add_evidence(answer, [(path, fact.line, None)], home)
             return answer
     return _unknown("cannot-be-known-from-disk")
 
@@ -226,6 +230,7 @@ def read_codex(
     profile: Path | None = None,
     trusted_projects: Sequence[Path] | None = None,
     sessions: Sequence[Path] | None = None,
+    home: Path | None = None,
 ) -> dict[str, dict[str, object]]:
     """Return Codex-family settings and attributable session answers from caller-selected paths."""
     if agent.id not in _IDS:
@@ -273,9 +278,16 @@ def read_codex(
     )
     evidence = _session_evidence(agent.id, sessions)
     strength = "exact" if agent.id == "codex-cli" else "likely"
-    layers = (system_layer, user_layer, profile_layer, *projects, legacy)
-    sandbox = _sandbox(layers)
-    starting = _configured_mode(layers, sandbox)
+    known_home = home or (_settings_home(user, Path(".codex/config.toml")) if user is not None else None)
+    layers = (
+        (system, system_layer),
+        (user, user_layer),
+        (profile, profile_layer),
+        *zip(trusted_projects or (), projects, strict=True),
+        (legacy_managed, legacy),
+    )
+    sandbox = _sandbox(layers, known_home)
+    starting = _configured_mode(layers, sandbox, known_home)
     if evidence.used or (sessions is not None and starting["value"] is None and evidence.gaps):
         starting = _observed_mode(
             evidence.modes, evidence.gaps | evidence.mode_gaps, strength, evidence.vendor_inferred_bypass
