@@ -377,3 +377,33 @@ def test_machine_view_carries_partial_sessions_with_entries_into_what_is_in_forc
     view = _agent_view(item)
     assert "(partial: could not be read" in view["agents"][0]["without_asking"]
     assert view["counts"]["act_without_asking"]["unknown"] == 1
+
+
+# --- Codex's P2 on 0fdffca: an invalid count is unknown, never zero.
+@pytest.mark.unhappy
+@pytest.mark.parametrize("count", ["2", True, -1, None, 1.5])
+def test_machine_view_counts_an_invalid_credential_count_as_unknown(count: object) -> None:
+    """The kind is still named, valid sibling counts are kept, and the bad count is in the unknown part."""
+    item = spec.example(1)
+    item["credentials"]["in_reach"] = {
+        "value": [
+            {"kind": "ssh-private-key", "count": count, "protection": "no-passphrase"},
+            {"kind": "netrc-entry", "count": 2, "protection": "plain-file"},
+        ],
+        "strength": "exact",
+        "basis": ["file-metadata"],
+    }
+    view = _agent_view(item)
+    assert view["agents"][0]["credentials"].startswith("SSH private key, Netrc entry")
+    counts = view["counts"]["credentials_in_reach"]
+    assert counts["text"] == "2, and 1 unknown" and "invalid value" in counts["reasons"]
+
+
+@pytest.mark.unhappy
+def test_machine_view_qualifies_the_checked_total_when_the_not_found_list_is_partial(tmp_path: Path) -> None:
+    """A partial not-installed list leaves the headline total qualified with its reasons, never bare."""
+    scan = spec.example(7)
+    scan["not_installed"]["coverage"] = "partial"
+    scan["not_installed"]["missing"] = ["not-looked-at"]
+    view = _view(tmp_path, [scan, *(spec.example(number) for number in range(1, 7))])
+    assert view["checked"]["products"] == "Checked for 9 known AI products (partial: not looked at in this version)"
