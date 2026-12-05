@@ -529,7 +529,7 @@ def test_read_jsonl_file_recovering_and_skip_to_newline_enforce_cap_and_types(tm
 
 
 @pytest.mark.happy
-def test_JsonStream_match_string_prefixes_hash_string_and_read_iso_date() -> None:
+def test_JsonStream_match_string_prefixes_hash_string_and_read_iso_date_and_read_iso_timestamp() -> None:
     prefixes = ("mcp__",)
     exact = ("Bash", "mcp__exact")
     s1 = JsonStream(io.BytesIO(b'"mcp__secret_srv__secret_tool"'))
@@ -558,13 +558,28 @@ def test_JsonStream_match_string_prefixes_hash_string_and_read_iso_date() -> Non
         assert s.read_iso_date() == expected
         s.finish()
 
+    ts_cases = [
+        (b'"2026-12-04T18:10:00Z"', "2026-12-04T18:10:00Z"),
+        (b'"2026-12-04T18:10:00.123456Z"', "2026-12-04T18:10:00Z"),
+        (b'"2026-12-03t23:30:00-08:00"', "2026-12-04T07:30:00Z"),
+        (b'"2026-12-03 01:00:00+09:00"', "2026-12-02T16:00:00Z"),
+        (b'"2026-12-03T00:00:00z"', "2026-12-03T00:00:00Z"),
+        (b'"2026-12-03T00:00:00.5+00:00"', "2026-12-03T00:00:00Z"),
+    ]
+    for raw, expected in ts_cases:
+        s = JsonStream(io.BytesIO(raw))
+        assert s.read_iso_timestamp() == expected
+        s.finish()
+
 
 @pytest.mark.unhappy
-def test_JsonStream_hash_string_and_read_iso_date_errors() -> None:
+def test_JsonStream_hash_string_and_read_iso_date_and_read_iso_timestamp_errors() -> None:
     with pytest.raises(BadJson):
         JsonStream(io.BytesIO(b"123")).hash_string()
     with pytest.raises(BadJson):
         JsonStream(io.BytesIO(b"123")).read_iso_date()
+    with pytest.raises(BadJson):
+        JsonStream(io.BytesIO(b"123")).read_iso_timestamp()
     with pytest.raises(BadJson):
         JsonStream(io.BytesIO(b'"mcp__\xff"')).match_string((), prefixes=("mcp__",))
 
@@ -592,6 +607,9 @@ def test_JsonStream_hash_string_and_read_iso_date_errors() -> None:
         s = JsonStream(io.BytesIO(raw))
         assert s.read_iso_date() is None
         s.finish()
+        s2 = JsonStream(io.BytesIO(raw))
+        assert s2.read_iso_timestamp() is None
+        s2.finish()
 
 
 @pytest.mark.happy
