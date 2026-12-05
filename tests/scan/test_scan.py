@@ -620,3 +620,13 @@ def test_write_scan_writes_widest_in_force_unknown_when_the_settings_fail(
     machine, _program = _plant(tmp_path)
     widest = _item(_scan(tmp_path, machine), "claude-code")["permissions"]["agent"]["widest_in_force"]
     assert widest == {"value": None, "strength": "unknown", "reason": "unreadable"}
+
+
+# --- Antigravity's request: the always-written last-active field is run.last_active_at (record format, UTC).
+@pytest.mark.happy
+def test_write_scan_always_writes_the_last_active_time_not_the_date(tmp_path: Path) -> None:
+    """Every agent record carries run.last_active_at; the scan no longer adds the older date-only field itself."""
+    assert "run.last_active_at" in scan.ALWAYS_WRITTEN_AGENT
+    assert "run.last_active_on" not in scan.ALWAYS_WRITTEN_AGENT
+    machine, _program = _plant(tmp_path)
+    assert "last_active_at" in _item(_scan(tmp_path, machine), "claude-code")["run"]
