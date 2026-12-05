@@ -131,7 +131,7 @@ def test_permission_evidence_never_exposes_unmapped_home_or_encoded_paths(tmp_pa
     from vigil.readers._common import _add_evidence
 
     answer = {"value": "on", "strength": "exact"}
-    paths = (Path("/Users/fixture/settings.json"), tmp_path / "-Users-fixture-project/settings.json")
+    paths = (Path("/var/root/settings.json"), tmp_path / "-Users-fixture-project/settings.json")
     _add_evidence(answer, ((path, 2, None) for path in paths), home=None)
     assert answer == {"value": "on", "strength": "exact", "coverage": "partial", "missing": ["not-looked-at"]}
 

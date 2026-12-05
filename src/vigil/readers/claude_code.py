@@ -11,8 +11,8 @@ Documented file locations (Anthropic Claude Code documentation, docs/claims.md K
   merged with non-hidden `*.json` drop-ins in `managed-settings.d/` in alphabetical order.
 
 Project folders are supplied by the caller rather than discovered from the home folder,
-and are labelled `p1`, `p2`, ... in the order supplied by the caller; paths, rule text,
-and file values are never returned or logged (INV-A).
+and are labelled `p1`, `p2`, ... in the order supplied by the caller. Settings paths
+appear only in evidence. Rule text and file values are never returned or logged (INV-A).
 """
 
 from __future__ import annotations
