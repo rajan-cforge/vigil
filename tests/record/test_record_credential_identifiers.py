@@ -84,6 +84,11 @@ BAD = [
     ("a token as an account", _with(2, [{"account": "ghp_" + "a1B2" * 9, "host": "github.com"}])),
     ("a long opaque string as a profile", _with(0, [{"profile": "Q2hlY2tPdXRUaGlzVmVyeUxvbmdTZWNyZXRUb2tlbg=="}])),
     ("a host with a space", _with(2, [{"account": "example-dev", "host": "git hub.com"}])),
+    (
+        "an opaque string as a host",
+        _with(2, [{"account": "example-dev", "host": "Q2hlY2tPdXRUaGlzVmVyeUxvbmdTZWNyZXQ"}]),
+    ),
+    ("a host label over 63 characters", _with(2, [{"account": "example-dev", "host": "a-" * 32 + "b.example.com"}])),
     ("more identifiers than the count", _with(1, [{"fingerprint": FINGERPRINT}, {"fingerprint": FINGERPRINT}])),
     ("identifiers that are not a list", _with(1, {"fingerprint": FINGERPRINT})),
     ("an identifier that is not a map", _with(1, ["SHA256"])),
