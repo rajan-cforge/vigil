@@ -13,6 +13,7 @@ from vigil.readers._toml_stream import _Fact, scan_toml
 from vigil.readers.claude_code_transcripts import _build_credentials_used
 from vigil.readers.codex._activity import _window
 from vigil.readers.codex._modes import _APPROVALS, _starting_mode, _vendor_inferred_bypass
+from vigil.readers.codex._rules import _read_rules
 from vigil.readers.codex._sessions import _Evidence, _session_evidence
 from vigil.registry import Agent
 
@@ -25,6 +26,7 @@ _FIELDS = {
     ("default_permissions",): frozenset(_PROFILES),
     ("approval_policy",): frozenset(_APPROVALS),
     ("approval_policy", "granular"): frozenset(),
+    ("profile",): frozenset(),
     ("projects",): frozenset(),
     ("projects", "*"): frozenset(),
     ("projects", "*", "trust_level"): frozenset({"trusted", "untrusted"}),
@@ -109,7 +111,10 @@ def _sandbox(layers: Sequence[_Layer], home: Path | None) -> dict[str, object]:
             answer = _answer(values[fact.value], "likely", missing={"not-looked-at", "held-in-vendor-account"})
             _add_evidence(answer, [(path, fact.line, None)], home)
             return answer
-    return _unknown("cannot-be-known-from-disk")
+    # FX10 uses the wider documented sandbox default when the local settings omit it.
+    return _answer(
+        "workspace-write", "likely", "vendor-documentation", missing={"not-looked-at", "held-in-vendor-account"}
+    )
 
 
 def _configured_mode(layers: Sequence[_Layer], sandbox: dict[str, object], home: Path | None) -> dict[str, object]:
@@ -128,13 +133,27 @@ def _configured_mode(layers: Sequence[_Layer], sandbox: dict[str, object], home:
             mode = _starting_mode(fact.value, sandbox["value"])
             if mode is None:
                 return _unknown("cannot-be-known-from-disk")
-            basis = "vendor-documentation" if _vendor_inferred_bypass(fact.value, sandbox["value"]) else "settings-file"
+            inferred = sandbox["basis"] == ["vendor-documentation"] or _vendor_inferred_bypass(
+                fact.value, sandbox["value"]
+            )
+            basis = "vendor-documentation" if inferred else "settings-file"
             answer = _answer(mode, "likely", basis, missing={"not-looked-at", "held-in-vendor-account"})
             answer["determined_by"] = "managed-settings" if index == 0 else "settings-file"
             answer.update((key, value) for key, value in sandbox.items() if key == "evidence")
             _add_evidence(answer, [(path, fact.line, None)], home)
             return answer
-    return _unknown("cannot-be-known-from-disk")
+    if sandbox["value"] is None:
+        return _unknown(sandbox["reason"])
+    # FX10 supplies the absent approval policy; X20 maps it with the resolved sandbox.
+    answer = _answer(
+        _starting_mode("on-request", sandbox["value"]),  # always mapped for a known sandbox
+        "likely",
+        "vendor-documentation",
+        missing={"not-looked-at", "held-in-vendor-account"},
+    )
+    answer["determined_by"] = "built-in-default-for-version"
+    answer.update((key, value) for key, value in sandbox.items() if key == "evidence")
+    return answer
 
 
 def _observed_mode(modes: set[str], gaps: set[str], strength: str, vendor_inferred_bypass: bool) -> dict[str, object]:
@@ -308,11 +327,22 @@ def read_codex(
     evidence = _session_evidence(agent.id, sessions, _window(observed_at))
     evidence.activity.gaps.update(session_missing)
     strength = "exact" if agent.id == "codex-cli" else "likely"
+    # No selected profile in the readable supplied config is different from an unscanned selected profile.
+    main_layers = (system_layer, user_layer, *projects, legacy)
+    profile_layers = ((profile, profile_layer),)
+    if profile is None:
+        selected = next(
+            (fact for _, facts in reversed(main_layers) for fact in facts if fact.path == ("profile",)), None
+        )
+        if selected is None:
+            profile_layers = ()
+        elif selected.form != "string":
+            profile_layers = ((None, ("unreadable", ())),)
     known_home = home or (_settings_home(user, Path(".codex/config.toml")) if user is not None else None)
     layers = (
         (system, system_layer),
         (user, user_layer),
-        (profile, profile_layer),
+        *profile_layers,
         *zip(trusted_projects or (), projects, strict=True),
         (legacy_managed, legacy),
     )
@@ -329,9 +359,12 @@ def read_codex(
         sandbox = _answer(mode, strength, "transcript", missing=evidence.gaps)
     elif sessions is not None and evidence.gaps and sandbox["value"] is not None:
         sandbox["missing"] = sorted(set(sandbox["missing"]) | evidence.gaps)
+    rule_sets, widest = _read_rules(user, system, legacy_managed, profile, trusted_projects or ())
     return {
         **_activity_answers(evidence, strength),
         "permissions.agent.sandbox": sandbox,
+        "permissions.agent.rule_sets": rule_sets,
+        "permissions.agent.widest_configured": widest,
         "permissions.agent.starting_mode": starting,
         "permissions.agent.managed_settings": management,
         "permissions.agent.bypass_available": (

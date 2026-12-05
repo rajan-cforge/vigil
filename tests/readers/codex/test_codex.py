@@ -121,7 +121,7 @@ def test_read_codex_distinguishes_absence_and_unscanned_layers(tmp_path):
     unknown = read_codex(_agent())
     assert absent["connections.tool_servers"]["reason"] == "held-in-vendor-account"
     assert absent["permissions.agent.trusted_projects"]["value"] == 0
-    assert absent["permissions.agent.sandbox"]["reason"] == "cannot-be-known-from-disk"
+    assert absent["permissions.agent.sandbox"]["basis"] == ["vendor-documentation"]
     assert unknown["permissions.agent.trusted_projects"]["reason"] == "not-looked-at"
     assert unknown["permissions.agent.managed_settings"]["reason"] == "not-looked-at"
 
@@ -764,6 +764,247 @@ def test_read_codex_keeps_long_descriptive_tool_server_names(tmp_path):
     config = _file(tmp_path, "config", f'[mcp_servers.{name}]\ncommand = "fixture"\n')
     answer = read_codex(_agent(), **_settings(tmp_path, user=config))["connections.tool_servers"]
     assert [server["name"] for server in answer["value"]] == [name]
+
+
+@pytest.mark.happy
+@pytest.mark.parametrize("agent_id", ["codex-cli", "chatgpt-desktop"])
+def test_read_codex_reports_rules_for_both_agents(tmp_path, agent_id):
+    user = _file(tmp_path, "config.toml", "")
+    rules = tmp_path / "rules"
+    rules.mkdir()
+    _file(
+        rules,
+        "default.rules",
+        """# synthetic policy
+prefix_rule(
+    pattern = [["bash", "zsh"], "-c"],
+    justification = "invented-private-annotation",
+)
+prefix_rule(pattern = ['git', 'invented-private-argument'], decision = 'prompt')
+prefix_rule(pattern = ["curl"], decision = "forbidden")
+""",
+    )
+    answers = read_codex(_agent(agent_id), **_settings(tmp_path, user=user))
+    inventory = answers["permissions.agent.rule_sets"]
+    assert inventory["value"] == [
+        {
+            "scope": "user",
+            "allow": 1,
+            "ask": 1,
+            "deny": 1,
+            "groups": {"unrestricted-shell": 1},
+            "default_mode": "not-set",
+        }
+    ]
+    assert answers["permissions.agent.widest_configured"]["value"] == "unrestricted-shell"
+    assert "invented-private" not in repr(answers)
+    assert inventory["coverage"] == "partial"
+    assert "not-looked-at" in inventory["missing"]
+
+
+@pytest.mark.happy
+@pytest.mark.parametrize("agent_id", ["codex-cli", "chatgpt-desktop"])
+def test_read_codex_uses_fx10_worst_case_defaults(tmp_path, agent_id):
+    empty = _file(tmp_path, "empty.toml", "")
+    answers = read_codex(_agent(agent_id), **_settings(tmp_path, user=empty, profile=None))
+    sandbox = answers["permissions.agent.sandbox"]
+    assert sandbox["value"] == "workspace-write"
+    assert sandbox["strength"] == "likely"
+    assert sandbox["basis"] == ["vendor-documentation"]
+    starting = answers["permissions.agent.starting_mode"]
+    assert starting["value"] == "auto"
+    assert starting["basis"] == ["vendor-documentation"]
+    assert starting["determined_by"] == "built-in-default-for-version"
+    assert starting["coverage"] == "partial"
+    configured = _file(tmp_path, "configured.toml", 'sandbox_mode = "read-only"')
+    starting = read_codex(_agent(), **_settings(tmp_path, user=configured))["permissions.agent.starting_mode"]
+    assert starting["value"] == "manual"
+    assert starting["basis"] == ["vendor-documentation"]
+
+
+@pytest.mark.unhappy
+@pytest.mark.parametrize(
+    ("text", "reason"),
+    [
+        ('prefix_rule(pattern = ["bash"], decision = true)', "unreadable"),
+        ("prefix_rule(pattern = [", "unreadable"),
+        ('prefix_rule(pattern = [[["bash"]]])', "unreadable"),
+        ('load("invented-private-module", "invented-private-function")', "not-looked-at"),
+    ],
+)
+def test_read_codex_marks_unparsed_rule_files_without_disclosing_contents(tmp_path, text, reason):
+    rules = tmp_path / "rules"
+    rules.mkdir()
+    _file(rules, "default.rules", text)
+    answers = read_codex(_agent(), **_settings(tmp_path))
+    for field in ("rule_sets", "widest_configured"):
+        assert answers[f"permissions.agent.{field}"]["reason"] == reason
+    assert "invented-private" not in repr(answers)
+
+
+@pytest.mark.unhappy
+@pytest.mark.parametrize(("profile", "reason"), [('"fixture-profile"', "not-looked-at"), ("false", "unreadable")])
+def test_read_codex_does_not_apply_fx10_over_an_unscanned_or_invalid_profile(tmp_path, profile, reason):
+    user = _file(tmp_path, "config.toml", f"profile = {profile}")
+    answers = read_codex(_agent(), **_settings(tmp_path, user=user, profile=None))
+    assert answers["permissions.agent.sandbox"]["reason"] == reason
+    assert answers["permissions.agent.starting_mode"]["reason"] == reason
+    assert "fixture-profile" not in repr(answers)
+
+
+@pytest.mark.happy
+def test_read_codex_counts_project_rules_and_checks_literal_examples(tmp_path):
+    project = tmp_path / "fixture-project"
+    project.mkdir()
+    rules = project / "rules"
+    rules.mkdir()
+    _file(rules, "ignore.txt", "not a rule file")
+    _file(
+        rules,
+        "project.rules",
+        'prefix_rule(pattern=["git", ["show", "log"]], match=["git show", ["git", "log"]], '
+        'not_match=["git", "git status"])',
+    )
+    answers = read_codex(_agent(), **_settings(tmp_path, trusted_projects=(project / "config.toml",)))
+    assert answers["permissions.agent.rule_sets"]["value"] == [
+        {
+            "scope": "project",
+            "project": "p1",
+            "allow": 1,
+            "ask": 0,
+            "deny": 0,
+            "groups": {"narrow": 1},
+            "default_mode": "not-set",
+        }
+    ]
+    assert answers["permissions.agent.widest_configured"]["value"] == "narrow-rules-only"
+    assert "fixture-project" not in repr(answers)
+
+
+@pytest.mark.unhappy
+@pytest.mark.parametrize(
+    ("text", "reason"),
+    [
+        ('prefix_rule(pattern = [], decision = "allow")', "unreadable"),
+        ('prefix_rule(pattern = [[""]])', "not-looked-at"),
+        ("prefix_rule(pattern = [[]])", "unreadable"),
+        ('prefix_rule(pattern = ["git"], decision = "fixture")', "unreadable"),
+        ('prefix_rule(pattern = ["git"], different = "fixture")', "not-looked-at"),
+        ('prefix_rule(pattern = ["git"], pattern = ["git"])', "unreadable"),
+        ('prefix_rule(pattern = ["git"] decision = "allow")', "unreadable"),
+        ('prefix_rule(pattern = ["git"])prefix_rule(pattern = ["curl"])', "unreadable"),
+        ('prefix_rule(pattern = ["git"], justification = "")', "unreadable"),
+        ('prefix_rule(pattern = ["git"], match = ["curl"])', "unreadable"),
+        ('prefix_rule(pattern = ["git"], match = [""])', "not-looked-at"),
+        ('prefix_rule(pattern = ["git"], match = [["git", "two words"]])', "not-looked-at"),
+        ('prefix_rule(pattern = ["fixture\\n"])', "not-looked-at"),
+        ("prefix_rule(pattern = [" + '["git", "bash"],' * 8 + "])", "not-looked-at"),
+        ("prefix_rule(pattern = [" + '"git",' * 33 + "])", "not-looked-at"),
+    ],
+)
+def test_read_codex_records_bad_rule_shapes_alongside_good_files(tmp_path, text, reason):
+    rules = tmp_path / "rules"
+    rules.mkdir()
+    _file(rules, "good.rules", 'prefix_rule(pattern=["git"])')
+    _file(rules, "bad.rules", text)
+    answer = read_codex(_agent(), **_settings(tmp_path))["permissions.agent.rule_sets"]
+    assert answer["value"][0]["allow"] == 1
+    assert answer["value"][0]["groups"] == {"runs-other-commands": 1}
+    assert reason in answer["missing"]
+
+
+@pytest.mark.unhappy
+def test_read_codex_leaves_widest_unknown_if_only_a_prompt_rule_was_read(tmp_path):
+    rules = tmp_path / "rules"
+    rules.mkdir()
+    _file(rules, "default.rules", 'prefix_rule(pattern=["git"], decision="prompt")')
+    answers = read_codex(_agent(), **_settings(tmp_path))
+    assert answers["permissions.agent.rule_sets"]["value"][0]["ask"] == 1
+    assert answers["permissions.agent.widest_configured"]["reason"] == "not-looked-at"
+
+
+@pytest.mark.happy
+def test_read_codex_rule_answers_pass_the_record_writer(tmp_path):
+    from tests.record.test_record_write import _agent as example_agent
+    from tests.record.test_record_write import _lines, _machine, _scan_fields
+    from vigil.record import write_record
+
+    rules = tmp_path / "rules"
+    rules.mkdir()
+    _file(rules, "default.rules", 'prefix_rule(pattern=["bash", "-c"], justification="invented-private-rule-value")')
+    answers = read_codex(_agent(), **_settings(tmp_path))
+    uid, entry, fields = example_agent(1)
+    fields["run.instances"] = {"value": None, "strength": "unknown", "reason": "not-looked-at"}
+    for field in ("rule_sets", "widest_configured"):
+        path = f"permissions.agent.{field}"
+        fields[path] = answers[path]
+    path = write_record(_machine((uid, entry, fields)), _scan_fields(), {uid: fields}, tmp_path)
+    scan, record = _lines(path)
+    assert scan["item_refused"] == []
+    assert record["permissions"]["agent"]["widest_configured"]["value"] == "unrestricted-shell"
+    assert "invented-private-rule-value" not in repr(record)
+
+
+@pytest.mark.unhappy
+@pytest.mark.parametrize(
+    "case",
+    [
+        "symlink-folder",
+        "symlink-file",
+        "non-folder",
+        "non-file",
+        "invalid-utf8",
+        "nul",
+        "oversized",
+        "growth",
+        "entry-cap",
+        "listing-failure",
+    ],
+)
+def test_read_codex_records_rule_io_gaps_without_reading_other_files(tmp_path, monkeypatch, case):
+    from types import SimpleNamespace
+
+    from vigil.readers.codex import _rules as module
+
+    rules = tmp_path / "rules"
+    target = tmp_path / "never-read"
+    target.write_text("invented-private-location", encoding="utf-8")
+    reason = "unreadable"
+    if case == "symlink-folder":
+        rules.symlink_to(tmp_path / "nonexistent")
+    elif case == "non-folder":
+        rules.write_text("", encoding="utf-8")
+    else:
+        rules.mkdir()
+        path = rules / "fixture.rules"
+        if case == "symlink-file":
+            path.symlink_to(target)
+        elif case == "non-file":
+            path.mkdir()
+        elif case == "invalid-utf8":
+            path.write_bytes(b"\xff")
+        elif case == "nul":
+            path.write_bytes(b"\0")
+        elif case in ("oversized", "growth"):
+            path.write_bytes(b" " * 9)
+            monkeypatch.setattr(module, "_MAX_BYTES", 8)
+            if case == "growth":
+                fstat = module.os.fstat
+                monkeypatch.setattr(
+                    module.os, "fstat", lambda fd: SimpleNamespace(st_mode=fstat(fd).st_mode, st_size=0)
+                )
+        elif case == "entry-cap":
+            path.write_text("", encoding="utf-8")
+            monkeypatch.setattr(module, "_MAX_ENTRIES", 0)
+            reason = "not-looked-at"
+        else:
+
+            def fail(_fd):
+                raise PermissionError("invented-private-location")
+
+            monkeypatch.setattr(module.os, "scandir", fail)
+    answer = read_codex(_agent(), **_settings(tmp_path))["permissions.agent.rule_sets"]
+    assert answer == {"value": None, "strength": "unknown", "reason": reason}
 
 
 @pytest.mark.happy
