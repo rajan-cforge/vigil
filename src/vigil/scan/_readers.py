@@ -55,6 +55,7 @@ _CODEX_FIELDS += (
     "permissions.agent.widest_configured",
     "permissions.agent.starting_mode",
 )
+_CODEX_FIELDS += ("activity.active_days", "activity.tool_uses", "run.last_active_at", "credentials.used")
 _GROK_PERM_FIELDS = (
     "permissions.agent.managed_settings",
     "permissions.agent.starting_mode",
@@ -178,6 +179,24 @@ def _checked(answer: object) -> object:
     return {**answer, "value": entries, "coverage": "partial", "missing": sorted({*missing, "unreadable"})}
 
 
+def _codex_sessions(home: Path) -> tuple[list[Path] | None, list[str]]:
+    """Codex's session files in sessions/ and archived_sessions/ (claims X15), and the listing gaps: a folder that
+    cannot be listed is unreadable, a list cut at the cap is not looked at in full. None when neither was listed."""
+    found: list[Path] = []
+    missing: set[str] = set()
+    listed = False
+    for folder in ("sessions", "archived_sessions"):
+        files = _files(home / ".codex" / folder, ".jsonl")
+        if files is None:
+            missing.add("unreadable")
+            continue
+        listed = True
+        if len(files) >= FILE_LIST_LIMIT:
+            missing.add("not-looked-at")
+        found += files
+    return (found if listed else None), sorted(missing)
+
+
 def product_answers(agent: Agent, machine: Mapping, roots: Roots, readers: dict) -> dict[str, object]:
     """The answers of every reader for one installed product other than Claude Code's rules."""
     home, now = roots.home, machine.get("now")
@@ -218,7 +237,7 @@ def product_answers(agent: Agent, machine: Mapping, roots: Roots, readers: dict)
     if agent.id in ("codex-cli", "chatgpt-desktop"):
         paths = {key: machine.get(f"codex_{key}") for key in ("system_config", "requirements", "legacy_managed")}
         paths = {key: path if isinstance(path, Path) else None for key, path in paths.items()}
-        sessions = _files(home / ".codex" / "sessions", ".jsonl")
+        sessions, session_missing = _codex_sessions(home)
         # Only folders the caller knows Codex trusts (claims X6): with none given, projects stay not looked at.
         trusted = machine.get("codex_trusted_projects")
         projects = (
@@ -232,6 +251,8 @@ def product_answers(agent: Agent, machine: Mapping, roots: Roots, readers: dict)
             legacy_managed=paths["legacy_managed"],
             trusted_projects=projects,
             sessions=sessions,
+            observed_at=observed,
+            session_missing=session_missing,
         )
         answers = _call(readers, "agent-settings", _CODEX_FIELDS, codex)
         # The install-wide answer from Codex's own mode (X20, FX10) and rules (X17).
