@@ -28,9 +28,10 @@ from vigil.readers.claude_code_modes import default_claude_code_mode_paths, read
 from vigil.readers.claude_code_transcripts import default_claude_code_transcripts_dir, read_claude_code_transcripts
 from vigil.readers.codex import read_codex
 from vigil.readers.credentials import read_agent_login_in_reach, read_developer_credentials_in_reach
-from vigil.readers.credentials.ssh import read_ssh_credentials_in_reach
+from vigil.readers.credentials.identifiers import read_identified_credentials_in_reach
 from vigil.readers.grok_build_permissions import default_grok_build_permission_paths, read_grok_build_permissions
 from vigil.record import install_widest_in_force
+from vigil.record.identifiers import identifier_problems
 from vigil.registry import KNOWN_AGENTS, Agent
 
 FILE_LIST_LIMIT = 10_000
@@ -128,7 +129,7 @@ def _merged(answers: list[object]) -> dict[str, object]:
 
 def credentials_in_reach(roots: Roots, readers: dict) -> dict[str, object]:
     """Every documented agent login file (claims X14, G16): another agent's is in reach too; the developer credential
-    locations of #74; and SSH keys in ~/.ssh. One credentials.in_reach answer for every agent."""
+    locations and SSH keys in ~/.ssh with their identifiers (#89). One credentials.in_reach answer for every agent."""
     home = roots.home
     answers = []
     for entry in KNOWN_AGENTS:
@@ -136,10 +137,40 @@ def credentials_in_reach(roots: Roots, readers: dict) -> dict[str, object]:
         found = login.get(_IN_REACH)
         if not (isinstance(found, Mapping) and found.get("reason") == "no-reader"):
             answers.append(found)  # A product with no documented login file has nothing to count.
-    developer = _call(readers, _CRED, (_IN_REACH,), lambda: read_developer_credentials_in_reach(home))
     keys = _files(home / ".ssh", "")
-    ssh = _call(readers, _CRED, (_IN_REACH,), lambda: read_ssh_credentials_in_reach(keys))
-    return {_IN_REACH: _merged([*answers, developer.get(_IN_REACH), ssh.get(_IN_REACH)])}
+    identified = _call(readers, _CRED, (_IN_REACH,), lambda: read_identified_credentials_in_reach(home, ssh_paths=keys))
+    found = _checked(identified.get(_IN_REACH))
+    developer = _call(readers, _CRED, (_IN_REACH,), lambda: read_developer_credentials_in_reach(home))
+    located = _not_identified(developer.get(_IN_REACH), found)
+    # Web sessions and project env files have no inventory yet: the answer keeps that gap.
+    return {_IN_REACH: _merged([*answers, found, located, _unknown("no-reader")])}
+
+
+def _not_identified(located: object, identified: object) -> object:
+    """The metadata inventory's entries for kinds the identifier reader found none of: a file it could not parse is
+    still a credential in reach, counted once and never left out."""
+    if not isinstance(located, Mapping) or not isinstance(located.get("value"), list):
+        return located
+    named = identified.get("value") if isinstance(identified, Mapping) else None
+    kinds = {entry.get("kind") for entry in named if isinstance(entry, Mapping)} if isinstance(named, list) else set()
+    kept = [entry for entry in located["value"] if not (isinstance(entry, Mapping) and entry.get("kind") in kinds)]
+    return {**located, "value": kept}
+
+
+def _checked(answer: object) -> object:
+    """An identifier the record's validator would refuse is left out, with an unreadable gap, so one bad name never
+    costs the agent its whole line; the entry and its count stay."""
+    if not isinstance(answer, Mapping) or not isinstance(answer.get("value"), list):
+        return answer
+    entries, dropped = [], False
+    for entry in answer["value"]:
+        if isinstance(entry, Mapping) and identifier_problems(entry):
+            entry, dropped = {key: value for key, value in entry.items() if key != "identifiers"}, True
+        entries.append(entry)
+    if not dropped:
+        return answer
+    missing = answer.get("missing") if isinstance(answer.get("missing"), list) else []
+    return {**answer, "value": entries, "coverage": "partial", "missing": sorted({*missing, "unreadable"})}
 
 
 def product_answers(agent: Agent, machine: Mapping, roots: Roots, readers: dict) -> dict[str, object]:
