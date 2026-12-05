@@ -97,6 +97,7 @@ client_secret = {secrets[2]}
         ("not an ini file", ([], True)),
         ("[core]\naccount=not-an-email", ([], True)),
         ("[core]\nproject=fixture", ([], False)),
+        ("[core]\naccount=a@fixture.invalid", ([{"account": "a@fixture.invalid"}], False)),
         ("[core]\naccount=a@fixture.invalid\nproject=bad/secret", ([{"account": "a@fixture.invalid"}], True)),
     ],
 )
@@ -104,3 +105,106 @@ def test_gcloud_identifiers_report_missing_or_malformed_config(source, expected)
     from vigil.readers.credentials._identifiers import _gcloud
 
     assert _gcloud(source) == expected
+
+
+@pytest.mark.happy
+def test_registry_identifiers_omit_auth_tokens_userinfo_passwords_and_paths():
+    from base64 import b64encode
+
+    from vigil.readers.credentials._identifiers import _docker, _npm, _pypi
+
+    secrets = ("fixture-docker-secret", "fixture-npm-token", "fixture-pypi-password", "fixture-url-password")
+    auth = b64encode(f"fixture-user:{secrets[0]}".encode()).decode()
+    docker = json.dumps({"auths": {"https://docker.example.invalid/v1": {"auth": auth}}})
+    npm = (
+        f"//npm.example.invalid/private/:_authToken={secrets[1]}\n//npm.example.invalid/private/:username=fixture-user"
+    )
+    pypi = (
+        "[publish]\n"
+        f"repository=https://fixture:{secrets[3]}@pypi.example.invalid/hidden\n"
+        f"username=fixture-user\npassword={secrets[2]}\n"
+    )
+    for reader, source, host in (
+        (_docker, docker, "docker.example.invalid"),
+        (_npm, npm, "npm.example.invalid"),
+        (_pypi, pypi, "pypi.example.invalid"),
+    ):
+        entries, gaps = reader(source)
+        assert entries == [{"host": host, "user": "fixture-user"}]
+        assert not gaps
+        record_projection = json.dumps(entries)
+        assert auth not in record_projection
+        assert all(secret not in record_projection for secret in secrets)
+
+
+@pytest.mark.unhappy
+def test_docker_identifiers_treat_external_store_and_wrong_types_as_gaps():
+    from vigil.readers.credentials._identifiers import _docker
+
+    entries, malformed = _docker(
+        json.dumps(
+            {
+                "credsStore": "fixture",
+                "auths": {
+                    "good.example.invalid": {"username": "fixture-user"},
+                    "bad.example.invalid": {"auth": "invented"},
+                    "helper.example.invalid": {},
+                    "wrong.example.invalid": [],
+                },
+            }
+        )
+    )
+    assert entries == [{"host": "good.example.invalid", "user": "fixture-user"}]
+    assert malformed
+    for wrong in ('{"auths":false}', "[]", "{invalid", "[" * 1500 + "]" * 1500):
+        assert _docker(wrong) == ([], True)
+
+
+@pytest.mark.unhappy
+def test_registry_identifiers_keep_only_hosts_when_account_is_unavailable():
+    from vigil.readers.credentials._identifiers import _npm, _pypi
+
+    assert _npm("//registry.npmjs.org/:_authToken=fixture-token") == ([{"host": "registry.npmjs.org"}], True)
+    assert _pypi("[pypi]\nusername=__token__\npassword=fixture-token") == ([{"host": "upload.pypi.org"}], True)
+    assert _npm("not a valid setting") == ([], True)
+    assert _pypi("[testing]\nusername=fixture-user\nrepository=bad host") == ([], True)
+
+
+@pytest.mark.happy
+def test_ssh_identifier_fingerprints_only_the_embedded_public_key():
+    from base64 import b64encode
+    from hashlib import sha256
+
+    from vigil.readers.credentials._identifiers import _openssh
+
+    def field(value):
+        return len(value).to_bytes(4, "big") + value
+
+    secret = b"invented-private-fixture"
+    public = field(b"ssh-ed25519") + field(bytes(range(32)))
+    raw = (
+        b"openssh-key-v1\x00"
+        + field(b"none")
+        + field(b"none")
+        + field(b"")
+        + (1).to_bytes(4, "big")
+        + field(public)
+        + field(secret)
+    )
+    source = "\n".join(
+        ("-----BEGIN OPENSSH PRIVATE KEY-----", b64encode(raw).decode(), "-----END OPENSSH PRIVATE KEY-----")
+    )
+    fingerprint = b64encode(sha256(public).digest()).decode().rstrip("=")
+    entries, malformed = _openssh(source, "id_fixture")
+    assert entries == [{"file_name": "id_fixture", "fingerprint": "SHA256:" + fingerprint}]
+    assert not malformed
+    assert secret.decode() not in json.dumps(entries)
+    assert b64encode(raw).decode() not in json.dumps(entries)
+
+
+@pytest.mark.unhappy
+@pytest.mark.parametrize("source", ["", "invalid", "-----BEGIN OPENSSH PRIVATE KEY-----\n%%%%"])
+def test_ssh_identifier_rejects_malformed_or_unsupported_envelopes(source):
+    from vigil.readers.credentials._identifiers import _openssh
+
+    assert _openssh(source, "id_fixture") == ([], True)
