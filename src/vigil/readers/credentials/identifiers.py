@@ -6,19 +6,21 @@ import errno
 import os
 import re
 import stat
+from collections import Counter
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import ExitStack, contextmanager
 from io import BytesIO
 from pathlib import Path
 
-from vigil.readers.credentials import _answer, _file_protection, _location, _metadata, _unknown
+from vigil.readers.credentials import _DEVELOPER_LOCATIONS, _answer, _file_protection, _location, _metadata, _unknown
 from vigil.readers.credentials._identifiers import _aws, _docker, _gcloud, _github, _kube, _npm, _openssh, _pypi
 from vigil.readers.credentials.ssh import _NON_KEYS, _protection
 
 _MAX_BYTES = 1024 * 1024
 _MAX_FILES = 128
 _FIELD = "credentials.in_reach"
-_GCLOUD_CONFIGS = Path(".config/gcloud/configurations")
+_GCLOUD_ROOT = Path(".config/gcloud")
+_GCLOUD_CONFIGS = _GCLOUD_ROOT / "configurations"
 _SETTINGS = (
     (".aws/credentials", "aws-long-lived-key", lambda source: _aws(source, config=False)),
     (".aws/config", "aws-sso-profile", lambda source: _aws(source, config=True)),
@@ -102,7 +104,7 @@ def _gcloud_paths(home: Path) -> tuple[tuple[Path, ...], str | None]:
 
 
 def _file_observations(
-    home: Path, location: Path, kind: str, select: _Select, gaps: set[str]
+    home: Path, location: Path, kind: str, select: _Select, gaps: set[str], represented: set[Path]
 ) -> Iterator[_Observation]:
     source, protection, gap = _read_text(home, location)
     if gap:
@@ -110,6 +112,8 @@ def _file_observations(
     if source is None:
         return
     entries, malformed = select(source)
+    if entries or not malformed:
+        represented.add(location)
     if malformed:
         gaps.add("unreadable")
     for entry in entries:
@@ -117,6 +121,34 @@ def _file_observations(
             yield "aws-long-lived-key", protection, entry
         else:
             yield kind, protection, entry
+
+
+def _unrepresented_locations(
+    home: Path, represented: set[Path], configs: tuple[Path, ...], gaps: set[str]
+) -> Counter[tuple[str, str | None]]:
+    locations = [(Path(relative), kind) for relative, kind in _DEVELOPER_LOCATIONS]
+    if configs:
+        locations = [(path, kind) for path, kind in locations if path != _GCLOUD_ROOT]
+        locations.extend((path, "gcloud-config") for path in configs)
+
+    identified_files: set[tuple[int, int]] = set()
+    candidates: dict[tuple[str, tuple[int, int]], str | None] = {}
+    for path, kind in locations:
+        metadata, gap = _location(home, str(path), directory=path == _GCLOUD_ROOT)
+        if gap:
+            gaps.add(gap)
+        if metadata is None:
+            continue
+        identity = (metadata.st_dev, metadata.st_ino)
+        if path in represented:
+            identified_files.add(identity)
+        else:
+            protection = None if kind == "gcloud-config" else _file_protection(metadata)
+            candidates[kind, identity] = protection
+
+    return Counter(
+        (kind, protection) for (kind, identity), protection in candidates.items() if identity not in identified_files
+    )
 
 
 def _ssh_observations(home: Path, paths: Sequence[Path] | None, gaps: set[str]) -> Iterator[_Observation]:
@@ -184,7 +216,7 @@ def _safe(entry: _Identity) -> _Identity:
 def read_identified_credentials_in_reach(
     home: Path | None, *, ssh_paths: Sequence[Path] | None = None
 ) -> dict[str, dict[str, object]]:
-    """Return the developer credential inventory with allowlisted non-secret identifiers."""
+    """Return credential identifiers and metadata for files they did not account for."""
     if home is None:
         return {_FIELD: _unknown("not-looked-at")}
     metadata, problem = _metadata(home, directory=True)
@@ -194,21 +226,18 @@ def read_identified_credentials_in_reach(
         return _answer([], "exact", set())
 
     gaps: set[str] = set()
+    represented: set[Path] = set()
     observations = [
         record
         for relative, kind, select in _SETTINGS
-        for record in _file_observations(home, Path(relative), kind, select, gaps)
+        for record in _file_observations(home, Path(relative), kind, select, gaps, represented)
     ]
     locations, gap = _gcloud_paths(home)
     if gap:
         gaps.add(gap)
     for location in locations:
-        observations.extend(_file_observations(home, location, "gcloud-config", _gcloud, gaps))
-    metadata, gap = _location(home, ".netrc", directory=False)
-    if gap:
-        gaps.add(gap)
-    if metadata is not None:
-        observations.append(("netrc-entry", _file_protection(metadata), {}))
+        observations.extend(_file_observations(home, location, "gcloud-config", _gcloud, gaps, represented))
+    fallback = _unrepresented_locations(home, represented, locations, gaps)
     observations.extend(_ssh_observations(home, ssh_paths, gaps))
 
     grouped: dict[tuple[str, str | None], dict[tuple[tuple[str, str], ...], _Identity]] = {}
@@ -222,10 +251,11 @@ def read_identified_credentials_in_reach(
         group.setdefault(tuple(sorted(raw.items())), entry)
 
     entries = []
-    for (kind, protection), identifiers in grouped.items():
+    for kind, protection in dict.fromkeys((*grouped, *fallback)):
+        identifiers = grouped.get((kind, protection), {})
         found: dict[str, object] = {
             "kind": kind,
-            "count": len(identifiers),
+            "count": len(identifiers) + fallback[kind, protection],
             "protection": protection or _unknown("cannot-be-known-from-disk"),
         }
         if names := [name for name in identifiers.values() if name]:
