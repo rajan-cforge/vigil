@@ -59,15 +59,16 @@ def test_install_widest_in_force_sets_aside_what_auto_mode_drops_for_certain(pro
 
 @pytest.mark.happy
 def test_install_widest_in_force_takes_the_widest_context_and_settings_precedence(product: Product) -> None:
-    """A project's local mode outranks the user's; managed outranks every other scope (claims K1)."""
+    """A project's local mode outranks the user's; managed outranks every other scope (claims K1). Auto is auto-mode
+    (owner, 2026-12-05)."""
     user = _set("user", {"unrestricted-shell": 1}, "auto")
-    assert _widest(product, _sets(user))["value"] == "no-allow-rules"
-    local = _set("local", {}, "manual", project="~/work/payments-api")
-    assert _widest(product, _sets(user, local))["value"] == "unrestricted-shell"
-    bypass = _set("project", {}, "bypass", project="~/work/payments-api")
-    assert _widest(product, _sets(user, bypass))["value"] == "bypass-mode"
-    managed = _set("managed", {}, "auto")
-    assert _widest(product, _sets(managed, user, bypass))["value"] == "no-allow-rules"
+    assert _widest(product, _sets(user))["value"] == "auto-mode"
+    plan = _set("user", {"unrestricted-shell": 1}, "plan")
+    local = _set("local", {}, "bypass", project="~/work/payments-api")
+    assert _widest(product, _sets(plan, local))["value"] == "bypass-mode"
+    managed = _set("managed", {}, "plan")
+    bypass = _set("user", {"unrestricted-shell": 1}, "bypass")
+    assert _widest(product, _sets(managed, bypass))["value"] == "unrestricted-shell"
 
 
 @pytest.mark.happy
@@ -293,7 +294,7 @@ def _mode(value: str) -> dict:
 
 @pytest.mark.happy
 @pytest.mark.parametrize(
-    ("mode", "value"), [("auto", "interpreter-or-shell"), ("manual", "interpreter-or-shell"), ("bypass", "bypass-mode")]
+    ("mode", "value"), [("auto", "auto-mode"), ("manual", "interpreter-or-shell"), ("bypass", "bypass-mode")]
 )
 def test_install_widest_in_force_takes_codexs_starting_mode_for_every_context(
     product: Product, mode: str, value: str

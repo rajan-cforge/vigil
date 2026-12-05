@@ -138,6 +138,8 @@ def _context_widest(sets: list[dict], default: str | None, ignored: bool = False
     mode = next((m for m in modes if isinstance(m, str) and m != "not-set"), default)
     if mode == "bypass":
         return "bypass-mode"
+    if mode == "auto":
+        return "auto-mode"  # a vendor classifier or sandbox decides, not the rules (owner, 2026-12-05)
     certain, _possible = DROPPED.get(str(mode), ((), ())) if drops else ((), ())
     counts, total = _counts(sets)
     low = sum(counts.get(group, 0) for group in certain)
@@ -239,7 +241,12 @@ def _instance(line: dict, instance: dict) -> list[str]:
         return problems
     if dropped.get("low") != dropped.get("high") and force.get("strength") != "likely":
         problems.append(f"{_I}.widest_in_force: likely when the dropped range is uncertain")
-    if force.get("value") != _widest(VOCABULARIES["widest_in_force"], counts, total - low, certain):
+    expected = (
+        "auto-mode"
+        if mode.get("value") == "auto"
+        else _widest(VOCABULARIES["widest_in_force"], counts, total - low, certain)
+    )
+    if force.get("value") != expected:
         problems.append(f"{_I}.widest_in_force: not the widest group that may still be in force")
     return problems
 
