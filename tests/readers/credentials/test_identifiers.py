@@ -208,3 +208,80 @@ def test_ssh_identifier_rejects_malformed_or_unsupported_envelopes(source):
     from vigil.readers.credentials._identifiers import _openssh
 
     assert _openssh(source, "id_fixture") == ([], True)
+
+
+@pytest.mark.happy
+def test_github_identifiers_select_host_and_current_and_saved_logins():
+    from vigil.readers.credentials._identifiers import _github
+
+    secrets = ("fixture-current-token", "fixture-saved-token")
+    source = f"""
+github.com:
+    user: fixture-main
+    oauth_token: {secrets[0]}
+    users:
+        fixture-main:
+            oauth_token: {secrets[0]}
+        'fixture-other':
+            oauth_token: {secrets[1]}
+"""
+    entries, malformed = _github(source)
+    assert not malformed
+    assert entries == [
+        {"host": "github.com", "login": "fixture-main"},
+        {"host": "github.com", "login": "fixture-other"},
+    ]
+    assert all(secret not in json.dumps(entries) for secret in secrets)
+
+
+@pytest.mark.unhappy
+@pytest.mark.parametrize(
+    "source",
+    [
+        "github.com: false",
+        "github.com:\n  user: [fixture-login]",
+        "github.com:\n  user: &not-supported fixture-login",
+        "github.com:\n  users:\n    false: {}",
+        "github.com:\n  user: fixture-a\n  user: fixture-b",
+    ],
+)
+def test_github_identifiers_reject_wrong_shapes(source):
+    from vigil.readers.credentials._identifiers import _github
+
+    assert _github(source) == ([], True)
+
+
+@pytest.mark.happy
+@pytest.mark.parametrize("indent", [0, 2])
+def test_kube_identifiers_read_cluster_and_context_without_auth_fields(indent):
+    from vigil.readers.credentials._identifiers import _kube
+
+    body = [
+        "- context:",
+        '    cluster: "fixture-cluster"',
+        "    user: fixture-user",
+        "  name: fixture-context",
+    ]
+    contexts = "\n".join(" " * indent + line for line in body)
+    secret = "fixture-kube-token"
+    source = f"apiVersion: v1\ncontexts:\n{contexts}\nusers:\n- name: fixture-user\n  user:\n    token: {secret}\n"
+    entries, malformed = _kube(source)
+    assert not malformed
+    assert entries == [{"cluster": "fixture-cluster", "context": "fixture-context"}]
+    assert secret not in json.dumps(entries)
+
+
+@pytest.mark.unhappy
+@pytest.mark.parametrize(
+    "source",
+    [
+        "contexts: false",
+        "contexts:\n- name: fixture\n  context:\n    cluster: null",
+        "contexts:\n- name: fixture\n  context: {cluster: fixture}",
+        "contexts:\n- name: fixture\n  context:\n    cluster: fixture\n    cluster: duplicate",
+    ],
+)
+def test_kube_identifiers_reject_malformed_contexts(source):
+    from vigil.readers.credentials._identifiers import _kube
+
+    assert _kube(source) == ([], True)
