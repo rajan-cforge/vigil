@@ -230,3 +230,30 @@ def test_documented_default_mode_of_antigravity_cli_with_no_version_is_auto() ->
     assert documented_default_mode("antigravity-cli", None) == "auto"
     assert documented_default_mode("antigravity-cli", "1.5.6") is None
     assert documented_default_mode("claude-code", None) is None
+
+
+# --- Claims R6: from Claude Code v2.1.257, auto and bypassPermissions set in project or local settings do not take
+# effect, and the session starts in Manual mode.
+@pytest.mark.unhappy
+@pytest.mark.parametrize("scope", ["project", "local"])
+def test_install_widest_in_force_ignores_a_project_bypass_or_auto_in_claude_code_from_v2_1_257(
+    product: Product, scope: str
+) -> None:
+    """A project or local bypass reads as Manual (nothing set aside); before v2.1.257, or with no version, it is
+    bypass, the worst case."""
+    widest = product.function("install_widest_in_force")
+    user = _set("user", SHELL_AND_NARROW, "manual")
+    project = _set(scope, {}, "bypass", project="~/work/payments-api")
+    assert widest(_sets(user, project), agent_id="claude-code", version="2.1.257")["value"] == "unrestricted-shell"
+    assert widest(_sets(user, project), agent_id="claude-code", version="2.1.256")["value"] == "bypass-mode"
+    assert widest(_sets(user, project), agent_id="claude-code", version=None)["value"] == "bypass-mode"
+    auto = _set(scope, {}, "auto", project="~/work/payments-api")
+    assert widest(_sets(user, auto), agent_id="claude-code", version="2.1.300")["value"] == "unrestricted-shell"
+
+
+@pytest.mark.happy
+def test_install_widest_in_force_keeps_a_user_bypass_in_claude_code(product: Product) -> None:
+    """Bypass in the user's settings still takes effect (claims R6 names only project and local)."""
+    widest = product.function("install_widest_in_force")
+    answer = widest(_sets(_set("user", {}, "bypass")), agent_id="claude-code", version="2.1.300")
+    assert answer["value"] == "bypass-mode"
