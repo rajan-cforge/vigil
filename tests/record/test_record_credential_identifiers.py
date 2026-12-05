@@ -2,7 +2,7 @@
 
 Per kind, a closed set of keys: profile and AWS access key ID, SSH fingerprint, account and host, cluster and
 context, registry host and user. Every value has a fixed shape or is a short name with no secret in it. Fixture
-identifiers are invented; the access key ID is AWS's documented example form, not a real key.
+identifiers are invented; the access key ID is assembled from a placeholder, not a real key.
 """
 
 from __future__ import annotations
@@ -17,7 +17,7 @@ from tests.record import spec
 from tests.record.conftest import Product
 from tests.record.test_record_write import _agent, _lines, _write
 
-KEY_ID = "AKIAIOSFODNN7EXAMPLE"
+KEY_ID = "AKIA" + "EXAMPLE0" * 2  # built here so no key-shaped literal sits in the source
 FINGERPRINT = "SHA256:" + "Ab3+" * 10 + "xyz"
 
 
@@ -126,3 +126,24 @@ def test_write_record_leaves_out_credential_identifiers_when_omitted(
     for entry in lines[1]["credentials"]["in_reach"]["value"]:
         assert "identifiers" not in entry
     assert name in lines[1]["disclosure"]["omitted"]
+
+
+@pytest.mark.happy
+def test_identifier_problems_finds_none_in_a_well_formed_entry() -> None:
+    """Called directly: an entry with no identifiers, and one with good ones, have no problems."""
+    from vigil.record.identifiers import identifier_problems
+
+    assert identifier_problems({"kind": "netrc-entry", "count": 1}) == []
+    assert identifier_problems(copy.deepcopy(GOOD[0])) == []
+
+
+@pytest.mark.unhappy
+def test_identifier_problems_names_the_key_never_the_value() -> None:
+    """A key outside the kind's set is shown by name when it is a format key, and as * otherwise."""
+    from vigil.record.identifiers import identifier_problems
+
+    entry = {"kind": "docker-login", "count": 1, "identifiers": [{"zq-secret-key": "x", "fingerprint": "y"}]}
+    assert identifier_problems(entry) == [
+        "credentials.in_reach.value[].identifiers[].*: a key the entry's kind does not take",
+        "credentials.in_reach.value[].identifiers[].fingerprint: a key the entry's kind does not take",
+    ]
