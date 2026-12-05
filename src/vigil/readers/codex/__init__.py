@@ -8,6 +8,7 @@ from pathlib import Path
 
 from vigil.readers._toml_stream import _Fact, scan_toml
 from vigil.readers.codex._modes import _APPROVALS, _starting_mode, _vendor_inferred_bypass
+from vigil.readers.codex._rules import _read_rules
 from vigil.readers.codex._sessions import _session_evidence
 from vigil.registry import Agent
 
@@ -20,6 +21,7 @@ _FIELDS = {
     ("default_permissions",): frozenset(_PROFILES),
     ("approval_policy",): frozenset(_APPROVALS),
     ("approval_policy", "granular"): frozenset(),
+    ("profile",): frozenset(),
     ("projects",): frozenset(),
     ("projects", "*"): frozenset(),
     ("projects", "*", "trust_level"): frozenset({"trusted", "untrusted"}),
@@ -78,7 +80,8 @@ def _sandbox(layers: Sequence[tuple[str | None, tuple[_Fact, ...]]]) -> dict[str
             if fact.value not in values:
                 return _unknown("cannot-be-known-from-disk")
             return _answer(values[fact.value], "likely", missing={"not-looked-at", "held-in-vendor-account"})
-    return _unknown("cannot-be-known-from-disk")
+    # X4 documents the sandbox default. X3 does not document an approval-policy default.
+    return _answer("read-only", "likely", "vendor-documentation", missing={"not-looked-at", "held-in-vendor-account"})
 
 
 def _configured_mode(
@@ -99,7 +102,10 @@ def _configured_mode(
             mode = _starting_mode(fact.value, sandbox["value"])
             if mode is None:
                 return _unknown("cannot-be-known-from-disk")
-            basis = "vendor-documentation" if _vendor_inferred_bypass(fact.value, sandbox["value"]) else "settings-file"
+            inferred = sandbox["basis"] == ["vendor-documentation"] or _vendor_inferred_bypass(
+                fact.value, sandbox["value"]
+            )
+            basis = "vendor-documentation" if inferred else "settings-file"
             answer = _answer(mode, "likely", basis, missing={"not-looked-at", "held-in-vendor-account"})
             answer["determined_by"] = "managed-settings" if index == 0 else "settings-file"
             return answer
@@ -273,6 +279,16 @@ def read_codex(
     )
     evidence = _session_evidence(agent.id, sessions)
     strength = "exact" if agent.id == "codex-cli" else "likely"
+    # No selected profile in the readable supplied config is different from an unscanned selected profile.
+    main_layers = (system_layer, user_layer, *projects, legacy)
+    if profile is None:
+        selected = next(
+            (fact for _, facts in reversed(main_layers) for fact in facts if fact.path == ("profile",)), None
+        )
+        if selected is None:
+            profile_layer = (None, ())
+        elif selected.form != "string":
+            profile_layer = ("unreadable", ())
     layers = (system_layer, user_layer, profile_layer, *projects, legacy)
     sandbox = _sandbox(layers)
     starting = _configured_mode(layers, sandbox)
@@ -287,8 +303,11 @@ def read_codex(
         sandbox = _answer(mode, strength, "transcript", missing=evidence.gaps)
     elif sessions is not None and evidence.gaps and sandbox["value"] is not None:
         sandbox["missing"] = sorted(set(sandbox["missing"]) | evidence.gaps)
+    rule_sets, widest = _read_rules(user, system, legacy_managed, profile, trusted_projects or ())
     return {
         "permissions.agent.sandbox": sandbox,
+        "permissions.agent.rule_sets": rule_sets,
+        "permissions.agent.widest_configured": widest,
         "permissions.agent.starting_mode": starting,
         "permissions.agent.managed_settings": management,
         "permissions.agent.bypass_available": (
