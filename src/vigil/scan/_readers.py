@@ -19,8 +19,8 @@ from vigil.readers.antigravity_cli_transcripts import (
     default_antigravity_cli_transcripts_dir,
     read_antigravity_cli_transcripts,
 )
+from vigil.readers.claude_code_connections import default_claude_code_connection_paths, read_claude_code_connections
 from vigil.readers.claude_code_modes import default_claude_code_mode_paths, read_claude_code_modes
-from vigil.readers.claude_code_plugins import read_claude_code_plugins_answer
 from vigil.readers.claude_code_transcripts import default_claude_code_transcripts_dir, read_claude_code_transcripts
 from vigil.readers.codex import read_codex
 from vigil.readers.credentials import read_credentials_in_reach
@@ -40,6 +40,7 @@ _ACTIVITY = (
     "run.last_active_on",
     "credentials.used",
 )
+_CC_CONN_FIELDS = ("connections.tool_servers", "connections.hooks", "connections.plugins")
 _CODEX_FIELDS = (*_MODE_FIELDS, "permissions.agent.shared_settings_with", "permissions.agent.trusted_projects")
 _CODEX_FIELDS += ("permissions.agent.projects", "connections.tool_servers", "credentials.in_settings", "run.ever_used")
 _IN_REACH = "credentials.in_reach"
@@ -114,26 +115,30 @@ def product_answers(agent: Agent, machine: Mapping, roots: Roots, readers: dict)
     observed = datetime.fromtimestamp(now if isinstance(now, int | float) else 0, tz=UTC)
     if agent.id == "claude-code":
         managed = machine.get("claude_code_managed_settings")
+        managed_mcp = machine.get("claude_code_managed_mcp")
         _managed, user, remote = default_claude_code_mode_paths(home)
+        _mm, _ms, user_state, user_settings, remote_settings, plugins_dir = default_claude_code_connection_paths(home)
         modes = lambda: read_claude_code_modes(  # noqa: E731 - one call, named for _call
             managed_path=managed if isinstance(managed, Path) else None,
             user_path=user,
             project_dirs=machine.get("project_dirs"),
             remote_managed_path=remote,
         )
-        transcripts = default_claude_code_transcripts_dir(home)
-        plugins = lambda: read_claude_code_plugins_answer(  # noqa: E731 - one call, named for _call
-            plugins_dir=home / ".claude" / "plugins",
-            user_settings_path=user,
+        connections = lambda: read_claude_code_connections(  # noqa: E731 - one call, named for _call
+            managed_mcp_path=managed_mcp if isinstance(managed_mcp, Path) else None,
             managed_settings_path=managed if isinstance(managed, Path) else None,
-            remote_settings_path=remote,
+            user_settings_path=user_settings,
+            user_state_path=user_state,
+            remote_settings_path=remote_settings,
+            plugins_dir=plugins_dir,
             project_dirs=machine.get("project_dirs"),
         )
+        transcripts = default_claude_code_transcripts_dir(home)
         return {
             "run.last_active_at": _unknown("cannot-be-known-from-disk"),
             "run.last_active_on": _unknown("cannot-be-known-from-disk"),
             **_call(readers, "agent-settings", _MODE_FIELDS, modes),
-            **_call(readers, "agent-settings", ("connections.plugins",), plugins),
+            **_call(readers, "agent-settings", _CC_CONN_FIELDS, connections),
             **_call(
                 readers,
                 "transcripts",
