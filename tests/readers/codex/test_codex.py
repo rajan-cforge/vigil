@@ -764,3 +764,73 @@ def test_read_codex_keeps_long_descriptive_tool_server_names(tmp_path):
     config = _file(tmp_path, "config", f'[mcp_servers.{name}]\ncommand = "fixture"\n')
     answer = read_codex(_agent(), **_settings(tmp_path, user=config))["connections.tool_servers"]
     assert [server["name"] for server in answer["value"]] == [name]
+
+
+@pytest.mark.happy
+@pytest.mark.parametrize("agent_id", ["codex-cli", "chatgpt-desktop"])
+def test_read_codex_reports_rules_for_both_agents(tmp_path, agent_id):
+    user = _file(tmp_path, "config.toml", "")
+    rules = tmp_path / "rules"
+    rules.mkdir()
+    _file(
+        rules,
+        "default.rules",
+        """# synthetic policy
+prefix_rule(
+    pattern = [["bash", "zsh"], "-c"],
+    justification = "invented-private-annotation",
+)
+prefix_rule(pattern = ['git', 'invented-private-argument'], decision = 'prompt')
+prefix_rule(pattern = ["curl"], decision = "forbidden")
+""",
+    )
+    answers = read_codex(_agent(agent_id), **_settings(tmp_path, user=user))
+    inventory = answers["permissions.agent.rule_sets"]
+    assert inventory["value"] == [
+        {
+            "scope": "user",
+            "allow": 1,
+            "ask": 1,
+            "deny": 1,
+            "groups": {"unrestricted-shell": 1},
+            "default_mode": "not-set",
+        }
+    ]
+    assert answers["permissions.agent.widest_configured"]["value"] == "unrestricted-shell"
+    assert "invented-private" not in repr(answers)
+    assert inventory["coverage"] == "partial"
+    assert "not-looked-at" in inventory["missing"]
+
+
+@pytest.mark.happy
+def test_read_codex_uses_x4_sandbox_default_without_assuming_an_approval_default(tmp_path):
+    empty = _file(tmp_path, "empty.toml", "")
+    answers = read_codex(_agent(), **_settings(tmp_path, user=empty))
+    sandbox = answers["permissions.agent.sandbox"]
+    assert sandbox["value"] == "read-only"
+    assert sandbox["basis"] == ["vendor-documentation"]
+    assert answers["permissions.agent.starting_mode"]["reason"] == "cannot-be-known-from-disk"
+    configured = _file(tmp_path, "configured.toml", 'approval_policy = "on-request"')
+    starting = read_codex(_agent(), **_settings(tmp_path, user=configured))["permissions.agent.starting_mode"]
+    assert starting["value"] == "manual"
+    assert starting["basis"] == ["vendor-documentation"]
+
+
+@pytest.mark.unhappy
+@pytest.mark.parametrize(
+    ("text", "reason"),
+    [
+        ('prefix_rule(pattern = ["bash"], decision = true)', "unreadable"),
+        ("prefix_rule(pattern = [", "unreadable"),
+        ('prefix_rule(pattern = [[["bash"]]])', "unreadable"),
+        ('load("invented-private-module", "invented-private-function")', "not-looked-at"),
+    ],
+)
+def test_read_codex_marks_unparsed_rule_files_without_disclosing_contents(tmp_path, text, reason):
+    rules = tmp_path / "rules"
+    rules.mkdir()
+    _file(rules, "default.rules", text)
+    answers = read_codex(_agent(), **_settings(tmp_path))
+    for field in ("rule_sets", "widest_configured"):
+        assert answers[f"permissions.agent.{field}"]["reason"] == reason
+    assert "invented-private" not in repr(answers)
