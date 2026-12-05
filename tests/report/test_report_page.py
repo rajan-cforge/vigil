@@ -110,3 +110,10 @@ def test_ReportError_for_a_folder_that_cannot_be_written(tmp_path: Path) -> None
     """A report into a folder that does not exist is refused with a fixed sentence."""
     with pytest.raises(page.ReportError, match="^the report file cannot be written$"):
         page.write_machine_report(_record(tmp_path, _examples()), tmp_path / "missing" / "report.html")
+
+
+@pytest.mark.happy
+def test_machine_report_html_has_a_section_for_connections_ports_and_activity() -> None:
+    """The page shows the details table and the possible AI tools, placed as text."""
+    html = page.machine_report_html(model.machine_view(read_record(Path("/nonexistent"))))
+    assert 'id = "details"' in html and "Possible AI tools, not assessed" in html

@@ -162,7 +162,13 @@ def test_machine_view_never_raises_on_hostile_shapes(tmp_path: Path) -> None:
 @pytest.mark.happy
 @pytest.mark.parametrize(
     ("table", "row"),
-    [("REASON_WORDS", "reason"), ("WIDEST_WORDS", "widest_in_force"), ("CREDENTIAL_WORDS", "credential kind")],
+    [
+        ("REASON_WORDS", "reason"),
+        ("WIDEST_WORDS", "widest_in_force"),
+        ("CREDENTIAL_WORDS", "credential kind"),
+        ("BOUND_WORDS", "exposure.bound"),
+        ("SIGNAL_WORDS", "possible_tools.signal"),
+    ],
 )
 def test_machine_view_has_plain_words_for_every_value_of_its_vocabularies(table: str, row: str) -> None:
     """Every reason, rule group and credential kind the format lists has plain words, and nothing else does."""
@@ -407,3 +413,56 @@ def test_machine_view_qualifies_the_checked_total_when_the_not_found_list_is_par
     scan["not_installed"]["missing"] = ["not-looked-at"]
     view = _view(tmp_path, [scan, *(spec.example(number) for number in range(1, 7))])
     assert view["checked"]["products"] == "Checked for 9 known AI products (partial: not looked at in this version)"
+
+
+# --- The owner's six questions (2026-12-05): connections, listening ports, credentials used and activity, per agent;
+# and the sweep's possible AI tools. Every unknown keeps its reason.
+@pytest.mark.happy
+def test_machine_view_answers_connections_ports_credentials_used_and_activity(tmp_path: Path) -> None:
+    """Example 1 in words: its tool servers, hooks, plugins, port, credentials used and seven-day activity."""
+    row = _view(tmp_path, _examples())["details"][0]
+    assert row["name"] == spec.example(1)["ai_agent"]["name"]
+    assert row["tool_servers"].startswith("acme-tickets, browser-driver")
+    assert row["listening"] == "51234 (This Mac only, agent)"
+    assert row["credentials_used"].startswith("AWS long-lived key, 4 times, last 2027-11-30T15:58:40Z")
+    assert row["activity"] == "500 tool uses on 2 of 7 days"
+    assert row["hooks"].endswith("hooks") and row["plugins"].endswith("plugins")
+
+
+@pytest.mark.happy
+def test_machine_view_lists_the_possible_ai_tools_not_assessed(tmp_path: Path) -> None:
+    """The sweep's finds are named with what found them, as not assessed."""
+    checked = _view(tmp_path, _examples())["checked"]
+    assert checked["possible_tools"] == "example-notes-server (A tool-server configuration)"
+
+
+@pytest.mark.unhappy
+def test_machine_view_shows_each_unknown_question_with_its_reason() -> None:
+    """Unknown answers read 'Unknown: <reason>'; an empty, complete list reads 'None found'; never a blank."""
+    item = spec.example(1)
+    item["connections"]["tool_servers"] = {"value": None, "strength": "unknown", "reason": "not-looked-at"}
+    item["exposure"]["listening"] = {
+        "value": [],
+        "strength": "exact",
+        "basis": ["socket-table"],
+        "coverage": "complete",
+    }
+    item["credentials"]["used"] = {"value": None, "strength": "unknown", "reason": "no-reader"}
+    item["activity"]["tool_uses"] = {"value": None, "strength": "unknown", "reason": "cannot-be-known-from-disk"}
+    row = _agent_view(item)["details"][0]
+    assert row["tool_servers"] == "Unknown: not looked at in this version"
+    assert row["listening"] == "None found"
+    assert row["credentials_used"] == "Unknown: no reader yet"
+    assert row["activity"] == "Unknown: cannot be known from the disk"
+
+
+@pytest.mark.unhappy
+@pytest.mark.parametrize("value", [7, "text", [1, None], {"port": 1}, [{"port": "x", "bound": 5}]])
+def test_machine_view_shows_a_question_answer_of_the_wrong_shape_as_invalid(value: object) -> None:
+    """A value of the wrong shape is invalid, never 'None found', and never raises."""
+    item = spec.example(1)
+    for field in (("exposure", "listening"), ("credentials", "used"), ("connections", "tool_servers")):
+        item[field[0]][field[1]] = {"value": value, "strength": "exact", "basis": ["file-metadata"]}
+    row = _agent_view(item)["details"][0]
+    for key in ("listening", "credentials_used", "tool_servers"):
+        assert "Invalid value" in row[key] and "None found" not in row[key], key
