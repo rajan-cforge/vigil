@@ -141,3 +141,63 @@ def test_validate_line_rejects_an_install_widest_in_force_outside_its_vocabulary
     widest["missing"] = [GAP]
     problems = product.function("validate_line")(json.dumps(_line(widest)))
     assert any(problem.startswith("permissions.agent.widest_in_force.value") for problem in problems), problems
+
+
+# --- Owner, 2026-12-04: a rule set with no mode set takes the vendor's documented default, not manual.
+SHELL_AND_NARROW = {"unrestricted-shell": 1, "narrow": 1}
+
+
+@pytest.mark.happy
+@pytest.mark.parametrize(("agent_id", "version"), [("claude-code", "2.1.283"), ("antigravity-cli", "1.5.7")])
+def test_install_widest_in_force_with_no_mode_set_takes_the_documented_default(
+    product: Product, agent_id: str, version: str
+) -> None:
+    """Claude Code from v2.1.283 (claims R2 step 3, R3) and Antigravity CLI from v1.5.7 (claims AG3) start in auto,
+    which sets aside the shell group for certain."""
+    widest = product.function("install_widest_in_force")
+    answer = widest(_sets(_set("user", SHELL_AND_NARROW)), agent_id=agent_id, version=version)
+    assert answer["value"] == "narrow-rules-only"
+    answer = widest(_sets(_set("user", SHELL_AND_NARROW, "manual")), agent_id=agent_id, version=version)
+    assert answer["value"] == "unrestricted-shell"
+
+
+@pytest.mark.unhappy
+@pytest.mark.parametrize(
+    ("agent_id", "version"),
+    [
+        ("claude-code", "2.1.282"),
+        ("claude-code", None),
+        ("claude-code", "x.y"),
+        ("antigravity-cli", "1.5.6"),
+        ("example-coder", "9.9.9"),
+        (None, None),
+    ],
+)
+def test_install_widest_in_force_with_no_documented_default_drops_nothing(
+    product: Product, agent_id: object, version: object
+) -> None:
+    """An earlier or unknown version, whose default depends on the plan (claims R3), or a product with no documented
+    default, is taken at its widest: nothing is set aside."""
+    answer = product.function("install_widest_in_force")(
+        _sets(_set("user", SHELL_AND_NARROW)), agent_id=agent_id, version=version
+    )
+    assert answer["value"] == "unrestricted-shell"
+
+
+@pytest.mark.unhappy
+def test_rollup_problems_holds_the_install_widest_in_force_to_the_products_documented_default(
+    product: Product,
+) -> None:
+    """The validator reads the line's registry id and version: a Claude Code line with no mode set is in auto."""
+    line = spec.example(1)
+    line["ai_agent"].update(uid="claude-code", version="2.1.290")
+    line["permissions"]["agent"]["rule_sets"] = _sets(_set("user", SHELL_AND_NARROW))
+    line["permissions"]["agent"]["widest_in_force"] = {
+        "value": "unrestricted-shell",
+        "strength": "likely",
+        "basis": ["settings-file", "vendor-documentation"],
+        "coverage": "partial",
+        "missing": [GAP],
+    }
+    problems = product.function("rollup_problems")(line)
+    assert "permissions.agent.widest_in_force: not the widest group in force over the rule sets" in problems
