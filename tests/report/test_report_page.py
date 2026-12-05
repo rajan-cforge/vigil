@@ -113,8 +113,23 @@ def test_ReportError_for_a_folder_that_cannot_be_written(tmp_path: Path) -> None
 
 
 @pytest.mark.happy
+def test_machine_report_html_has_a_section_for_connections_ports_and_activity() -> None:
+    """The page shows the details table and the possible AI tools, placed as text."""
+    html = page.machine_report_html(model.machine_view(read_record(Path("/nonexistent"))))
+    assert 'id = "details"' in html and "Possible AI tools, not assessed" in html
+
+
+@pytest.mark.happy
 def test_machine_report_html_heads_the_page_with_the_computer_name() -> None:
     """The heading is the computer name; the network host name follows in the line below it."""
     html = page.machine_report_html(model.machine_view(read_record(Path("/nonexistent"))))
     assert 'el("h1", m.computer)' in html
     assert html.index("m.computer") < html.index("m.host")
+
+
+@pytest.mark.happy
+def test_machine_report_html_has_a_findings_section_whose_rank_class_comes_from_a_fixed_list() -> None:
+    """The findings table is drawn by the script; a rank outside the five becomes Not checked, so no record value
+    becomes a class name."""
+    html = page.machine_report_html(model.machine_view(read_record(Path("/nonexistent"))))
+    assert 'risks.id = "findings"' in html and "hasOwnProperty.call(RANK, f.rank)" in html
