@@ -424,11 +424,12 @@ def _antigravity(tmp_path: Path, settings: dict, version: str | None = None) -> 
 
 @pytest.mark.happy
 def test_product_answers_writes_antigravity_clis_install_wide_widest_in_force_in_auto(tmp_path: Path) -> None:
-    """No agentMode set: auto, which sets aside an interpreter rule for certain; launch flags remain a gap."""
+    """No agentMode set: auto (claims AG3), which sets no rule aside; launch flags remain a gap."""
     answers = _antigravity(tmp_path, {"permissions": {"allow": ["command(python3 *)"]}})
     assert answers["permissions.agent.widest_configured"]["value"] == "interpreter-or-shell"
     widest = answers["permissions.agent.widest_in_force"]
-    assert widest["value"] == "no-allow-rules" and widest["strength"] == "likely"
+    # No claims row says Antigravity CLI's auto sets rules aside (R5 is Claude Code's): the rule stays in force.
+    assert widest["value"] == "interpreter-or-shell" and widest["strength"] == "likely"
     assert "not-looked-at" in widest["missing"]
 
 
@@ -463,3 +464,69 @@ def test_write_scan_writes_claude_codes_tool_server_names_at_each_setting(
     claude = [line for line in lines[1:] if line["ai_agent"]["uid"] == "claude-code"][0]
     names = [server["name"] for server in claude["connections"]["tool_servers"]["value"]]
     assert names == [shown]
+
+
+# --- Codex CLI and ChatGPT Desktop (Codex's #100 follow-up): trusted projects the caller knows, the new fields
+# declared for a reader that fails, and the install-wide widest_in_force from Codex's own mode and rules.
+def _codex_rules(folder: Path) -> None:
+    (folder / "rules").mkdir(parents=True, exist_ok=True)
+    (folder / "rules" / "default.rules").write_text(
+        'prefix_rule(pattern = ["python3"], decision = "allow")\n', encoding="utf-8"
+    )
+
+
+@pytest.mark.happy
+def test_write_scan_writes_codexs_install_wide_widest_in_force_on_both_codex_lines(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Both Codex agents get rule sets, a starting mode and the install-wide answer, and both lines are written."""
+    _discovery_settled(monkeypatch, {"codex-cli", "chatgpt-desktop"})
+    machine = _every_product(tmp_path)
+    _codex_rules(machine["roots"].home / ".codex")
+    lines = _scan(tmp_path, machine)
+    codex = {line["ai_agent"]["uid"]: line for line in lines[1:]}
+    assert set(codex) >= {"codex-cli", "chatgpt-desktop"}
+    for uid in ("codex-cli", "chatgpt-desktop"):
+        agent = codex[uid]["permissions"]["agent"]
+        assert agent["widest_in_force"]["strength"] in ("likely", "unknown"), uid
+        if agent["starting_mode"]["strength"] != "unknown":
+            assert agent["widest_in_force"]["value"] in ("bypass-mode", "interpreter-or-shell"), uid
+
+
+@pytest.mark.happy
+def test_product_answers_passes_the_trusted_project_configs_the_caller_knows(tmp_path: Path) -> None:
+    """Each folder in codex_trusted_projects is read as <folder>/.codex/config.toml; with none given, projects are
+    not looked at, never none."""
+    from vigil.registry import Agent, Tri, TriValue
+    from vigil.scan._readers import product_answers
+
+    machine = _every_product(tmp_path)
+    agent = Agent(id="codex-cli", name="Codex CLI", known=True, installed=TriValue(Tri.YES))
+    absent = product_answers(agent, machine, machine["roots"], {})
+    assert absent["permissions.agent.projects"] == {"value": None, "strength": "unknown", "reason": "not-looked-at"}
+    project = tmp_path / "example-project"
+    (project / ".codex").mkdir(parents=True)
+    (project / ".codex" / "config.toml").write_text('sandbox_mode = "workspace-write"\n', encoding="utf-8")
+    machine["codex_trusted_projects"] = [project]
+    answers = product_answers(agent, machine, machine["roots"], {})
+    assert answers["permissions.agent.projects"]["value"] == {"known": 1, "read": 1}
+
+
+@pytest.mark.unhappy
+def test_product_answers_declares_codexs_new_fields_when_the_reader_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A Codex reader that raises leaves the rule sets, widest groups and starting mode unknown, unreadable."""
+    from vigil.registry import Agent, Tri, TriValue
+    from vigil.scan import _readers
+
+    def broken(*_args: object, **_kwargs: object) -> None:
+        raise OSError("zq")
+
+    monkeypatch.setattr(_readers, "read_codex", broken)
+    machine = _every_product(tmp_path)
+    agent = Agent(id="chatgpt-desktop", name="ChatGPT", known=True, installed=TriValue(Tri.YES))
+    answers = _readers.product_answers(agent, machine, machine["roots"], {})
+    unknown = {"value": None, "strength": "unknown", "reason": "unreadable"}
+    for field in ("rule_sets", "widest_configured", "widest_in_force", "starting_mode"):
+        assert answers[f"permissions.agent.{field}"] == unknown, field
