@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 
+from tests.readers.evidence_helpers import without_evidence
 from vigil.readers import claude_code_modes
 from vigil.readers.claude_code_modes import (
     MANAGED_SETTINGS_PATH,
@@ -51,7 +52,7 @@ def test_read_claude_code_modes_unmanaged_defaults_record_vendor_and_mdm_gaps(tm
         project_dirs=[],
         remote_managed_path=tmp_path / ".claude" / "remote-settings.json",
     )
-    assert result == {
+    assert without_evidence(result) == {
         "permissions.agent.managed_settings": {
             "value": "no",
             "strength": "exact",
@@ -98,21 +99,21 @@ def test_read_claude_code_modes_missing_user_and_omitted_optional_paths(tmp_path
         "coverage": "partial",
         "missing": ["held-in-vendor-account", "not-looked-at"],
     }
-    assert result["permissions.agent.sandbox"] == {
+    assert without_evidence(result["permissions.agent.sandbox"]) == {
         "value": "off",
         "strength": "exact",
         "basis": ["settings-file"],
         "coverage": "partial",
         "missing": ["not-looked-at"],
     }
-    assert result["permissions.agent.bypass_available"] == {
+    assert without_evidence(result["permissions.agent.bypass_available"]) == {
         "value": "yes",
         "strength": "exact",
         "basis": ["settings-file"],
         "coverage": "partial",
         "missing": ["not-looked-at"],
     }
-    assert result["permissions.agent.bypass_previously_accepted"] == {
+    assert without_evidence(result["permissions.agent.bypass_previously_accepted"]) == {
         "value": "no",
         "strength": "exact",
         "basis": ["settings-file"],
@@ -124,7 +125,7 @@ def test_read_claude_code_modes_missing_user_and_omitted_optional_paths(tmp_path
         managed_path=tmp_path / "managed-settings.json",
         user_path=user_on,
     )
-    assert res_on["permissions.agent.sandbox"] == {
+    assert without_evidence(res_on["permissions.agent.sandbox"]) == {
         "value": "on",
         "strength": "exact",
         "basis": ["settings-file"],
@@ -166,7 +167,7 @@ def test_read_claude_code_modes_managed_dropins_and_user_precedence(tmp_path: Pa
         project_dirs=[proj],
         remote_managed_path=tmp_path / ".claude" / "remote-settings.json",
     )
-    assert result == {
+    assert without_evidence(result) == {
         "permissions.agent.managed_settings": {
             "value": "yes",
             "strength": "exact",
@@ -237,12 +238,12 @@ def test_read_claude_code_modes_remote_managed_outranks_mdm_and_local_managed(tm
         "strength": "exact",
         "basis": ["settings-file"],
     }
-    assert result["permissions.agent.sandbox"] == {
+    assert without_evidence(result["permissions.agent.sandbox"]) == {
         "value": "off",
         "strength": "exact",
         "basis": ["settings-file"],
     }
-    assert result["permissions.agent.bypass_available"] == {
+    assert without_evidence(result["permissions.agent.bypass_available"]) == {
         "value": "yes",
         "strength": "exact",
         "basis": ["settings-file"],
@@ -255,7 +256,7 @@ def test_read_claude_code_modes_remote_managed_outranks_mdm_and_local_managed(tm
         project_dirs=[],
         remote_managed_path=remote,
     )
-    assert remote_disables["permissions.agent.bypass_available"] == {
+    assert without_evidence(remote_disables["permissions.agent.bypass_available"]) == {
         "value": "no",
         "strength": "exact",
         "basis": ["settings-file"],
@@ -280,7 +281,7 @@ def test_read_claude_code_modes_sandbox_on_and_some_sessions_across_projects(tmp
         project_dirs=[proj_a, proj_b, proj_a],
         remote_managed_path=remote,
     )
-    assert mixed["permissions.agent.sandbox"] == {
+    assert without_evidence(mixed["permissions.agent.sandbox"]) == {
         "value": "some-sessions",
         "strength": "exact",
         "basis": ["settings-file"],
@@ -294,7 +295,7 @@ def test_read_claude_code_modes_sandbox_on_and_some_sessions_across_projects(tmp
         project_dirs=[proj_a, proj_b],
         remote_managed_path=remote,
     )
-    assert all_on["permissions.agent.sandbox"] == {
+    assert without_evidence(all_on["permissions.agent.sandbox"]) == {
         "value": "on",
         "strength": "exact",
         "basis": ["settings-file"],
@@ -310,7 +311,7 @@ def test_read_claude_code_modes_sandbox_on_and_some_sessions_across_projects(tmp
         project_dirs=[proj_bad, proj_a],
         remote_managed_path=remote,
     )
-    assert mixed_with_gap["permissions.agent.sandbox"] == {
+    assert without_evidence(mixed_with_gap["permissions.agent.sandbox"]) == {
         "value": "some-sessions",
         "strength": "exact",
         "basis": ["settings-file"],
@@ -323,7 +324,7 @@ def test_read_claude_code_modes_sandbox_on_and_some_sessions_across_projects(tmp
         project_dirs=[proj_bad, proj_a],
         remote_managed_path=tmp_path / ".claude" / "no-remote.json",
     )
-    assert mixed_with_two_gaps["permissions.agent.sandbox"] == {
+    assert without_evidence(mixed_with_two_gaps["permissions.agent.sandbox"]) == {
         "value": "some-sessions",
         "strength": "exact",
         "basis": ["settings-file"],
@@ -342,7 +343,7 @@ def test_read_claude_code_modes_sandbox_on_and_some_sessions_across_projects(tmp
         project_dirs=[proj_b, proj_empty],
         remote_managed_path=remote,
     )
-    assert local_override_off["permissions.agent.sandbox"] == {
+    assert without_evidence(local_override_off["permissions.agent.sandbox"]) == {
         "value": "off",
         "strength": "exact",
         "basis": ["settings-file"],
@@ -379,7 +380,7 @@ def test_read_claude_code_modes_user_disable_bypass_and_empty_managed_file(tmp_p
         "coverage": "partial",
         "missing": ["held-in-vendor-account", "not-looked-at"],
     }
-    assert result["permissions.agent.bypass_available"] == {
+    assert without_evidence(result["permissions.agent.bypass_available"]) == {
         "value": "no",
         "strength": "exact",
         "basis": ["settings-file"],
@@ -736,7 +737,7 @@ def test_read_claude_code_modes_managed_path_none_opens_no_managed_files_and_rec
 
     result = read_claude_code_modes(managed_path=None, user_path=user, project_dirs=[])
     assert opened == [user]
-    assert result == {
+    assert without_evidence(result) == {
         "permissions.agent.managed_settings": {"value": None, "strength": "unknown", "reason": "not-looked-at"},
         "permissions.agent.sandbox": {
             "value": "off",
@@ -768,7 +769,7 @@ def test_read_claude_code_modes_managed_path_none_opens_no_managed_files_and_rec
         "strength": "exact",
         "basis": ["settings-file"],
     }
-    assert with_remote["permissions.agent.sandbox"] == {
+    assert without_evidence(with_remote["permissions.agent.sandbox"]) == {
         "value": "on",
         "strength": "exact",
         "basis": ["settings-file"],

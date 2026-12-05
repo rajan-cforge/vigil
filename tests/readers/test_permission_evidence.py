@@ -108,3 +108,56 @@ def test_read_codex_locates_the_settings_used_for_sandbox_and_mode(tmp_path):
         {"file": "~/.codex/config.toml", "line": 2},
     ]
     _assert_valid(answers)
+
+
+@pytest.mark.unhappy
+def test_read_claude_code_rules_discards_malformed_file_provenance_and_marks_limit(tmp_path):
+    rules = ",\n".join('"Bash(git invented-private-value)"' for _ in range(140))
+    path = _settings(tmp_path, ".claude/settings.json", '{"permissions": {"allow": [\n' + rules + "\n]}}")
+    bad = _settings(tmp_path, "managed-settings.json", '{"permissions": {"allow": ["Bash(git)"]},')
+    answer = read_claude_code_rules(user_path=path, managed_path=bad, home=tmp_path, project_dirs=())[
+        "permissions.agent.rule_sets"
+    ]
+    assert len(answer["evidence"]) == 128
+    assert {entry["file"] for entry in answer["evidence"]} == {"~/.claude/settings.json"}
+    assert answer["coverage"] == "partial" and answer["missing"] == ["not-looked-at", "unreadable"]
+    assert _MARKER not in repr(answer)
+
+
+@pytest.mark.unhappy
+def test_permission_evidence_never_exposes_unmapped_home_or_encoded_paths(tmp_path):
+    from pathlib import Path
+
+    from vigil.readers._common import _add_evidence
+
+    answer = {"value": "on", "strength": "exact"}
+    paths = (Path("/Users/fixture/settings.json"), tmp_path / "-Users-fixture-project/settings.json")
+    _add_evidence(answer, ((path, 2, None) for path in paths), home=None)
+    assert answer == {"value": "on", "strength": "exact", "coverage": "partial", "missing": ["not-looked-at"]}
+
+
+@pytest.mark.happy
+def test_read_claude_code_modes_evidence_can_be_omitted_by_record_writer(tmp_path):
+    from tests.record.test_record_write import _agent, _machine, _scan_fields
+    from vigil.record import write_record
+
+    path = _settings(
+        tmp_path,
+        ".claude/settings.json",
+        '{"sandbox": {"enabled": true}, "unknown": "invented-private-value"}',
+    )
+    answer = read_claude_code_modes(user_path=path)["permissions.agent.sandbox"]
+    uid, _, fields = agent = _agent(1)
+    fields["permissions.agent.sandbox"] = answer
+    for name, options in (("included", {}), ("omitted", {"omit": ("evidence",)})):
+        target = tmp_path / name
+        target.mkdir()
+        record = write_record(_machine(agent), _scan_fields(), {uid: fields}, target, **options)
+        contents = record.read_text()
+        assert _MARKER not in contents
+        item = json.loads(contents.splitlines()[1])
+        stored = item["permissions"]["agent"]["sandbox"]
+        if options:
+            assert "evidence" not in stored
+        else:
+            assert stored["evidence"] == [{"file": "~/.claude/settings.json", "line": 1}]

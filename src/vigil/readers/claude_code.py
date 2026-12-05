@@ -20,8 +20,9 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 
+from vigil.readers._common import _add_evidence, _at_file, _Location, _Mark, _remember_mark, _rule_mark, _settings_home
 from vigil.readers._json_stream import MAX_FILE_BYTES, JsonStream, read_json_file
-from vigil.readers._rule_stream import classify_claude_allow_rule_stream, stream_json_rule
+from vigil.readers._rule_stream import classify_claude_allow_rule_stream
 from vigil.readers.rules import compute_widest_configured
 
 MANAGED_SETTINGS_PATH = Path("/Library/Application Support/ClaudeCode/managed-settings.json")
@@ -43,7 +44,7 @@ _DEFAULT_MODE_MAP: Mapping[str, str] = {
     "dontAsk": "dont-ask",
     "bypassPermissions": "bypass",
 }
-_SettingsPayload = tuple[dict[bytes, str], set[bytes], set[bytes], str | None]
+_SettingsPayload = tuple[dict[bytes, str], set[bytes], set[bytes], str | None, list[_Mark]]
 
 
 def default_claude_code_paths(home: Path) -> tuple[Path, Path]:
@@ -58,16 +59,19 @@ def _scan_permissions(stream: JsonStream, home: Path | None) -> _SettingsPayload
     ask: set[bytes] = set()
     deny: set[bytes] = set()
     mode: str | None = None
+    marks: list[_Mark] = []
 
     def _on_allow() -> None:
-        digest, group = stream_json_rule(stream, lambda chars: classify_claude_allow_rule_stream(chars, home=home))
+        digest, group, mark = _rule_mark(stream, lambda chars: classify_claude_allow_rule_stream(chars, home=home))
+        _remember_mark(marks, mark)
         allow[digest] = group
 
     def _on_hash(target: set[bytes]) -> None:
-        stream.ws()
-        target.add(stream.hash_string())
+        digest, _, mark = _rule_mark(stream, lambda _: "")
+        target.add(digest)
+        _remember_mark(marks, mark)
 
-    def _on_key(key: str | object, _line: int) -> None:
+    def _on_key(key: str | object, line: int) -> None:
         nonlocal allow, ask, deny, mode
         if key == "allow":
             allow = {}
@@ -82,15 +86,16 @@ def _scan_permissions(stream: JsonStream, home: Path | None) -> _SettingsPayload
             stream.ws()
             raw_mode = stream.match_string(_DEFAULT_MODE_MAP)
             mode = _DEFAULT_MODE_MAP[raw_mode] if isinstance(raw_mode, str) else "other"
+            marks.append((line, None))
         else:
             stream.skip_value(2)
 
     stream.scan_object(_PERMISSION_KEYS, _on_key)
-    return (allow, ask, deny, mode)
+    return (allow, ask, deny, mode, marks)
 
 
 def _scan_settings(stream: JsonStream, home: Path | None) -> _SettingsPayload:
-    payload: _SettingsPayload = ({}, set(), set(), None)
+    payload: _SettingsPayload = ({}, set(), set(), None, [])
 
     def _on_root_key(key: str | object, _line: int) -> None:
         nonlocal payload
@@ -131,6 +136,7 @@ def _build_rule_set(
     *,
     home: Path | None,
     project: str | None = None,
+    evidence: list[_Location],
 ) -> tuple[bool, dict[str, object] | None]:
     allow: dict[bytes, str] = {}
     ask: set[bytes] = set()
@@ -146,7 +152,8 @@ def _build_rule_set(
                 unreadable = True
             continue
         read_any = True
-        file_allow, file_ask, file_deny, file_mode = payload
+        file_allow, file_ask, file_deny, file_mode, marks = payload
+        evidence.extend(_at_file(path, marks))
         allow.update(file_allow)
         ask.update(file_ask)
         deny.update(file_deny)
@@ -177,6 +184,7 @@ def _read_project_rule_sets(
     project_dirs: Sequence[Path],
     *,
     home: Path | None,
+    evidence: list[_Location],
 ) -> tuple[bool, int, int, list[dict[str, object]]]:
     ordered = list(dict.fromkeys(project_dirs))
     rule_sets: list[dict[str, object]] = []
@@ -190,12 +198,14 @@ def _read_project_rule_sets(
             [project_dir / PROJECT_SETTINGS_RELPATH],
             home=home,
             project=label,
+            evidence=evidence,
         )
         local_failed, local_entry = _build_rule_set(
             "local",
             [project_dir / LOCAL_SETTINGS_RELPATH],
             home=home,
             project=label,
+            evidence=evidence,
         )
         if proj_entry is not None:
             rule_sets.append(proj_entry)
@@ -230,19 +240,24 @@ def read_claude_code_rules(
     ):
         raise TypeError("project_dirs must be a sequence of Path instances or None")
 
+    evidence: list[_Location] = []
     if managed_path is None:
         dropin_failed, managed_failed, managed_entry = False, False, None
     else:
         dropin_failed, dropins = _list_managed_dropins(managed_path.parent / _MANAGED_DROPIN_DIRNAME)
-        managed_failed, managed_entry = _build_rule_set("managed", [managed_path, *dropins], home=home)
-    user_failed, user_entry = _build_rule_set("user", [user_path], home=home)
+        managed_failed, managed_entry = _build_rule_set(
+            "managed", [managed_path, *dropins], home=home, evidence=evidence
+        )
+    user_failed, user_entry = _build_rule_set("user", [user_path], home=home, evidence=evidence)
 
     if project_dirs is None:
         projects_answer: dict[str, object] = {"value": None, "strength": "unknown", "reason": _UNLOOKED_REASON}
         projects_failed = False
         project_rule_sets: list[dict[str, object]] = []
     else:
-        projects_failed, known, read_count, project_rule_sets = _read_project_rule_sets(project_dirs, home=home)
+        projects_failed, known, read_count, project_rule_sets = _read_project_rule_sets(
+            project_dirs, home=home, evidence=evidence
+        )
         projects_answer = {
             "value": {"known": known, "read": read_count},
             "strength": "exact",
@@ -285,6 +300,9 @@ def read_claude_code_rules(
         coverage=coverage,
         missing=missing,
     )
+    known_home = home or _settings_home(user_path, USER_SETTINGS_RELPATH)
+    _add_evidence(rule_sets_answer, evidence, known_home)
+    _add_evidence(widest_answer, (fact for fact in evidence if fact[2] is not None), known_home)
     return {
         "permissions.agent.projects": projects_answer,
         "permissions.agent.rule_sets": rule_sets_answer,

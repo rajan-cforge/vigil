@@ -18,8 +18,9 @@ import hashlib
 from collections.abc import Sequence
 from pathlib import Path
 
+from vigil.readers._common import _add_evidence, _at_file, _Location, _Mark, _remember_mark, _rule_mark, _settings_home
 from vigil.readers._json_stream import MAX_FILE_BYTES, BadJson, JsonStream, read_json_file
-from vigil.readers._rule_stream import classify_mcp_rule_stream, classify_shell_rule_stream, stream_json_rule
+from vigil.readers._rule_stream import classify_mcp_rule_stream, classify_shell_rule_stream
 from vigil.readers.rules import compute_widest_configured
 
 USER_PERMISSIONS_RELPATH = Path(".cursor/permissions.json")
@@ -59,14 +60,14 @@ def group_grok_build_mcp_rule(rule: str) -> str:
     return classify_mcp_rule_stream(iter(rule), allow_colon_sep=True, allow_dunder=True)
 
 
-def _scan_instruction_field(stream: JsonStream, bucket: set[bytes]) -> None:
+def _scan_instruction_field(stream: JsonStream, bucket: set[bytes], marks: list[_Mark]) -> None:
     empty_digest = hashlib.sha256(b"").digest()[:16]
 
     def add_one() -> None:
-        stream.ws()
-        d = stream.hash_string()
+        d, _, mark = _rule_mark(stream, lambda _: "", "other")
         if d != empty_digest:
             bucket.add(d)
+            _remember_mark(marks, mark)
 
     byte = stream.ws()
     if byte == 34:
@@ -77,7 +78,7 @@ def _scan_instruction_field(stream: JsonStream, bucket: set[bytes]) -> None:
         raise BadJson
 
 
-def _scan_permissions(stream: JsonStream) -> tuple[int, int, dict[str, int], bool, bool]:
+def _scan_permissions(stream: JsonStream, marks: list[_Mark]) -> tuple[int, int, dict[str, int], bool, bool]:
     allow_seen: set[bytes] = set()
     deny_seen: set[bytes] = set()
     auto_allow: set[bytes] = set()
@@ -85,26 +86,28 @@ def _scan_permissions(stream: JsonStream) -> tuple[int, int, dict[str, int], boo
     has_term = has_mcp = False
 
     def on_term() -> None:
-        digest, grp = stream_json_rule(
-            stream, lambda it: classify_shell_rule_stream(it, unrestricted=_UNRESTRICTED_TERMINAL)
+        digest, grp, mark = _rule_mark(
+            stream, lambda it: classify_shell_rule_stream(it, unrestricted=_UNRESTRICTED_TERMINAL), "shell"
         )
+        _remember_mark(marks, mark)
         if digest not in allow_seen:
             allow_seen.add(digest)
             groups[grp] = groups.get(grp, 0) + 1
 
     def on_mcp() -> None:
-        digest, grp = stream_json_rule(
-            stream, lambda it: classify_mcp_rule_stream(it, allow_colon_sep=True, allow_dunder=True)
+        digest, grp, mark = _rule_mark(
+            stream, lambda it: classify_mcp_rule_stream(it, allow_colon_sep=True, allow_dunder=True), None
         )
+        _remember_mark(marks, mark)
         if digest not in allow_seen:
             allow_seen.add(digest)
             groups[grp] = groups.get(grp, 0) + 1
 
     def on_auto_run(k: str | object, _ln: int) -> None:
         if k == "allow_instructions":
-            _scan_instruction_field(stream, auto_allow)
+            _scan_instruction_field(stream, auto_allow, marks)
         elif k == "block_instructions":
-            _scan_instruction_field(stream, deny_seen)
+            _scan_instruction_field(stream, deny_seen, marks)
         else:
             stream.skip_value(2)
 
@@ -132,17 +135,19 @@ def _scan_str_item(stream: JsonStream) -> None:
     stream.match_string(())
 
 
-def _scan_sandbox(stream: JsonStream) -> bool | None:
+def _scan_sandbox(stream: JsonStream, marks: list[_Mark]) -> bool | None:
     enabled: bool | None = None
 
-    def on_root(k: str | object, _ln: int) -> None:
+    def on_root(k: str | object, line: int) -> None:
         nonlocal enabled
         if k == "enabled":
             enabled = stream.read_bool()
+            marks[:] = [(line, None)]
         elif k == "type":
             stream.ws()
             if stream.match_string(("insecure_none",)) == "insecure_none":
                 enabled = False
+                marks[:] = [(line, None)]
         elif k == "network_policy":
             _scan_str_item(stream)
         elif k in _SB_BOOL_KEYS:
@@ -191,6 +196,7 @@ def read_grok_build_permissions(
     user_permissions_path: Path,
     user_sandbox_path: Path,
     project_dirs: Sequence[Path] | None = None,
+    home: Path | None = None,
     max_bytes: int = MAX_FILE_BYTES,
 ) -> dict[str, dict[str, object]]:
     """Read Grok Build permissions.json and sandbox.json across user and project scopes."""
@@ -198,11 +204,17 @@ def read_grok_build_permissions(
         raise TypeError("user_permissions_path and user_sandbox_path must be Path")
     projects = _dedup_projects(project_dirs)
 
+    rule_evidence: list[_Location] = []
+    sandbox_evidence: list[_Location] = []
+    marks: list[_Mark] = []
     rule_sets: list[dict[str, object]] = []
     any_term = any_mcp = False
-    u_st, u_perm = read_json_file(user_permissions_path, _scan_permissions, max_bytes=max_bytes)
+    u_st, u_perm = read_json_file(
+        user_permissions_path, lambda stream: _scan_permissions(stream, marks), max_bytes=max_bytes
+    )
     perm_unreadable = u_st == "unreadable"
     if u_perm is not None:
+        rule_evidence.extend(_at_file(user_permissions_path, marks))
         any_term, any_mcp = u_perm[3], u_perm[4]
         rule_sets.append(
             {
@@ -215,7 +227,12 @@ def read_grok_build_permissions(
             }
         )
 
-    us_st, us_on = read_json_file(user_sandbox_path, _scan_sandbox, max_bytes=max_bytes)
+    marks = []
+    us_st, us_on = read_json_file(
+        user_sandbox_path, lambda stream, marks=marks: _scan_sandbox(stream, marks), max_bytes=max_bytes
+    )
+    if us_on is not None:
+        sandbox_evidence.extend(_at_file(user_sandbox_path, marks))
     user_sb_unreadable = us_st == "unreadable"
     sb_vals: set[bool] = {us_on} if us_on is not None else set()
 
@@ -225,12 +242,17 @@ def read_grok_build_permissions(
     else:
         read_ok = 0
         for idx, proj in enumerate(projects, start=1):
-            p_st, p_perm = read_json_file(proj / PROJECT_PERMISSIONS_RELPATH, _scan_permissions, max_bytes=max_bytes)
+            permission_path = proj / PROJECT_PERMISSIONS_RELPATH
+            marks = []
+            p_st, p_perm = read_json_file(
+                permission_path, lambda stream, marks=marks: _scan_permissions(stream, marks), max_bytes=max_bytes
+            )
             if p_st == "unreadable":
                 proj_perm_unreadable = True
             else:
                 read_ok += 1
                 if p_perm is not None:
+                    rule_evidence.extend(_at_file(permission_path, marks))
                     any_term = any_term or p_perm[3]
                     any_mcp = any_mcp or p_perm[4]
                     rule_sets.append(
@@ -244,11 +266,16 @@ def read_grok_build_permissions(
                             "default_mode": "not-set",
                         }
                     )
-            ps_st, ps_on = read_json_file(proj / PROJECT_SANDBOX_RELPATH, _scan_sandbox, max_bytes=max_bytes)
+            sandbox_path = proj / PROJECT_SANDBOX_RELPATH
+            marks = []
+            ps_st, ps_on = read_json_file(
+                sandbox_path, lambda stream, marks=marks: _scan_sandbox(stream, marks), max_bytes=max_bytes
+            )
             if ps_st == "unreadable":
                 proj_sb_unreadable = True
             elif ps_on is not None:
                 sb_vals.add(ps_on)
+                sandbox_evidence.extend(_at_file(sandbox_path, marks))
         projects_ans = {
             "value": {"known": len(projects), "read": read_ok},
             "strength": "exact",
@@ -301,6 +328,10 @@ def read_grok_build_permissions(
     else:
         sandbox_ans = _unknown("undocumented-by-vendor")
 
+    known_home = home or _settings_home(user_permissions_path, USER_PERMISSIONS_RELPATH)
+    _add_evidence(rule_sets_ans, rule_evidence, known_home)
+    _add_evidence(widest_ans, rule_evidence, known_home)
+    _add_evidence(sandbox_ans, sandbox_evidence, known_home)
     return {
         "permissions.agent.managed_settings": _unknown("held-in-vendor-account"),
         "permissions.agent.starting_mode": _unknown("undocumented-by-vendor"),
