@@ -119,7 +119,7 @@ def _version(version: object) -> tuple[int, ...] | None:
 
 def _project_modes_ignored(agent_id: object, version: object) -> bool:
     """Claims R6: from Claude Code v2.1.257, auto and bypassPermissions in project or local settings do not take
-    effect and the session starts in Manual mode. Before that version, or with none known, they may (worst case)."""
+    effect; the entry is skipped and the next scope decides. Before that version, or with none known, they count."""
     found = _version(version)
     return agent_id == "claude-code" and found is not None and found >= (2, 1, 257)
 
@@ -127,12 +127,13 @@ def _project_modes_ignored(agent_id: object, version: object) -> bool:
 def _context_widest(sets: list[dict], default: str | None, ignored: bool = False) -> str:
     """The widest group in force in one context: the first mode set in settings precedence decides (claims K1, R2)."""
     modes = [
-        "manual"
-        if ignored and rule_set.get("scope") in ("project", "local") and rule_set.get("default_mode") in _PROMPT_FREE
-        else rule_set.get("default_mode")
+        rule_set.get("default_mode")
         for scope in PRECEDENCE
         for rule_set in sets
         if rule_set.get("scope") == scope
+        # An ignored project or local mode is skipped, so the next scope decides (claims R6: "in user or managed
+        # settings instead").
+        and not (ignored and scope in ("project", "local") and rule_set.get("default_mode") in _PROMPT_FREE)
     ]
     mode = next((m for m in modes if isinstance(m, str) and m != "not-set"), default)
     if mode == "bypass":

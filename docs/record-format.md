@@ -618,8 +618,8 @@ Three roll-ups are computed from the groups, and they answer different questions
   each context the starting mode is the first `default_mode` set, in settings precedence
   (`managed`, `local`, `project`, `user-local`, `user`; claims K1), which is step 2 of the
   order that decides the starting mode (claims R2). From Claude Code v2.1.257, `auto` and `bypass`
-  set in `project` or `local` settings do not take effect and the session starts in `manual`
-  (claims R6); before that version, or with none known, they count. `bypass` gives `bypass-mode`.
+  set in `project` or `local` settings do not take effect (claims R6): those entries are skipped
+  and the next scope decides; before that version, or with none known, they count. `bypass` gives `bypass-mode`.
   Otherwise the rules that starting mode drops for certain are set aside, as for an
   instance. A context with no mode set takes the vendor's documented default, never
   `manual` (owner, 2026-12-04): `auto` for Claude Code from v2.1.283 (R2 step 3, R3) and for
