@@ -563,7 +563,7 @@ def test_read_codex_does_not_infer_cli_starting_mode_from_shared_ide_evidence(tm
 
 
 @pytest.mark.unhappy
-def test_read_codex_recovers_lines_keeps_gap_and_ignores_incomplete_live_tail(tmp_path):
+def test_read_codex_recovers_lines_and_records_incomplete_live_tail(tmp_path):
     first = {"type": "session_meta", "payload": {"originator": "codex-tui"}}
     turn = {
         "type": "turn_context",
@@ -581,7 +581,13 @@ def test_read_codex_recovers_lines_keeps_gap_and_ignores_incomplete_live_tail(tm
     }
     clean = _file(tmp_path, "live", "\n".join([json.dumps(first), json.dumps(turn), truncated]))
     answer = read_codex(_agent(), sessions=(clean,))["permissions.agent.starting_mode"]
-    assert answer == {"value": "auto", "strength": "exact", "basis": ["transcript"]}
+    assert answer == {
+        "value": "auto",
+        "strength": "exact",
+        "basis": ["transcript"],
+        "coverage": "partial",
+        "missing": ["unreadable"],
+    }
 
 
 @pytest.mark.unhappy
@@ -617,7 +623,7 @@ def test_read_codex_classifies_camel_case_credential_names(tmp_path):
         apiKey = "invented"
         APIKey = "invented"
         databasePassword = "invented"
-        tokenBudget = "invented"
+        accessToken = "invented"
         monkey = "invented"
     """,
     )
@@ -626,3 +632,57 @@ def test_read_codex_classifies_camel_case_credential_names(tmp_path):
         {"kind": "token-shaped-in-settings", "count": 4, "scope": "user"},
     ]
     assert "apiKey" not in repr(result)
+
+
+@pytest.mark.unhappy
+@pytest.mark.parametrize(
+    ("payload", "reason"),
+    [
+        ({"approval_policy": "on-failure"}, "cannot-be-known-from-disk"),
+        ({"approval_policy": {"granular": {"sandbox_approval": True}}}, "not-looked-at"),
+        ({"approval_policy": True}, "unreadable"),
+    ],
+)
+def test_read_codex_keeps_gaps_for_unclassifiable_turns(tmp_path, payload, reason):
+    meta = {"type": "session_meta", "payload": {"originator": "codex-tui", "source": {"unknown": "invented"}}}
+    turn = {"type": "turn_context", "payload": {"sandbox_policy": {"type": "read-only"}, **payload}}
+    session = _file(tmp_path, "session", json.dumps(meta) + "\n" + json.dumps(turn))
+    starting = read_codex(_agent(), sessions=(session,))["permissions.agent.starting_mode"]
+    assert starting == {"value": None, "strength": "unknown", "reason": reason}
+
+
+@pytest.mark.unhappy
+def test_read_codex_marks_starting_mode_unreadable_with_malformed_config_sandbox(tmp_path):
+    config = _file(tmp_path, "fixture", 'approval_policy = "never"\nsandbox_mode = []')
+    starting = read_codex(_agent(), **_settings(tmp_path, user=config))["permissions.agent.starting_mode"]
+    assert starting == {"value": None, "strength": "unknown", "reason": "unreadable"}
+
+
+@pytest.mark.happy
+def test_read_codex_uses_config_when_the_session_list_is_empty(tmp_path):
+    config = _file(tmp_path, "fixture", 'approval_policy = "never"\nsandbox_mode = "read-only"')
+    starting = read_codex(_agent(), **_settings(tmp_path, user=config), sessions=())["permissions.agent.starting_mode"]
+    assert starting["value"] == "dont-ask"
+    assert starting["basis"] == ["settings-file"]
+
+
+@pytest.mark.unhappy
+def test_read_codex_bounds_read_even_if_session_grows_after_stat(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from vigil.readers.codex import _sessions
+
+    config = _file(tmp_path, "fixture", 'approval_policy = "never"\nsandbox_mode = "read-only"')
+    session = _file(tmp_path, "session", '{"type":"session_meta","payload":' + " " * 128)
+    fstat = _sessions.os.fstat
+
+    def stale_size(fd):
+        return SimpleNamespace(st_size=0, st_mode=fstat(fd).st_mode)
+
+    monkeypatch.setattr(_sessions, "_LIMIT", 64)
+    monkeypatch.setattr(_sessions.os, "fstat", stale_size)
+    starting = read_codex(_agent(), **_settings(tmp_path, user=config), sessions=(session,))[
+        "permissions.agent.starting_mode"
+    ]
+    assert starting["value"] == "dont-ask"
+    assert "unreadable" in starting["missing"]
