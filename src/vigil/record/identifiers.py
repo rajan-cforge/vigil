@@ -34,12 +34,16 @@ _SECRET_PREFIX = re.compile(
     r"(?:^|[^A-Za-z0-9])(?:gh[pousr]_|github_pat_|glpat-|npm_|xox[abprs]-|sk-|AIza|AKIA|ASIA)|-----BEGIN"
 )
 _LONG_RUN = re.compile(r"[A-Za-z0-9+/=_-]{32,}")
+_OPAQUE = re.compile(r"(?=[A-Za-z0-9]*[0-9])[A-Za-z0-9]{32,}")
+"""A run of 32 or more letters and digits with no separator and a digit in it: hex, base32 and the like."""
+_UUID = re.compile(r"[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}")
 
 
 def _secret_like(value: str) -> bool:
-    """A known token prefix or key block; or a run of 32 or more characters that mixes upper case, lower case and
-    digits, as tokens and base64 do. Long names of one case, such as GKE contexts, are not secret-shaped."""
-    if _SECRET_PREFIX.search(value):
+    """A known token prefix, a key block or a uuid; a run of 32 or more letters and digits with no separator and a
+    digit in it; or a longer run that mixes upper case, lower case and digits, as tokens and base64 do. Long names
+    made of short words joined by _ or -, such as GKE contexts, are not secret-shaped."""
+    if _SECRET_PREFIX.search(value) or _UUID.search(value) or _OPAQUE.search(value):
         return True
     return any(
         re.search(r"[A-Z]", run) and re.search(r"[a-z]", run) and re.search(r"[0-9]", run)
