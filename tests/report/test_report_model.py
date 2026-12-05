@@ -439,3 +439,24 @@ def test_machine_view_uses_the_install_wide_answer_over_the_configured_rules() -
     view = _agent_view(item)
     assert view["agents"][0]["without_asking"].startswith("Narrow rules only")
     assert "(partial: not looked at in this version" in view["agents"][0]["without_asking"]
+
+
+# --- Owner, 2026-12-04: the computer name first, as MDM tools show it; the network host name after it.
+@pytest.mark.happy
+def test_machine_view_names_the_computer_first_then_the_host_names(tmp_path: Path) -> None:
+    """The computer name, local host name and network host name are each carried, as text."""
+    machine = _view(tmp_path, _examples())["machine"]
+    assert (machine["computer"], machine["local_host"], machine["host"]) == (
+        "Example Mac",
+        "Example-Mac",
+        "example-mac",
+    )
+
+
+@pytest.mark.unhappy
+def test_machine_view_says_when_the_computer_name_is_not_in_the_record(tmp_path: Path) -> None:
+    """A record without the names says so for each, never a blank."""
+    scan = spec.example(7)
+    del scan["machine"]["computer_name"], scan["machine"]["local_host_name"]
+    machine = _view(tmp_path, [scan])["machine"]
+    assert machine["computer"] == machine["local_host"] == "Not in this record"

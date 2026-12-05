@@ -269,6 +269,8 @@ def machine_view(found: RecordFile) -> dict[str, object]:
     return {
         "refused": found.refused,
         "machine": {
+            "computer": _text(_dig(scan, "machine.computer_name")),
+            "local_host": _text(_dig(scan, "machine.local_host_name")),
             "host": _text(_dig(scan, "machine.host_name")),
             "user": _text(_dig(scan, "scan.account_name")),
             "serial": _text(_dig(scan, "machine.serial_number")),
