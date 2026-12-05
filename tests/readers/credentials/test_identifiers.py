@@ -371,7 +371,7 @@ def test_read_identified_credentials_in_reach_projects_and_writes_only_identifie
     assert by_kind["github-cli-login"]["identifiers"] == [{"host": "github.com", "account": "fixture-user"}]
     ssh = by_kind["ssh-private-key"]["identifiers"][0]
     assert ssh["fingerprint"].startswith("SHA256:")
-    assert ssh["file_name"] == "id_fixture"
+    assert ssh["file"] == "id_fixture"
     assert by_kind["gcloud-config"]["identifiers"] == [
         {"account": "fixture@example.invalid", "project": "fixture-project"},
     ]
@@ -605,3 +605,33 @@ def test_read_identified_credentials_in_reach_drops_unsafe_registry_hosts(unsafe
     from vigil.readers.credentials.identifiers import _safe
 
     assert _safe({"host": unsafe, "user": "fixture-user"}) == {"account": "fixture-user"}
+
+
+@pytest.mark.happy
+def test_read_identified_credentials_in_reach_keeps_long_gke_context_and_uses_schema_file():
+    from vigil.readers.credentials.identifiers import _safe
+
+    context = "gke_fixture-project_us-central1_fixture-development-cluster"
+    assert _safe({"context": context, "file_name": "id_fixture"}) == {
+        "context": context,
+        "file": "id_fixture",
+    }
+
+
+@pytest.mark.unhappy
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("account", "ghp_fixture"),
+        ("context", "Aa1" * 11),
+        ("project", "abcdef1234" * 4),
+        ("profile", "A35KZ" * 7),
+        ("file_name", "91cb5c47-0f5b-4c1c-9dc6-cfa7eec227e1"),
+        ("fingerprint", "not-a-public-fingerprint"),
+        ("access_key_id", "wrong-shape"),
+    ],
+)
+def test_read_identified_credentials_in_reach_filters_before_record_validation(field, value):
+    from vigil.readers.credentials.identifiers import _safe
+
+    assert _safe({field: value}) == {}
