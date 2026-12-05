@@ -31,7 +31,14 @@ _RAN = {"state": "ran"}
 _FAILED = {"state": "failed", "reason": "unreadable"}
 _MODES = ("managed_settings", "sandbox", "bypass_available", "bypass_previously_accepted")
 _MODE_FIELDS = tuple(f"permissions.agent.{name}" for name in _MODES)
-_ACTIVITY = ("activity.active_days", "activity.tool_uses", "run.ever_used", "run.last_active_on", "credentials.used")
+_ACTIVITY = (
+    "activity.active_days",
+    "activity.tool_uses",
+    "run.ever_used",
+    "run.last_active_at",
+    "run.last_active_on",
+    "credentials.used",
+)
 _CODEX_FIELDS = (*_MODE_FIELDS, "permissions.agent.shared_settings_with", "permissions.agent.trusted_projects")
 _CODEX_FIELDS += ("permissions.agent.projects", "connections.tool_servers", "credentials.in_settings", "run.ever_used")
 _IN_REACH = "credentials.in_reach"
@@ -115,6 +122,7 @@ def product_answers(agent: Agent, machine: Mapping, roots: Roots, readers: dict)
         )
         transcripts = default_claude_code_transcripts_dir(home)
         return {
+            "run.last_active_at": _unknown("cannot-be-known-from-disk"),
             "run.last_active_on": _unknown("cannot-be-known-from-disk"),
             **_call(readers, "agent-settings", _MODE_FIELDS, modes),
             **_call(
@@ -145,6 +153,10 @@ def product_answers(agent: Agent, machine: Mapping, roots: Roots, readers: dict)
             _ACTIVITY,
             lambda: read_antigravity_cli_transcripts(transcripts_dir=brain, observed_at=observed),
         )
-        # With no transcript the reader leaves the last-active date out; it ran, so the reason is not no-reader.
-        return {"run.last_active_on": _unknown("cannot-be-known-from-disk"), **answers}
+        # With no transcript the reader leaves the last-active time out; it ran, so the reason is not no-reader.
+        return {
+            "run.last_active_at": _unknown("cannot-be-known-from-disk"),
+            "run.last_active_on": _unknown("cannot-be-known-from-disk"),
+            **answers,
+        }
     return {}

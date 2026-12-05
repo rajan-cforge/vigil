@@ -138,18 +138,18 @@ def _scan_tool_call(stream: JsonStream) -> _ToolHit | None:
 
 def _scan_record(stream: JsonStream) -> tuple[str | None, str | None, list[_ToolHit]]:
     rec_type: str | None = None
-    rec_date: str | None = None
+    rec_ts: str | None = None
     uses: list[_ToolHit] = []
 
     def on_root(k: str | object, _ln: int) -> None:
-        nonlocal rec_type, rec_date
+        nonlocal rec_type, rec_ts
         if k == "type":
             stream.ws()
             raw = stream.match_string(("USER_INPUT", "PLANNER_RESPONSE"))
             rec_type = raw if isinstance(raw, str) else None
-        elif k == "timestamp":
+        elif k in ("created_at", "timestamp"):
             stream.ws()
-            rec_date = stream.read_iso_date()
+            rec_ts = stream.read_iso_timestamp()
         elif k == "tool_calls":
 
             def on_item() -> None:
@@ -161,8 +161,8 @@ def _scan_record(stream: JsonStream) -> tuple[str | None, str | None, list[_Tool
         else:
             stream.skip_value(1)
 
-    stream.scan_object(("type", "timestamp", "tool_calls"), on_root)
-    return (rec_type, rec_date, uses)
+    stream.scan_object(("type", "created_at", "timestamp", "tool_calls"), on_root)
+    return (rec_type, rec_ts, uses)
 
 
 def _collect_transcripts(brain_dir: Path) -> tuple[list[Path], set[str], bool]:
@@ -221,12 +221,23 @@ def _unknown(reason: str) -> dict[str, object]:
     return {"value": None, "strength": "unknown", "reason": reason}
 
 
-def _build_credentials_used(cred_counts: Counter[tuple[str, str, str]], missing: set[str]) -> dict[str, object]:
+def _build_credentials_used(
+    cred_counts: Counter[tuple[str, str, str]],
+    cred_bounds: dict[tuple[str, str, str], tuple[str, str]],
+    missing: set[str],
+) -> dict[str, object]:
     strengths = {strength for _kind, _how, strength in cred_counts}
     mixed = len(strengths) > 1
     entries: list[dict[str, object]] = []
     for (kind, how, strength), count in sorted(cred_counts.items()):
-        entry: dict[str, object] = {"kind": kind, "count": count, "how": how}
+        first_at, last_at = cred_bounds[(kind, how, strength)]
+        entry: dict[str, object] = {
+            "kind": kind,
+            "count": count,
+            "how": how,
+            "first_used_at": first_at,
+            "last_used_at": last_at,
+        }
         if mixed:
             entry["strength"] = strength
             entry["basis"] = ["transcript"]
@@ -267,6 +278,7 @@ def read_antigravity_cli_transcripts(
     active_dates: set[str] = set()
     tool_uses: Counter[str] = Counter()
     cred_counts: Counter[tuple[str, str, str]] = Counter()
+    cred_bounds: dict[tuple[str, str, str], tuple[str, str]] = {}
     seen_ids: set[bytes] = set()
     ever_used = False
     last_active: str | None = None
@@ -274,15 +286,16 @@ def read_antigravity_cli_transcripts(
 
     def on_record(stream: JsonStream) -> None:
         nonlocal ever_used, last_active
-        rec_type, rec_date, uses = _scan_record(stream)
+        rec_type, rec_ts, uses = _scan_record(stream)
         if rec_type not in ("USER_INPUT", "PLANNER_RESPONSE"):
             return
         ever_used = True
-        if rec_date is None:
+        if rec_ts is None:
             missing.add("unreadable")
             return
-        if last_active is None or rec_date > last_active:
-            last_active = rec_date
+        if last_active is None or rec_ts > last_active:
+            last_active = rec_ts
+        rec_date = rec_ts[:10]
         if start_iso <= rec_date <= end_iso:
             active_dates.add(rec_date)
             if rec_type == "PLANNER_RESPONSE":
@@ -292,7 +305,12 @@ def read_antigravity_cli_transcripts(
                             continue
                         seen_ids.add(tid)
                     tool_uses[kind] += 1
-                    cred_counts.update(creds)
+                    for cred in creds:
+                        cred_counts[cred] += 1
+                        prev = cred_bounds.get(cred)
+                        cred_bounds[cred] = (
+                            (rec_ts, rec_ts) if prev is None else (min(prev[0], rec_ts), max(prev[1], rec_ts))
+                        )
 
     for path in files:
         status, skipped = read_jsonl_file_recovering(
@@ -312,7 +330,7 @@ def read_antigravity_cli_transcripts(
             "activity.active_days": _unknown(reason),
             "activity.tool_uses": _unknown(reason),
             "run.ever_used": _unknown(reason),
-            "run.last_active_on": _unknown(reason),
+            "run.last_active_at": _unknown(reason),
             "credentials.used": _unknown(reason),
         }
 
@@ -341,16 +359,16 @@ def read_antigravity_cli_transcripts(
             if missing:
                 last_ans["coverage"] = "partial"
                 last_ans["missing"] = sorted(missing)
-            out["run.last_active_on"] = last_ans
+            out["run.last_active_at"] = last_ans
         else:
-            out["run.last_active_on"] = _unknown(_primary_reason(missing))
+            out["run.last_active_at"] = _unknown(_primary_reason(missing))
     elif missing:
         reason = _primary_reason(missing)
         out["run.ever_used"] = _unknown(reason)
-        out["run.last_active_on"] = _unknown(reason)
+        out["run.last_active_at"] = _unknown(reason)
     else:
         # Absence of transcripts is not proof of non-use (conversation folders can be deleted).
         out["run.ever_used"] = {"value": "no", "strength": "likely", "basis": ["transcript"]}
 
-    out["credentials.used"] = _build_credentials_used(cred_counts, missing)
+    out["credentials.used"] = _build_credentials_used(cred_counts, cred_bounds, missing)
     return out

@@ -214,8 +214,8 @@ class JsonStream:
             val = val * 10 + (ord(ch) - 48)
         return (val, False)
 
-    def read_iso_date(self) -> str | None:
-        """Scan a JSON string as an RFC 3339 timestamp and return its UTC YYYY-MM-DD date or None."""
+    def read_iso_timestamp(self) -> str | None:
+        """Scan a JSON string as an RFC 3339 timestamp and return UTC YYYY-MM-DDTHH:MM:SSZ or None."""
         if self._next() != 34:
             raise BadJson
         parts: list[int] = []
@@ -272,7 +272,12 @@ class JsonStream:
             )
         except ValueError:
             return None
-        return dt.astimezone(UTC).date().isoformat()
+        return dt.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    def read_iso_date(self) -> str | None:
+        """Scan a JSON string as an RFC 3339 timestamp and return its UTC YYYY-MM-DD date or None."""
+        ts = self.read_iso_timestamp()
+        return ts[:10] if ts is not None else None
 
     def match_command_programs(self, programs: Collection[str]) -> tuple[str, ...]:
         """Match declared program basenames across every shell segment past assignments and wrappers."""
