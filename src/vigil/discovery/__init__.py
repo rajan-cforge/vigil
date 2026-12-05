@@ -27,6 +27,8 @@ _EDITOR_STORES = (".vscode/extensions", ".vscode-insiders/extensions")
 _CHROMIUM_ID = re.compile(r"[a-p]{32}")
 _EDITOR_ID = re.compile(r"[a-z0-9-]+\.[a-z0-9-]+", re.ASCII | re.IGNORECASE)
 _VERSION = re.compile(r"[0-9][A-Za-z0-9._+-]{0,63}")
+_CLAUDE_NATIVE_PATH = "{home}/.local/share/claude/versions/*"
+_CLAUDE_NATIVE_VERSION = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+(?:[-+][A-Za-z0-9][A-Za-z0-9.+-]*)?")
 
 
 @dataclass(frozen=True)
@@ -464,9 +466,25 @@ def _discover_entry(
         search.unsearched |= bool(entry.bundle_ids)
         is_install = _PATH_KINDS[entry.install_kind]
         for template in entry.paths:
+            native_claude = entry.slug == "claude-code" and template == _CLAUDE_NATIVE_PATH
             for path, mode in _template_paths((template,), roots, search):
+                version_name = path.name
+                if native_claude and stat.S_ISDIR(mode):
+                    program = search.location(path / "claude")
+                    if program is None:
+                        continue
+                    if not program[0].is_relative_to(path):
+                        search.unsearched = True
+                        continue
+                    path, mode = program
                 if not is_install(mode):
                     continue
+                if (
+                    native_claude
+                    and _VERSION.fullmatch(version_name)
+                    and _CLAUDE_NATIVE_VERSION.fullmatch(version_name)
+                ):
+                    versions.append(version_name)
                 if entry.install_kind == "package":
                     matches, version = _package_version(path, template, search)
                     if not matches:
