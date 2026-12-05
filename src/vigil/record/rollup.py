@@ -27,6 +27,7 @@ holds for: Claude Code, claims R2 step 3 and R3; Antigravity CLI, claims AG3. Be
 not listed, the default is not settled (R3: it depends on the plan), so nothing is set aside. The last item says
 whether the default holds when the version is not known: for Antigravity CLI it does (owner, 2026-12-05)."""
 PRECEDENCE = ("managed", "local", "project", "user-local", "user")
+_PROMPT_FREE = ("auto", "bypass")
 """Settings scopes, highest first (claims K1): the first default mode set among them is the starting mode."""
 
 _PROGRAM = re.compile(r"[A-Za-z0-9._+-]{1,40}")
@@ -111,10 +112,28 @@ def documented_default_mode(agent_id: object, version: object) -> str | None:
     return found[0] if tuple(int(part) for part in parts.groups()) >= found[1] else None
 
 
-def _context_widest(sets: list[dict], default: str | None) -> str:
+def _version(version: object) -> tuple[int, ...] | None:
+    parts = re.match(r"(\d+)\.(\d+)\.(\d+)", version) if isinstance(version, str) else None
+    return tuple(int(part) for part in parts.groups()) if parts else None
+
+
+def _project_modes_ignored(agent_id: object, version: object) -> bool:
+    """Claims R6: from Claude Code v2.1.257, auto and bypassPermissions in project or local settings do not take
+    effect; the entry is skipped and the next scope decides. Before that version, or with none known, they count."""
+    found = _version(version)
+    return agent_id == "claude-code" and found is not None and found >= (2, 1, 257)
+
+
+def _context_widest(sets: list[dict], default: str | None, ignored: bool = False) -> str:
     """The widest group in force in one context: the first mode set in settings precedence decides (claims K1, R2)."""
     modes = [
-        rule_set.get("default_mode") for scope in PRECEDENCE for rule_set in sets if rule_set.get("scope") == scope
+        rule_set.get("default_mode")
+        for scope in PRECEDENCE
+        for rule_set in sets
+        if rule_set.get("scope") == scope
+        # An ignored project or local mode is skipped, so the next scope decides (claims R6: "in user or managed
+        # settings instead").
+        and not (ignored and scope in ("project", "local") and rule_set.get("default_mode") in _PROMPT_FREE)
     ]
     mode = next((m for m in modes if isinstance(m, str) and m != "not-set"), default)
     if mode == "bypass":
@@ -146,7 +165,8 @@ def install_widest_in_force(rule_sets: object, *, agent_id: object = None, versi
     contexts = [shared] + [shared + [s for s in sets if str(s.get("project")) == p] for p in sorted(projects)]
     order = VOCABULARIES["widest_in_force"]
     default = documented_default_mode(agent_id, version)
-    widest = min((_context_widest(context, default) for context in contexts), key=order.index)
+    ignored = _project_modes_ignored(agent_id, version)
+    widest = min((_context_widest(context, default, ignored) for context in contexts), key=order.index)
     strength = max("likely", str(rule_sets.get("strength")), key=_rank)
     return {
         "value": widest,

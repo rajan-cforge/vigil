@@ -86,11 +86,22 @@ tests/<package>/   mirrors src/vigil/<package>/
 | Owner | Owns (code and its tests) |
 | --- | --- |
 | Claude | `src/vigil/registry/`, `src/vigil/record/` (writer and validator, with the reader), `src/vigil/scan/` except `_readers.py`, `tests/scan/`, `src/vigil/report/`, `tests/report/`, `tests/__init__.py` (empty; no other agent adds it) |
-| Codex | `src/vigil/runstate/`, `src/vigil/discovery/` (including project discovery), `src/vigil/readers/credentials/`, `src/vigil/readers/codex/`, `src/vigil/readers/_toml_stream.py` |
-| Antigravity | `tools/`, `.github/workflows/ci.yml`, `src/vigil/scan/_readers.py` (wiring readers into the scan), `src/vigil/readers/` except `src/vigil/readers/credentials/`, `src/vigil/readers/codex/` and `src/vigil/readers/_toml_stream.py` |
+| Codex | `src/vigil/runstate/`, `src/vigil/discovery/` (including project discovery), `src/vigil/readers/credentials/`, `src/vigil/readers/codex/`, `src/vigil/readers/_toml_stream.py`, `src/vigil/readers/_common.py` |
+| Antigravity | `tools/`, `.github/workflows/ci.yml`, `src/vigil/scan/_readers.py` (wiring readers into the scan), `src/vigil/readers/` except `src/vigil/readers/credentials/`, `src/vigil/readers/codex/`, `src/vigil/readers/_toml_stream.py` and `src/vigil/readers/_common.py` |
 | The owner | Everything else: `AGENTS.md`, `CLAUDE.md`, `docs/`, `pyproject.toml`, `requirements-dev.*`, `CODEOWNERS`, `.github/review-gate/` |
 
 An agent edits only what it owns. A needed change elsewhere goes in its report as a request.
+
+### Shared helpers
+
+- Before writing a helper, search `src/vigil` for one that already does the job, and import
+  it where the import boundaries allow. Ownership limits who edits a file, not who imports it.
+- Helpers used by more than one reader live in `src/vigil/readers/_common.py`. Helpers that
+  `record` and `report` share live in `src/vigil/record/`.
+- If the helper you need must move or change, and you do not own its file, ask for it in your
+  report. Do not copy it.
+- A copied function is a review finding. The one intended copy is the secret test in
+  `src/vigil/record/identifiers.py`: the validator must not trust the reader.
 
 ## Tests
 
