@@ -57,7 +57,7 @@ def test_read_antigravity_cli_transcripts_absent_dir_gives_honest_absence(tmp_pa
             "window_days": 7,
         },
     }
-    assert "run.last_active_on" not in result
+    assert "run.last_active_at" not in result
 
     # Existing brain directory with empty transcript also yields likely (absence is not proof), never exact.
     empty_brain = tmp_path / "empty-brain"
@@ -66,13 +66,14 @@ def test_read_antigravity_cli_transcripts_absent_dir_gives_honest_absence(tmp_pa
     empty_t.write_text("", encoding="utf-8")
     empty_res = read_antigravity_cli_transcripts(transcripts_dir=empty_brain, observed_at=NOW)
     assert empty_res["run.ever_used"] == {"value": "no", "strength": "likely", "basis": ["transcript"]}
-    assert "run.last_active_on" not in empty_res
+    assert "run.last_active_at" not in empty_res
 
     record = example(4)
     record["activity"]["window_days"] = result["activity.window_days"]
     record["activity"]["active_days"] = result["activity.active_days"]
     record["activity"]["tool_uses"] = result["activity.tool_uses"]
     record["run"]["ever_used"] = result["run.ever_used"]
+    record["run"].pop("last_active_at", None)
     record["run"].pop("last_active_on", None)
     record["credentials"]["used"] = result["credentials.used"]
     assert validate_line(json.dumps(record)) == []
@@ -165,13 +166,15 @@ def test_read_antigravity_cli_transcripts_counts_window_tools_creds_and_validate
             "coverage": "complete",
         },
         "run.ever_used": {"value": "yes", "strength": "exact", "basis": ["transcript"]},
-        "run.last_active_on": {"value": "2026-12-04", "strength": "exact", "basis": ["transcript"]},
+        "run.last_active_at": {"value": "2026-12-04T01:00:00Z", "strength": "exact", "basis": ["transcript"]},
         "credentials.used": {
             "value": [
                 {
                     "kind": "aws-long-lived-key",
                     "count": 1,
                     "how": "default-use",
+                    "first_used_at": "2026-12-03T08:00:00Z",
+                    "last_used_at": "2026-12-03T08:00:00Z",
                     "strength": "likely",
                     "basis": ["transcript"],
                 },
@@ -179,6 +182,8 @@ def test_read_antigravity_cli_transcripts_counts_window_tools_creds_and_validate
                     "kind": "github-cli-login",
                     "count": 1,
                     "how": "default-use",
+                    "first_used_at": "2026-12-03T08:00:00Z",
+                    "last_used_at": "2026-12-03T08:00:00Z",
                     "strength": "likely",
                     "basis": ["transcript"],
                 },
@@ -186,6 +191,8 @@ def test_read_antigravity_cli_transcripts_counts_window_tools_creds_and_validate
                     "kind": "kube-context",
                     "count": 1,
                     "how": "default-use",
+                    "first_used_at": "2026-12-02T10:00:00Z",
+                    "last_used_at": "2026-12-02T10:00:00Z",
                     "strength": "likely",
                     "basis": ["transcript"],
                 },
@@ -193,6 +200,8 @@ def test_read_antigravity_cli_transcripts_counts_window_tools_creds_and_validate
                     "kind": "project-env-file",
                     "count": 1,
                     "how": "named-in-command",
+                    "first_used_at": "2026-12-02T10:00:00Z",
+                    "last_used_at": "2026-12-02T10:00:00Z",
                     "strength": "exact",
                     "basis": ["transcript"],
                 },
@@ -200,6 +209,8 @@ def test_read_antigravity_cli_transcripts_counts_window_tools_creds_and_validate
                     "kind": "ssh-private-key",
                     "count": 1,
                     "how": "named-in-command",
+                    "first_used_at": "2026-12-02T10:00:00Z",
+                    "last_used_at": "2026-12-02T10:00:00Z",
                     "strength": "exact",
                     "basis": ["transcript"],
                 },
@@ -219,10 +230,83 @@ def test_read_antigravity_cli_transcripts_counts_window_tools_creds_and_validate
     record["activity"]["active_days"] = result["activity.active_days"]
     record["activity"]["tool_uses"] = result["activity.tool_uses"]
     record["run"]["ever_used"] = result["run.ever_used"]
-    record["run"]["last_active_on"] = result["run.last_active_on"]
+    record["run"]["last_active_at"] = result["run.last_active_at"]
+    record["run"].pop("last_active_on", None)
     record["credentials"]["used"] = result["credentials.used"]
     assert validate_line(json.dumps(record)) == []
     assert checks.schema_problems(record) == []
+
+
+@pytest.mark.happy
+def test_read_antigravity_cli_transcripts_reads_created_at_records_and_tracks_cred_time_bounds(tmp_path: Path) -> None:
+    from vigil.discovery import Roots
+    from vigil.registry import Agent, Tri, TriValue
+    from vigil.scan._readers import product_answers
+
+    home = tmp_path / "home"
+    brain = default_antigravity_cli_transcripts_dir(home)
+    _write_jsonl(
+        brain / "conv-real-shape" / ".system_generated" / "logs" / "transcript.jsonl",
+        [
+            {"type": "USER_INPUT", "source": "USER_EXPLICIT", "created_at": "2026-12-04T15:30:10Z"},
+            {
+                "type": "PLANNER_RESPONSE",
+                "source": "MODEL",
+                "created_at": "2026-12-04T15:31:45Z",
+                "tool_calls": [
+                    {"id": "t2", "name": "run_command", "args": {"CommandLine": "gh pr list"}},
+                ],
+            },
+            {
+                "type": "PLANNER_RESPONSE",
+                "source": "MODEL",
+                "created_at": "2026-12-04T10:05:00Z",
+                "tool_calls": [
+                    {"id": "t1", "name": "run_command", "args": {"CommandLine": "gh auth status"}},
+                ],
+            },
+            {
+                "type": "PLANNER_RESPONSE",
+                "source": "MODEL",
+                "created_at": "2026-12-04T18:22:09Z",
+                "tool_calls": [
+                    {"id": "t3", "name": "run_command", "args": {"CommandLine": "gh pr view"}},
+                ],
+            },
+        ],
+    )
+    obs = datetime(2026, 12, 4, 20, 0, 0, tzinfo=UTC)
+    res = read_antigravity_cli_transcripts(transcripts_dir=brain, observed_at=obs)
+    assert res["activity.active_days"] == {"value": 1, "strength": "exact", "basis": ["transcript"]}
+    assert res["activity.tool_uses"] == {
+        "value": {"shell": 3},
+        "strength": "exact",
+        "basis": ["transcript"],
+        "coverage": "complete",
+    }
+    assert res["run.ever_used"] == {"value": "yes", "strength": "exact", "basis": ["transcript"]}
+    assert res["run.last_active_at"] == {"value": "2026-12-04T18:22:09Z", "strength": "exact", "basis": ["transcript"]}
+    assert res["credentials.used"] == {
+        "value": [
+            {
+                "kind": "github-cli-login",
+                "count": 3,
+                "how": "default-use",
+                "first_used_at": "2026-12-04T10:05:00Z",
+                "last_used_at": "2026-12-04T18:22:09Z",
+            }
+        ],
+        "strength": "likely",
+        "basis": ["transcript"],
+        "coverage": "complete",
+        "window_days": 7,
+    }
+
+    agent = Agent(id="antigravity-cli", name="Antigravity CLI", known=True, installed=TriValue(Tri.YES))
+    roots = Roots(home=home, applications=(), brew=tmp_path / "brew")
+    ans = product_answers(agent, {"now": obs.timestamp()}, roots, {})
+    assert ans["run.last_active_at"] == res["run.last_active_at"]
+    assert ans["activity.active_days"]["value"] == 1
 
 
 @pytest.mark.happy
@@ -243,9 +327,17 @@ def test_read_antigravity_cli_transcripts_live_session_unfinished_last_line_stay
         "basis": ["transcript"],
         "coverage": "complete",
     }
-    assert res["run.last_active_on"] == {"value": "2026-12-03", "strength": "exact", "basis": ["transcript"]}
+    assert res["run.last_active_at"] == {"value": "2026-12-03T10:00:00Z", "strength": "exact", "basis": ["transcript"]}
     assert res["credentials.used"] == {
-        "value": [{"kind": "github-cli-login", "count": 1, "how": "default-use"}],
+        "value": [
+            {
+                "kind": "github-cli-login",
+                "count": 1,
+                "how": "default-use",
+                "first_used_at": "2026-12-03T10:00:00Z",
+                "last_used_at": "2026-12-03T10:00:00Z",
+            }
+        ],
         "strength": "likely",
         "basis": ["transcript"],
         "coverage": "complete",
@@ -287,7 +379,15 @@ def test_read_antigravity_cli_transcripts_never_buffers_or_repeats_text(
     result = read_antigravity_cli_transcripts(transcripts_dir=brain, observed_at=NOW)
     assert bufferings == [0]
     assert result["credentials.used"] == {
-        "value": [{"kind": "aws-long-lived-key", "count": 1, "how": "default-use"}],
+        "value": [
+            {
+                "kind": "aws-long-lived-key",
+                "count": 1,
+                "how": "default-use",
+                "first_used_at": "2026-12-03T10:00:00Z",
+                "last_used_at": "2026-12-03T10:00:00Z",
+            }
+        ],
         "strength": "likely",
         "basis": ["transcript"],
         "coverage": "complete",
@@ -341,7 +441,7 @@ def test_read_antigravity_cli_transcripts_recovers_bad_lines_symlinks_fifo_permi
         "missing": ["unreadable"],
     }
     assert lr["credentials.used"]["missing"] == ["unreadable"]  # type: ignore[index]
-    assert lr["run.last_active_on"]["missing"] == ["unreadable"]  # type: ignore[index]
+    assert lr["run.last_active_at"]["missing"] == ["unreadable"]  # type: ignore[index]
 
     # Symlink root, non-dir root, symlinked conv/transcript, FIFO, oversized, PermissionError, no-timestamp-only
     ext = tmp_path / "ext"
@@ -365,7 +465,7 @@ def test_read_antigravity_cli_transcripts_recovers_bad_lines_symlinks_fifo_permi
     (part / "c-sym-f" / ".system_generated" / "logs" / "transcript.jsonl").symlink_to(ext)
     pr = read_antigravity_cli_transcripts(transcripts_dir=part, observed_at=NOW)
     assert pr["run.ever_used"] == unknown_nla
-    assert pr["run.last_active_on"] == unknown_nla
+    assert pr["run.last_active_at"] == unknown_nla
     assert pr["activity.tool_uses"]["missing"] == ["not-looked-at"]  # type: ignore[index]
 
     fifo_dir = tmp_path / "fifo-brain"
@@ -377,7 +477,7 @@ def test_read_antigravity_cli_transcripts_recovers_bad_lines_symlinks_fifo_permi
     _write_jsonl(no_ts / "c1" / ".system_generated" / "logs" / "transcript.jsonl", [{"type": "USER_INPUT"}])
     ntr = read_antigravity_cli_transcripts(transcripts_dir=no_ts, observed_at=NOW)
     assert ntr["run.ever_used"] == {"value": "yes", "strength": "exact", "basis": ["transcript"]}
-    assert ntr["run.last_active_on"] == unknown_unr
+    assert ntr["run.last_active_at"] == unknown_unr
 
     perm = tmp_path / "perm-brain"
     t_perm = perm / "c1" / ".system_generated" / "logs" / "transcript.jsonl"
