@@ -59,9 +59,9 @@ def test_read_codex_reports_configuration_without_repeating_values(tmp_path):
     assert answers["permissions.agent.bypass_available"]["strength"] == "likely"
     assert answers["permissions.agent.bypass_previously_accepted"]["value"] is None
     assert answers["connections.tool_servers"]["value"] == [
-        {"name": "user-defined-1", "scope": "user", "source": "user-config", "transport": "stdio", "enabled": "no"},
+        {"name": "invented_fixture", "scope": "user", "source": "user-config", "transport": "stdio", "enabled": "no"},
         {
-            "name": "user-defined-2",
+            "name": "invented_remote",
             "scope": "project",
             "source": "project-config",
             "transport": "streamable-http",
@@ -71,7 +71,8 @@ def test_read_codex_reports_configuration_without_repeating_values(tmp_path):
     assert answers["credentials.in_settings"]["value"] == [
         {"kind": "token-shaped-in-settings", "count": 2, "scope": "user"},
     ]
-    assert "invented" not in repr(answers).lower()
+    for detail in ("invented-fixture", "fixture-project", "api_key"):
+        assert detail not in repr(answers).lower()
 
 
 @pytest.mark.unhappy
@@ -306,9 +307,7 @@ def test_read_codex_answers_use_record_strength_basis_and_coverage(tmp_path):
     assert answers["permissions.agent.projects"] == {"value": None, "strength": "unknown", "reason": "not-looked-at"}
     servers = answers["connections.tool_servers"]
     assert servers == {
-        "value": [
-            {"name": "user-defined-1", "scope": "managed", "source": "managed", "transport": "stdio", "enabled": "yes"}
-        ],
+        "value": [{"name": "fixture", "scope": "managed", "source": "managed", "transport": "stdio", "enabled": "yes"}],
         "strength": "exact",
         "basis": ["settings-file"],
         "coverage": "partial",
@@ -348,7 +347,7 @@ def test_read_codex_invalid_server_does_not_poison_other_declarations(tmp_path, 
     if body.endswith("}"):
         assert servers["reason"] == "not-looked-at"
     else:
-        assert servers["value"][0]["name"] == "user-defined-1"
+        assert servers["value"][0]["name"] == "good"
         assert servers["missing"] == ["held-in-vendor-account", "unreadable"]
 
 
@@ -714,3 +713,54 @@ def test_read_codex_applies_reviewed_full_access_and_untrusted_modes(
     assert answer["value"] == value
     assert answer["basis"] == [basis or ("transcript" if from_session else "settings-file")]
     assert answer["strength"] == ("exact" if basis is None and from_session else "likely")
+
+
+@pytest.mark.happy
+def test_read_codex_writes_real_tool_server_names_unless_disclosure_is_omitted(tmp_path):
+    from tests.record.test_record_write import _agent as record_agent
+    from tests.record.test_record_write import _machine, _scan_fields
+    from vigil.record import write_record
+
+    config = _file(
+        tmp_path,
+        "config",
+        'mcp_servers."fixture-Hyphen".command = "synthetic-program"\n'
+        '[mcp_servers]\nfixture_under.command = "synthetic-other"\n',
+    )
+    answer = read_codex(_agent(), **_settings(tmp_path, user=config))["connections.tool_servers"]
+    assert [server["name"] for server in answer["value"]] == ["fixture-Hyphen", "fixture_under"]
+    assert "synthetic-" not in repr(answer)
+    for omit in (None, ("server-names",)):
+        uid, _, fields = agent = record_agent(1)
+        fields["connections.tool_servers"] = answer
+        output = tmp_path / ("redacted" if omit else "default")
+        output.mkdir()
+        options = {"omit": omit} if omit else {}
+        path = write_record(_machine(agent), _scan_fields(), {uid: fields}, output, **options)
+        records = [json.loads(line) for line in path.read_text().splitlines()]
+        servers = records[1]["connections"]["tool_servers"]["value"]
+        assert [server["name"] for server in servers] == (
+            ["[omitted]", "[omitted]"] if omit else ["fixture-Hyphen", "fixture_under"]
+        )
+
+
+@pytest.mark.unhappy
+@pytest.mark.parametrize("bad_name", ["fixture space", "fixture.secret", "ghp_fixture", "x" * 125])
+def test_read_codex_excludes_invalid_or_secret_shaped_server_names(tmp_path, bad_name):
+    config = _file(
+        tmp_path,
+        "config",
+        f'[mcp_servers.{json.dumps(bad_name)}]\ncommand="fixture"\n[mcp_servers.good]\ncommand="fixture"\n',
+    )
+    answer = read_codex(_agent(), **_settings(tmp_path, user=config))["connections.tool_servers"]
+    assert [server["name"] for server in answer["value"]] == ["good"]
+    assert answer["missing"] == ["held-in-vendor-account", "unreadable"]
+    assert bad_name not in repr(answer)
+
+
+@pytest.mark.happy
+def test_read_codex_keeps_long_descriptive_tool_server_names(tmp_path):
+    name = "fixture-shared-developer-documentation-server"
+    config = _file(tmp_path, "config", f'[mcp_servers.{name}]\ncommand = "fixture"\n')
+    answer = read_codex(_agent(), **_settings(tmp_path, user=config))["connections.tool_servers"]
+    assert [server["name"] for server in answer["value"]] == [name]
