@@ -442,3 +442,24 @@ def test_product_answers_keeps_antigravity_clis_bypass_and_earlier_versions(tmp_
     earlier.mkdir()
     answers = _antigravity(earlier, {"permissions": rules}, version="1.5.6")
     assert answers["permissions.agent.widest_in_force"]["value"] == "interpreter-or-shell"
+
+
+# --- Owner, 2026-12-04: real tool-server names on by default; --omit server-names writes [omitted].
+@pytest.mark.happy
+@pytest.mark.parametrize(("omit", "shown"), [([], "example-notes"), (["server-names"], "[omitted]")])
+def test_write_scan_writes_claude_codes_tool_server_names_at_each_setting(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, omit: list[str], shown: str
+) -> None:
+    """A server in ~/.claude.json keeps its real name by default, and is [omitted] with --omit server-names."""
+    from vigil import scan
+
+    _discovery_settled(monkeypatch, {"claude-code"})
+    machine = _every_product(tmp_path)
+    home = machine["roots"].home
+    (home / ".claude.json").write_text(json.dumps({"mcpServers": {"example-notes": {"command": "node"}}}), "utf-8")
+    out = tmp_path / "out"
+    out.mkdir()
+    lines = [json.loads(line) for line in scan.write_scan(machine, out, omit=omit).read_text("utf-8").splitlines()]
+    claude = [line for line in lines[1:] if line["ai_agent"]["uid"] == "claude-code"][0]
+    names = [server["name"] for server in claude["connections"]["tool_servers"]["value"]]
+    assert names == [shown]

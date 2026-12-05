@@ -17,6 +17,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from vigil.readers._json_stream import MAX_FILE_BYTES, UNKNOWN_KEY, JsonStream, read_json_file
+from vigil.readers._toml_stream import _SECRET_LIKE, _SERVER_NAME, _SERVER_NAME_LIMIT
 
 _HOOK_EVENTS = {
     "SessionStart": "session-start",
@@ -85,9 +86,23 @@ def _scan_server(stream: JsonStream, depth: int) -> tuple[str, bool]:
     return (tr if tr is not None else ("stdio" if has_cmd else "other"), not disabled)
 
 
-def scan_mcp_map(stream: JsonStream, depth: int, declared: Collection[str]) -> list[_Server]:
-    """Stream an `mcpServers` map into (declared_name_or_none, transport, enabled) tuples."""
+def server_name(name: str | None) -> str | None:
+    """A configured tool-server name the record can carry (owner, 2026-12-04), by the rule #85 set for Codex: name
+    characters only, at most 120, and not shaped like a secret. Anything else is None."""
+    if name is None or not _SERVER_NAME.fullmatch(name) or _SECRET_LIKE.search(name):
+        return None
+    return name
+
+
+def scan_mcp_map(stream: JsonStream, depth: int, declared: Collection[str], *, named: bool = False) -> list[_Server]:
+    """Stream an `mcpServers` map into (name_or_none, transport, enabled) tuples: with named, each server's own key
+    checked by server_name; otherwise only a declared name."""
     out: list[_Server] = []
+    if named:
+        stream.scan_named_object(
+            _SERVER_NAME_LIMIT, lambda name, _ln: out.append((server_name(name), *_scan_server(stream, depth + 1)))
+        )
+        return out
     stream.scan_object(
         declared,
         lambda name, _ln: out.append((name if isinstance(name, str) else None, *_scan_server(stream, depth + 1))),
@@ -95,14 +110,16 @@ def scan_mcp_map(stream: JsonStream, depth: int, declared: Collection[str]) -> l
     return out
 
 
-def parse_mcp_stream(stream: JsonStream, *, allow_flat: bool, declared: Collection[str]) -> list[_Server]:
+def parse_mcp_stream(
+    stream: JsonStream, *, allow_flat: bool, declared: Collection[str], named: bool = False
+) -> list[_Server]:
     """Stream an MCP JSON document, supporting top-level `mcpServers` and optional flat plugin format."""
     out: list[_Server] = []
     root_keys = ("mcpServers", *declared) if allow_flat else ("mcpServers",)
 
     def on_root(k: str | object, _ln: int) -> None:
         if k == "mcpServers":
-            out.extend(scan_mcp_map(stream, 1, declared))
+            out.extend(scan_mcp_map(stream, 1, declared, named=named))
         elif allow_flat and stream.ws() == 123:
             out.append((k if isinstance(k, str) else None, *_scan_server(stream, 1)))
         else:

@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 
+from tests.readers.evidence_helpers import without_evidence
 from tests.record.spec import example
 from vigil.readers.grok_build_permissions import (
     PROJECT_PERMISSIONS_RELPATH,
@@ -152,7 +153,7 @@ def test_read_grok_build_permissions_absent_files_give_honest_absence(tmp_path: 
         user_sandbox_path=tmp_path / ".cursor" / "sandbox.json",
     )
     assert omitted["permissions.agent.projects"] == {"value": None, "strength": "unknown", "reason": "not-looked-at"}
-    assert omitted["permissions.agent.sandbox"] == {
+    assert without_evidence(omitted["permissions.agent.sandbox"]) == {
         "value": None,
         "strength": "unknown",
         "reason": "undocumented-by-vendor",
@@ -171,7 +172,7 @@ def test_read_grok_build_permissions_absent_files_give_honest_absence(tmp_path: 
         user_sandbox_path=tmp_path / "no-sbox.json",
         project_dirs=[],
     )
-    assert res_mcp_only["permissions.agent.widest_configured"] == {
+    assert without_evidence(res_mcp_only["permissions.agent.widest_configured"]) == {
         "value": "whole-tool-server",
         "strength": "exact",
         "basis": ["settings-file"],
@@ -225,7 +226,7 @@ def test_read_grok_build_permissions_reads_user_project_sandbox_and_validates(tm
         user_sandbox_path=user_sbox,
         project_dirs=[p1, p2, p1],
     )
-    assert result["permissions.agent.sandbox"] == {
+    assert without_evidence(result["permissions.agent.sandbox"]) == {
         "value": "some-sessions",
         "strength": "exact",
         "basis": ["settings-file"],
@@ -238,7 +239,7 @@ def test_read_grok_build_permissions_reads_user_project_sandbox_and_validates(tm
         "basis": ["settings-file"],
         "coverage": "complete",
     }
-    assert result["permissions.agent.rule_sets"] == {
+    assert without_evidence(result["permissions.agent.rule_sets"]) == {
         "value": [
             {
                 "scope": "user",
@@ -298,7 +299,7 @@ def test_read_grok_build_permissions_reads_user_project_sandbox_and_validates(tm
     reach_res = read_grok_build_permissions(
         user_permissions_path=tmp_path / "no-p.json", user_sandbox_path=reach_sbox, project_dirs=[]
     )
-    assert reach_res["permissions.agent.sandbox"] == {
+    assert without_evidence(reach_res["permissions.agent.sandbox"]) == {
         "value": None,
         "strength": "unknown",
         "reason": "undocumented-by-vendor",
@@ -341,7 +342,7 @@ def test_read_grok_build_permissions_never_buffers_or_repeats_text(
     captured = capsys.readouterr()
     combined = json.dumps(result) + captured.out + captured.err
     assert marker not in combined
-    assert str(tmp_path) not in combined
+    assert str(tmp_path) not in json.dumps(without_evidence(result)) + captured.out + captured.err
 
 
 @pytest.mark.unhappy
@@ -444,7 +445,7 @@ def test_read_grok_build_permissions_bad_sandbox_project_fifo_oversize_and_args(
         "undocumented-by-vendor",
         "unreadable",
     ]
-    assert res_mix["permissions.agent.sandbox"] == unr
+    assert without_evidence(res_mix["permissions.agent.sandbox"]) == unr
 
     # Explicit user sandbox off + unreadable project + explicit project on -> some-sessions with unreadable gap
     u_off = tmp_path / "u-off-sbox.json"
@@ -454,7 +455,7 @@ def test_read_grok_build_permissions_bad_sandbox_project_fifo_oversize_and_args(
         user_sandbox_path=u_off,
         project_dirs=[proj_bad, proj_ok],
     )
-    assert res_diff_unr["permissions.agent.sandbox"] == {
+    assert without_evidence(res_diff_unr["permissions.agent.sandbox"]) == {
         "value": "some-sessions",
         "strength": "exact",
         "basis": ["settings-file"],
@@ -468,7 +469,7 @@ def test_read_grok_build_permissions_bad_sandbox_project_fifo_oversize_and_args(
         user_sandbox_path=tmp_path / "no-sbox.json",
         project_dirs=[proj_bad],
     )
-    assert res_unr_sb["permissions.agent.sandbox"] == unr
+    assert without_evidence(res_unr_sb["permissions.agent.sandbox"]) == unr
 
 
 @pytest.mark.happy

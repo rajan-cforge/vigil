@@ -237,17 +237,17 @@ def test_read_claude_code_connections_servers_hooks_and_plugins_validate_as_reco
 
     assert result["connections.tool_servers"]["value"] == [
         {
-            "name": "user-defined-1",
+            "name": "corp-mcp",
             "scope": "managed",
             "source": "managed",
             "transport": "streamable-http",
             "enabled": "yes",
         },
-        {"name": "user-defined-2", "scope": "user", "source": "user-config", "transport": "stdio", "enabled": "yes"},
-        {"name": "user-defined-3", "scope": "user", "source": "user-config", "transport": "http-sse", "enabled": "no"},
-        {"name": "user-defined-4", "scope": "local", "source": "user-config", "transport": "other", "enabled": "yes"},
+        {"name": "private-mem", "scope": "user", "source": "user-config", "transport": "stdio", "enabled": "yes"},
+        {"name": "sse-srv", "scope": "user", "source": "user-config", "transport": "http-sse", "enabled": "no"},
+        {"name": "local-ws", "scope": "local", "source": "user-config", "transport": "other", "enabled": "yes"},
         {
-            "name": "user-defined-5",
+            "name": "proj-http",
             "scope": "project",
             "source": "project-config",
             "transport": "streamable-http",
@@ -422,8 +422,10 @@ def test_read_claude_code_connections_skips_credentials_and_repeats_nothing(
     assert bufferings and all(b == 0 for b in bufferings)
     captured = capsys.readouterr()
     combined = json.dumps(result) + captured.out + captured.err
-    for forbidden in (marker, "my-secret-client-server", "API_TOKEN", "SECRET_KEY", str(tmp_path)):
+    for forbidden in (marker, "API_TOKEN", "SECRET_KEY", str(tmp_path)):
         assert forbidden not in combined
+    # The server's real name is carried (owner, 2026-12-04); --omit server-names hides it in the writer.
+    assert [server["name"] for server in result["connections.tool_servers"]["value"]] == ["my-secret-client-server"]
 
 
 @pytest.mark.unhappy
@@ -727,3 +729,28 @@ def test_read_claude_code_connections_scan_wiring_records_reader_failure(
     assert ans["connections.hooks"] == unr
     assert ans["connections.plugins"] == unr
     assert readers["agent-settings"] == {"state": "failed", "reason": "unreadable"}
+
+
+@pytest.mark.unhappy
+@pytest.mark.parametrize(
+    "name",
+    ["ghp_" + "a1B2c3D4" * 5, "x" * 121, "has space", "dot.name", "3f6c1d0e-1a2b-4c3d-8e4f-5a6b7c8d9e0f"],
+)
+def test_read_claude_code_connections_leaves_out_a_server_name_it_cannot_carry(tmp_path: Path, name: str) -> None:
+    """A name that is too long, outside the name characters or shaped like a secret is left out with an unreadable
+    gap (as #85 does for Codex); a good name beside it is kept."""
+    user_state = tmp_path / ".claude.json"
+    _write_json(user_state, {"mcpServers": {name: {"command": "node"}, "notes": {"command": "node"}}})
+    result = read_claude_code_connections(
+        managed_mcp_path=None,
+        managed_settings_path=tmp_path / "managed-settings.json",
+        user_state_path=user_state,
+        user_settings_path=tmp_path / ".claude" / "settings.json",
+        remote_settings_path=tmp_path / ".claude" / "remote-settings.json",
+        plugins_dir=tmp_path / ".claude" / "plugins",
+        project_dirs=[],
+    )
+    servers = result["connections.tool_servers"]
+    assert [server["name"] for server in servers["value"]] == ["notes"]
+    assert "unreadable" in servers["missing"]
+    assert name not in json.dumps(result)
