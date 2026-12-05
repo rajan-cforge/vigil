@@ -389,3 +389,41 @@ def test_discover_preserves_scope_gaps(roots: Roots, options: dict) -> None:
     assert agent.anchors == ()
     assert agent.components == ()
     assert not agent.launchd_programs
+
+
+@pytest.mark.happy
+def test_discover_uses_newest_native_claude_version_without_running_programs(roots, monkeypatch):
+    from vigil.registry import KNOWN_AGENTS
+
+    entry = next(entry for entry in KNOWN_AGENTS if entry.slug == "claude-code")
+    versions = roots.home / ".local/share/claude/versions"
+    newest = versions / "2.10.0/claude"
+    newest.parent.mkdir(parents=True)
+    newest.touch()
+    older = versions / "2.9.9"
+    older.touch()
+    (versions / "2.10.0-preview.1").touch()
+    (versions / "2.11.0").mkdir()  # An empty staging folder is not a native install.
+
+    def blocked(*args, **kwargs):
+        pytest.fail("native version discovery opened a file")
+
+    monkeypatch.setattr(Path, "open", blocked)
+    (found,) = discover((entry,), roots)
+    assert found.installed == TriValue(Tri.YES)
+    assert found.version == "2.10.0"
+    assert str(newest.resolve()) in found.anchors
+    assert str(older.resolve()) in found.anchors
+
+
+@pytest.mark.unhappy
+def test_discover_leaves_native_claude_version_unknown_for_an_invalid_name(roots):
+    from vigil.registry import KNOWN_AGENTS
+
+    entry = next(entry for entry in KNOWN_AGENTS if entry.slug == "claude-code")
+    candidate = roots.home / ".local/share/claude/versions/2.invented-marker"
+    candidate.parent.mkdir(parents=True)
+    candidate.touch()
+    (found,) = discover((entry,), roots)
+    assert found.installed == TriValue(Tri.YES)
+    assert found.version is None
