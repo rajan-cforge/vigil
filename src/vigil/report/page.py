@@ -106,7 +106,7 @@ _SCRIPT = """
   add(checked, el("h2", "What was checked, and what was not"));
   var list = add(checked, el("ul"));
   data.checked.readers.forEach(function (r) { add(list, el("li", r.name + ": " + r.state)); });
-  add(list, el("li", "Looked for and not found: " + (data.checked.not_found.join(", ") || "none")));
+  add(list, el("li", "Looked for and not found: " + data.checked.not_found));
   var p = data.problems;
   add(list, el("li", "Lines the reader rejected: " + p.rejected_lines + "; values shown as invalid: " +
     p.invalid_values + "; values shown as unrecognised: " + p.unrecognised_values));

@@ -100,25 +100,46 @@ def _shown(answer: object, words: Mapping[str, str]) -> str:
 
 
 def _in_force(item: Mapping) -> object:
-    """What applies: the widest group in force over the running sessions; with none, what the next start applies."""
-    sessions = _dig(item, "run.instances.value")
+    """What applies: the widest group in force over the running sessions; with none, what the next start applies.
+
+    Sessions that could not all be listed leave the answer partial, with their reasons: a session not listed could
+    be wider (Codex's review of 3347de6)."""
+    listed = _dig(item, "run.instances")
+    sessions = _dig(listed, "value")
     answers = (
         [_dig(s, "widest_in_force") for s in sessions if isinstance(s, Mapping)] if isinstance(sessions, list) else []
     )
     if not answers:
         mode = _dig(item, "permissions.agent.starting_mode.value")
-        return (
+        found = (
             {"value": "bypass-mode", "strength": "exact"}
             if mode == "bypass"
             else _dig(item, "permissions.agent.widest_configured")
         )
-    unknown = [answer for answer in answers if _why(answer) is not None]
-    order = list(WIDEST_WORDS)
-    return (
-        unknown[0]
-        if unknown
-        else min(answers, key=lambda a: order.index(a.get("value")) if a.get("value") in order else 0)
-    )
+    else:
+        unknown = [answer for answer in answers if _why(answer) is not None]
+        order = list(WIDEST_WORDS)
+        found = (
+            unknown[0]
+            if unknown
+            else min(answers, key=lambda a: order.index(a.get("value")) if a.get("value") in order else 0)
+        )
+    gaps = _gaps(listed)
+    if not gaps or _why(found) is not None:
+        return found
+    earlier = found.get("missing") if found.get("coverage") == "partial" else []  # type: ignore[union-attr]
+    earlier = [reason for reason in earlier if isinstance(reason, str)] if isinstance(earlier, list) else []
+    return {**found, "coverage": "partial", "missing": list(dict.fromkeys([*earlier, *gaps]))}  # type: ignore[arg-type]
+
+
+def _gaps(answer: object) -> list[str]:
+    """The reasons an answer was not read in full: its own reason when unknown, its missing list when partial."""
+    if answer == INVALID or not isinstance(answer, Mapping):
+        return ["unreadable"]
+    if answer.get("strength") == "unknown":
+        return [answer.get("reason") if isinstance(answer.get("reason"), str) else "unreadable"]
+    missing = answer.get("missing") if answer.get("coverage") == "partial" else []
+    return [reason for reason in missing if isinstance(reason, str)] if isinstance(missing, list) else []
 
 
 def _why(answer: object) -> str | None:
@@ -130,7 +151,9 @@ def _why(answer: object) -> str | None:
     if answer.get("strength") == "unknown":
         return _reason(answer.get("reason"))
     value = answer.get("value")
-    return "unrecognised value" if isinstance(value, Mapping) else None
+    if isinstance(value, Mapping):
+        return "unrecognised value" if value.get("vigil_reader") == "unrecognised value" else "invalid value"
+    return None
 
 
 def _tally(parts: list[tuple[int, list[str]]]) -> dict[str, object]:
@@ -157,18 +180,31 @@ def _widest_parts(answer: object) -> tuple[int, list[str]]:
     return _parts(answer, int(isinstance(value, str) and value not in _NARROW))
 
 
+def _entries(answer: Mapping) -> tuple[list[Mapping], bool]:
+    """A credential answer's well-formed entries, and whether anything in its value was not one."""
+    value = answer.get("value")
+    if not isinstance(value, list):
+        return [], True
+    entries = [
+        e for e in value if isinstance(e, Mapping) and isinstance(e.get("kind"), str) and e["kind"] in CREDENTIAL_WORDS
+    ]
+    return entries, len(entries) != len(value)
+
+
 def _credentials(answer: object) -> str:
-    if not isinstance(answer, Mapping) or answer.get("strength") == "unknown" or answer == INVALID:
+    if _why(answer) is not None:
         return _shown(answer, {})
-    entries = [entry for entry in answer.get("value") or [] if isinstance(entry, Mapping)]
-    kinds = [CREDENTIAL_WORDS.get(str(entry.get("kind")), "Invalid value") for entry in entries]
-    return (", ".join(dict.fromkeys(kinds)) or "None found") + _missing(answer)
+    entries, bad = _entries(answer)  # type: ignore[arg-type]
+    kinds = [CREDENTIAL_WORDS[entry["kind"]] for entry in entries] + (["Invalid value"] if bad else [])
+    return (", ".join(dict.fromkeys(kinds)) or "None found") + _missing(answer)  # type: ignore[arg-type]
 
 
-def _count(answer: object) -> int:
-    entries = answer.get("value") if isinstance(answer, Mapping) else None
-    counts = [entry.get("count") for entry in entries or [] if isinstance(entry, Mapping)]
-    return sum(count for count in counts if type(count) is int and count > 0)
+def _credential_parts(answer: object) -> tuple[int, list[str]]:
+    if _why(answer) is not None:
+        return _parts(answer, 0)
+    entries, bad = _entries(answer)  # type: ignore[arg-type]
+    count, reasons = _parts(answer, sum(e["count"] for e in entries if type(e.get("count")) is int and e["count"] > 0))
+    return count, ["invalid value", *reasons] if bad else reasons
 
 
 def _agent(item: Mapping) -> dict[str, object]:
@@ -196,12 +232,27 @@ def _readers(scan: Mapping) -> list[dict[str, str]]:
     return rows
 
 
+def _not_found(names: list[str], answer: object) -> str:
+    """The products looked for and not found; only a complete, empty list reads 'none'."""
+    if _why(answer) is not None or not isinstance(_dig(answer, "value"), list):
+        return _shown(answer if _why(answer) is not None else INVALID, {})
+    return (", ".join(names) or "none") + _missing(answer)  # type: ignore[arg-type]
+
+
+def _products(count: object, names: list[str], answer: object) -> object:
+    """How many known products were looked for: a number only when the not-found list was read."""
+    if _why(answer) is not None or not isinstance(_dig(answer, "value"), list):
+        return _not_found(names, answer)
+    return count + len(names) if type(count) is int else NOT_IN_RECORD
+
+
 def machine_view(found: RecordFile) -> dict[str, object]:
     """Return the machine report's data for one read record file, every value text or a whole number."""
     scan = found.scan or {}
     items = list(found.items)
     agents = [_agent(item) for item in items]
-    not_found = _dig(scan, "not_installed.value")
+    looked_for = scan.get("not_installed")
+    not_found = _dig(looked_for, "value")
     not_found = [name for name in not_found if isinstance(name, str)] if isinstance(not_found, list) else []
     count = scan.get("item_count")
     refused = scan.get("item_refused")
@@ -225,14 +276,12 @@ def machine_view(found: RecordFile) -> dict[str, object]:
                 [_parts(a, int(_dig(a, "value") == "yes")) for a in (_dig(i, "run.running") for i in items)]
             ),
             "act_without_asking": _tally([_widest_parts(answer) for answer in in_force]),
-            "credentials_in_reach": _tally(
-                [_parts(a, _count(a)) for a in (_dig(item, "credentials.in_reach") for item in tools)]
-            ),
+            "credentials_in_reach": _tally([_credential_parts(_dig(item, "credentials.in_reach")) for item in tools]),
         },
         "agents": agents,
         "checked": {
-            "products": count + len(not_found) if type(count) is int and found.scan else NOT_IN_RECORD,
-            "not_found": not_found,
+            "products": _products(count, not_found, looked_for) if found.scan else NOT_IN_RECORD,
+            "not_found": _not_found(not_found, looked_for),
             "readers": _readers(scan),
         },
         "problems": {
