@@ -125,3 +125,11 @@ def test_machine_report_html_heads_the_page_with_the_computer_name() -> None:
     html = page.machine_report_html(model.machine_view(read_record(Path("/nonexistent"))))
     assert 'el("h1", m.computer)' in html
     assert html.index("m.computer") < html.index("m.host")
+
+
+@pytest.mark.happy
+def test_machine_report_html_has_a_findings_section_whose_rank_class_comes_from_a_fixed_list() -> None:
+    """The findings table is drawn by the script; a rank outside the five becomes Not checked, so no record value
+    becomes a class name."""
+    html = page.machine_report_html(model.machine_view(read_record(Path("/nonexistent"))))
+    assert 'risks.id = "findings"' in html and "hasOwnProperty.call(RANK, f.rank)" in html

@@ -345,6 +345,12 @@ def _products(count: object, names: list[str], answer: object) -> object:
     return f"Checked for {count + len(names)} known AI products{partial}" if partial else count + len(names)
 
 
+def _findings(items: list) -> list[dict]:
+    from vigil.report.findings import machine_findings  # findings reads this module's helpers
+
+    return machine_findings(items)
+
+
 def machine_view(found: RecordFile) -> dict[str, object]:
     """Return the machine report's data for one read record file, every value text or a whole number."""
     scan = found.scan or {}
@@ -380,6 +386,7 @@ def machine_view(found: RecordFile) -> dict[str, object]:
             "credentials_in_reach": _tally([_credential_parts(_dig(item, "credentials.in_reach")) for item in tools]),
         },
         "agents": agents,
+        "findings": _findings(items),
         "details": [_details(item) for item in items],
         "checked": {
             "products": _products(count, not_found, looked_for) if found.scan else NOT_IN_RECORD,
