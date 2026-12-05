@@ -124,7 +124,7 @@ def _project_modes_ignored(agent_id: object, version: object) -> bool:
     return agent_id == "claude-code" and found is not None and found >= (2, 1, 257)
 
 
-def _context_widest(sets: list[dict], default: str | None, ignored: bool = False) -> str:
+def _context_widest(sets: list[dict], default: str | None, ignored: bool = False, drops: bool = True) -> str:
     """The widest group in force in one context: the first mode set in settings precedence decides (claims K1, R2)."""
     modes = [
         rule_set.get("default_mode")
@@ -138,18 +138,31 @@ def _context_widest(sets: list[dict], default: str | None, ignored: bool = False
     mode = next((m for m in modes if isinstance(m, str) and m != "not-set"), default)
     if mode == "bypass":
         return "bypass-mode"
-    certain, _possible = DROPPED.get(str(mode), ((), ()))
+    certain, _possible = DROPPED.get(str(mode), ((), ())) if drops else ((), ())
     counts, total = _counts(sets)
     low = sum(counts.get(group, 0) for group in certain)
     return _widest(VOCABULARIES["widest_in_force"], counts, total - low, certain)
 
 
-def install_widest_in_force(rule_sets: object, *, agent_id: object = None, version: object = None) -> dict[str, object]:
+def install_widest_in_force(
+    rule_sets: object, *, agent_id: object = None, version: object = None, starting_mode: object = None
+) -> dict[str, object]:
     """permissions.agent.widest_in_force: the widest group in force for a session started now without a launch flag.
 
     The widest over every context the rule sets describe: outside any project, and in each project. Launch flags are
     not read (claims R2, step 1), so the answer is likely and partial at best; unknown when the rule sets are.
+
+    A product whose mode is one install-wide setting (Codex: approval policy and sandbox, claims X20 with FX10's
+    defaults) passes its starting_mode answer: it is every context's mode, and unknown when it is unknown, since it
+    could be bypass. The modes' dropped rules (claims R5) are Claude Code's; no row says another product drops any.
     """
+    mode_gaps: list[str] = []
+    if starting_mode is not None:
+        mode = starting_mode.get("value") if isinstance(starting_mode, dict) else None
+        if not isinstance(mode, str) or starting_mode.get("strength") == "unknown":  # type: ignore[union-attr]
+            reason = starting_mode.get("reason") if isinstance(starting_mode, dict) else None
+            return {"value": None, "strength": "unknown", "reason": reason if isinstance(reason, str) else "unreadable"}
+        mode_gaps = _reasons(starting_mode)  # type: ignore[arg-type]
     value = rule_sets.get("value") if isinstance(rule_sets, dict) else None
     if not isinstance(rule_sets, dict) or rule_sets.get("strength") == "unknown" or not isinstance(value, list):
         reason = rule_sets.get("reason") if isinstance(rule_sets, dict) else None
@@ -164,16 +177,17 @@ def install_widest_in_force(rule_sets: object, *, agent_id: object = None, versi
     projects = {str(rule_set["project"]) for rule_set in sets if rule_set.get("project")}
     contexts = [shared] + [shared + [s for s in sets if str(s.get("project")) == p] for p in sorted(projects)]
     order = VOCABULARIES["widest_in_force"]
-    default = documented_default_mode(agent_id, version)
+    default = starting_mode["value"] if isinstance(starting_mode, dict) else documented_default_mode(agent_id, version)
     ignored = _project_modes_ignored(agent_id, version)
-    widest = min((_context_widest(context, default, ignored) for context in contexts), key=order.index)
+    drops = agent_id is None or agent_id == "claude-code"
+    widest = min((_context_widest(context, default, ignored, drops) for context in contexts), key=order.index)
     strength = max("likely", str(rule_sets.get("strength")), key=_rank)
     return {
         "value": widest,
         "strength": strength if strength in VOCABULARIES["strength"] else "likely",
         "basis": ["settings-file", "vendor-documentation"],
         "coverage": "partial",
-        "missing": sorted({*_reasons(rule_sets), "not-looked-at"}),
+        "missing": sorted({*_reasons(rule_sets), *mode_gaps, "not-looked-at"}),
     }
 
 
@@ -186,6 +200,7 @@ def _install(line: dict) -> list[str]:
         _dig(line, "permissions.agent.rule_sets"),
         agent_id=_dig(line, "ai_agent.uid"),
         version=_dig(line, "ai_agent.version"),
+        starting_mode=_dig(line, "permissions.agent.starting_mode"),
     )
     if force.get("value") != found.get("value"):
         problems.append("permissions.agent.widest_in_force: not the widest group in force over the rule sets")

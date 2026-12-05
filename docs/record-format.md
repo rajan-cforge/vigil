@@ -629,6 +629,12 @@ Three roll-ups are computed from the groups, and they answer different questions
   always `partial`, with `not-looked-at` in `missing` beside the rule sets' own reasons.
   Its basis is `settings-file` and `vendor-documentation`. It is `unknown`, with the rule
   sets' reason, when they are unknown.
+  The rules a starting mode sets aside (the table below, claims R5) are Claude Code's; for
+  other products no claims row says a mode sets any rule aside, so none is. Codex CLI and
+  ChatGPT Desktop set their mode once for the install, from the approval policy and the
+  sandbox (claims X20, with FX10's defaults): their `permissions.agent.starting_mode` is every
+  context's mode, its `missing` reasons are added, and when it is `unknown` this answer is
+  `unknown` with its reason, since it could be `bypass`.
 
 What each starting mode sets aside:
 

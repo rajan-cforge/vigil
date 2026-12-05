@@ -50,6 +50,11 @@ _ACTIVITY = (
 _CC_CONN_FIELDS = ("connections.tool_servers", "connections.hooks", "connections.plugins")
 _CODEX_FIELDS = (*_MODE_FIELDS, "permissions.agent.shared_settings_with", "permissions.agent.trusted_projects")
 _CODEX_FIELDS += ("permissions.agent.projects", "connections.tool_servers", "credentials.in_settings", "run.ever_used")
+_CODEX_FIELDS += (
+    "permissions.agent.rule_sets",
+    "permissions.agent.widest_configured",
+    "permissions.agent.starting_mode",
+)
 _GROK_PERM_FIELDS = (
     "permissions.agent.managed_settings",
     "permissions.agent.starting_mode",
@@ -214,15 +219,29 @@ def product_answers(agent: Agent, machine: Mapping, roots: Roots, readers: dict)
         paths = {key: machine.get(f"codex_{key}") for key in ("system_config", "requirements", "legacy_managed")}
         paths = {key: path if isinstance(path, Path) else None for key, path in paths.items()}
         sessions = _files(home / ".codex" / "sessions", ".jsonl")
+        # Only folders the caller knows Codex trusts (claims X6): with none given, projects stay not looked at.
+        trusted = machine.get("codex_trusted_projects")
+        projects = (
+            [Path(folder) / ".codex" / "config.toml" for folder in trusted] if isinstance(trusted, list) else None
+        )
         codex = lambda: read_codex(  # noqa: E731 - one call, named for _call
             agent,
             user=home / ".codex" / "config.toml",
             system=paths["system_config"],
             managed=paths["requirements"],
             legacy_managed=paths["legacy_managed"],
+            trusted_projects=projects,
             sessions=sessions,
         )
-        return _call(readers, "agent-settings", _CODEX_FIELDS, codex)
+        answers = _call(readers, "agent-settings", _CODEX_FIELDS, codex)
+        # The install-wide answer from Codex's own mode (X20, FX10) and rules (X17).
+        answers["permissions.agent.widest_in_force"] = install_widest_in_force(
+            answers.get("permissions.agent.rule_sets"),
+            agent_id=agent.id,
+            version=agent.version,
+            starting_mode=answers.get("permissions.agent.starting_mode"),
+        )
+        return answers
     if agent.id == "antigravity-cli":
         settings = default_antigravity_cli_settings_path(home)
         perms = _call(
