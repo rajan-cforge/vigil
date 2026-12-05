@@ -406,3 +406,39 @@ def test_write_scan_records_listening_ports_it_could_not_read(tmp_path: Path, mo
     claude = [line for line in lines[1:] if line["ai_agent"]["uid"] == "claude-code"][0]
     assert claude["exposure"]["listening"] == {"value": None, "strength": "unknown", "reason": "unreadable"}
     assert lines[0]["scan_coverage"]["readers"]["listening-sockets"] == {"state": "failed", "reason": "unreadable"}
+
+
+# --- Owner, 2026-12-05: Antigravity CLI's install-wide answer; a mode not set means auto (claims AG3).
+def _antigravity(tmp_path: Path, settings: dict, version: str | None = None) -> dict:
+    from vigil.registry import Agent, Tri, TriValue
+    from vigil.scan._readers import product_answers
+
+    machine = _every_product(tmp_path)
+    path = machine["roots"].home / ".gemini" / "antigravity-cli" / "settings.json"
+    path.write_text(json.dumps(settings), encoding="utf-8")
+    agent = Agent(
+        id="antigravity-cli", name="Antigravity CLI", known=True, installed=TriValue(Tri.YES), version=version
+    )
+    return product_answers(agent, machine, machine["roots"], {})
+
+
+@pytest.mark.happy
+def test_product_answers_writes_antigravity_clis_install_wide_widest_in_force_in_auto(tmp_path: Path) -> None:
+    """No agentMode set: auto, which sets aside an interpreter rule for certain; launch flags remain a gap."""
+    answers = _antigravity(tmp_path, {"permissions": {"allow": ["command(python3 *)"]}})
+    assert answers["permissions.agent.widest_configured"]["value"] == "interpreter-or-shell"
+    widest = answers["permissions.agent.widest_in_force"]
+    assert widest["value"] == "no-allow-rules" and widest["strength"] == "likely"
+    assert "not-looked-at" in widest["missing"]
+
+
+@pytest.mark.unhappy
+def test_product_answers_keeps_antigravity_clis_bypass_and_earlier_versions(tmp_path: Path) -> None:
+    """Always proceed is bypass; before v1.5.7 auto is not the documented default, so nothing is set aside."""
+    rules = {"allow": ["command(python3 *)"]}
+    answers = _antigravity(tmp_path, {"toolPermission": "always-proceed", "permissions": rules})
+    assert answers["permissions.agent.widest_in_force"]["value"] == "bypass-mode"
+    earlier = tmp_path / "earlier"
+    earlier.mkdir()
+    answers = _antigravity(earlier, {"permissions": rules}, version="1.5.6")
+    assert answers["permissions.agent.widest_in_force"]["value"] == "interpreter-or-shell"
