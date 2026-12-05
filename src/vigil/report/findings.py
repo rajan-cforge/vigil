@@ -26,7 +26,19 @@ UNSOURCED = "Fix not yet sourced"
 _WIDE = frozenset({"bypass-mode", "unrestricted-shell", "interpreter-or-shell"})
 _MEDIUM = frozenset({"runs-other-commands", "package-runner-or-installer"})
 _NARROW = frozenset({"narrow-rules-only", "no-allow-rules"})
-_LONG_LIVED = frozenset({"aws-long-lived-key", "gcloud-config", "token-shaped-in-settings"})
+_LONG_LIVED = frozenset(
+    {
+        "aws-long-lived-key",
+        "gcloud-config",
+        "token-shaped-in-settings",
+        "github-cli-login",
+        "netrc-entry",
+        "package-registry-token",
+    }
+)
+"""Kinds that hold a long-lived secret; aws-sso-profile is not one (its credentials are short-lived)."""
+_MAY_BE_LONG_LIVED = frozenset({"docker-login", "kube-context"})
+_PROTECTED = frozenset({"system-keychain", "passphrase"})
 _SANDBOX_OFF = frozenset({"off", "full-access"})
 _OPEN_WORDS: Mapping[str, str] = {"every-interface": "every interface", "network-address": "a network address"}
 _OPEN = frozenset(_OPEN_WORDS)
@@ -34,7 +46,7 @@ _IGNORED_GAPS = frozenset({"no-reader"})
 
 
 def _finding(rank: str, agent: str, title: str, so_what: str, *answers: object, unconfirmed: str = "") -> dict:
-    evidence = [_evidence(entry) for answer in answers for entry in _entries(_dig(answer, "evidence"))]
+    evidence = [_evidence(entry) for answer in answers for entry in _entries(model._dig(answer, "evidence"))]
     return {
         "rank": rank,
         "agent": agent,
@@ -49,10 +61,6 @@ def _finding(rank: str, agent: str, title: str, so_what: str, *answers: object, 
 def _is(value: object, words: frozenset[str]) -> bool:
     """Whether a record value is one of the words; a value that is not text never is (and is never hashed)."""
     return isinstance(value, str) and value in words
-
-
-def _dig(node: object, key: str) -> object:
-    return node.get(key) if isinstance(node, Mapping) else None
 
 
 def _entries(node: object) -> list[Mapping]:
@@ -72,7 +80,7 @@ def _gaps(answer: object) -> list[str]:
     why = model._why(answer)
     if why is not None:
         return [why]
-    missing = _dig(answer, "missing") if _dig(answer, "coverage") == "partial" else None
+    missing = model._dig(answer, "missing") if model._dig(answer, "coverage") == "partial" else None
     reasons = [m for m in missing if isinstance(m, str) and m not in _IGNORED_GAPS] if isinstance(missing, list) else []
     return [model._reason(reason) for reason in reasons]
 
@@ -82,10 +90,14 @@ def _credentials(item: Mapping) -> tuple[str, list[str], list[object]]:
     in_reach = model._dig(item, "credentials.in_reach")
     in_settings = model._dig(item, "credentials.in_settings")
     answers = [in_reach, in_settings]
-    entries = [e for a in answers if model._why(a) is None for e in _entries(_dig(a, "value"))]
-    if any(_is(e.get("kind"), _LONG_LIVED) or _ssh_open(e) == "yes" for e in entries):
+    entries = [e for a in answers if model._why(a) is None for e in _entries(model._dig(a, "value"))]
+    if any(_is(e.get("kind"), _LONG_LIVED) and not _is(e.get("protection"), _PROTECTED) for e in entries):
+        return "yes", [], answers
+    if any(_ssh_open(e) == "yes" for e in entries):
         return "yes", [], answers
     reasons = _gaps(in_reach)
+    if any(_is(e.get("kind"), _MAY_BE_LONG_LIVED) and not _is(e.get("protection"), _PROTECTED) for e in entries):
+        reasons.append("a Docker login or Kubernetes context may hold a long-lived secret")
     if any(_ssh_open(e) == "unknown" for e in entries):
         reasons.append("an SSH key's passphrase could not be checked")
     if model._why(in_reach) is not None:
@@ -103,7 +115,7 @@ def _ssh_open(entry: Mapping) -> str:
 
 
 def _permission(item: Mapping, agent: str, in_force: object) -> list[dict]:
-    value, why = _dig(in_force, "value"), model._why(in_force)
+    value, why = model._dig(in_force, "value"), model._why(in_force)
     known = why is None and isinstance(value, str) and value in model.WIDEST_WORDS
     held, reasons, answers = _credentials(item)
     if not known and held == "unknown":
@@ -115,7 +127,9 @@ def _permission(item: Mapping, agent: str, in_force: object) -> list[dict]:
         return []
     doing = model.WIDEST_WORDS[str(value)].lower() if known else "possibly any command"
     unconfirmed = [] if known else [why or "invalid value"]
-    if held == "yes" or (held in ("maybe", "unknown") and known):
+    # The worst case on each side: an unknown in force with credentials yes or maybe, or a known wide in force with
+    # credentials maybe or unknown, is Critical, unconfirmed. Both unknown was a Not checked row above.
+    if held in ("yes", "maybe") or (held == "unknown" and known):
         unconfirmed += [] if held == "yes" else reasons
         so_what = f"It can run {doing} without asking, with a long-lived credential in reach."
         text = f"unconfirmed: {', '.join(unconfirmed)}" if unconfirmed else ""
@@ -128,9 +142,9 @@ def _permission(item: Mapping, agent: str, in_force: object) -> list[dict]:
 
 def _other_rows(item: Mapping, agent: str, in_force: object) -> list[dict]:
     rows: list[dict] = []
-    value = _dig(in_force, "value") if model._why(in_force) is None else None
+    value = model._dig(in_force, "value") if model._why(in_force) is None else None
     accepted = model._dig(item, "permissions.agent.bypass_previously_accepted")
-    if _dig(accepted, "value") == "yes":
+    if model._dig(accepted, "value") == "yes":
         rows.append(
             _finding(
                 "high",
@@ -141,7 +155,7 @@ def _other_rows(item: Mapping, agent: str, in_force: object) -> list[dict]:
             )
         )
     settings = model._dig(item, "credentials.in_settings")
-    if any(e.get("kind") == "token-shaped-in-settings" for e in _entries(_dig(settings, "value"))):
+    if any(e.get("kind") == "token-shaped-in-settings" for e in _entries(model._dig(settings, "value"))):
         rows.append(
             _finding(
                 "high",
@@ -172,10 +186,10 @@ def _other_rows(item: Mapping, agent: str, in_force: object) -> list[dict]:
             )
         )
     sandbox = model._dig(item, "permissions.agent.sandbox")
-    if _is(_dig(sandbox, "value"), _SANDBOX_OFF):
+    if _is(model._dig(sandbox, "value"), _SANDBOX_OFF):
         rows.append(_finding("medium", agent, "Its sandbox is off", "Commands it runs are not confined.", sandbox))
     managed = model._dig(item, "permissions.agent.managed_settings")
-    if _dig(managed, "value") == "no":
+    if model._dig(managed, "value") == "no":
         rows.append(_finding("medium", agent, "No managed policy", "Nothing the company sets limits it.", managed))
     if _is(value, _NARROW) and not rows:
         rows.append(_finding("low", agent, "Narrow rules only", "It asks before anything broad.", in_force))
@@ -184,11 +198,11 @@ def _other_rows(item: Mapping, agent: str, in_force: object) -> list[dict]:
 
 def _ports(item: Mapping, agent: str) -> list[dict]:
     listening = model._dig(item, "exposure.listening")
-    if model._why(listening) is not None or not isinstance(_dig(listening, "value"), list):
+    if model._why(listening) is not None or not isinstance(model._dig(listening, "value"), list):
         reason = model._why(listening) or "invalid value"
         return [_finding("not-checked", agent, "Listening ports were not checked", f"Not read: {reason}.")]
     rows = []
-    for entry in _entries(_dig(listening, "value")):
+    for entry in _entries(model._dig(listening, "value")):
         port, bound = entry.get("port"), entry.get("bound")
         if type(port) is int and _is(bound, _OPEN):
             where = _OPEN_WORDS[str(bound)]
