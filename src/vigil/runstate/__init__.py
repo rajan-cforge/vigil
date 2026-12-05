@@ -113,19 +113,15 @@ def run_state_answers(state: RunState) -> dict[str, dict[str, object]]:
         },
     }
     if state.processes:
-        if state.count_reason is None:
-            # Descendants have their own record field and do not count as direct matches.
-            answers["run.process_count"] = {
-                "value": sum(process.via != "parent" for process in state.processes),
-                "strength": state.strength,
-                "basis": list(_PROCESS_TABLE),
-            }
-        else:
-            answers["run.process_count"] = {
-                "value": None,
-                "strength": "unknown",
-                "reason": state.count_reason,
-            }
+        # Count only direct matches. Emit a floor when some processes could not be attributed.
+        process_count: dict[str, object] = {
+            "value": sum(process.via != "parent" for process in state.processes),
+            "strength": state.strength,
+            "basis": list(_PROCESS_TABLE),
+        }
+        if state.count_reason is not None:
+            process_count.update(coverage="partial", missing=[state.count_reason])
+        answers["run.process_count"] = process_count
         if state.service_reason is None:
             answers["run.as_background_service"] = {
                 "value": "yes" if state.service_confirmed or state.basis == _LAUNCHD else "no",

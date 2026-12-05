@@ -538,6 +538,12 @@ _MCP_FILENAMES = {"mcp.json", "mcp_config.json"}
 _SWEEP_CACHE_FOLDERS = frozenset({".npm", ".cache", ".cargo", ".rustup", ".gradle", ".m2", ".Trash"})
 _MAX_SWEEP_ENTRIES = 4096
 _MAX_CONFIG_DEPTH = 2
+_CONFIG_ALIASES = {
+    "claude-code": "claude",
+    "codex-cli": "codex",
+    "gemini-cli": "gemini",
+    "antigravity-cli": "gemini",
+}
 
 
 @dataclass(frozen=True, order=True)
@@ -579,6 +585,8 @@ def _config_signals(home: Path, known: set[Path], search: _Search) -> Iterator[P
                     remaining = _MAX_SWEEP_ENTRIES
                     child_label = entry.name.removeprefix(".")
                 else:
+                    if use_child_name and home / ".config" / entry.name in known:
+                        continue
                     if remaining == 0:
                         search.unsearched = True
                         return
@@ -680,7 +688,12 @@ def sweep_unlisted(
     """Find unassessed tool signals using filenames and caller-verified app signatures."""
     entries = tuple(entries)
     search = _Search()
-    hits = set(_config_signals(roots.home, set(known_config_dirs), search))
+    names = {name for entry in entries for name in (entry.slug, *entry.extra_aliases)}
+    names.update(_CONFIG_ALIASES[slug] for slug in names & _CONFIG_ALIASES.keys())
+    known = set(known_config_dirs)
+    for name in names:
+        known.update((roots.home / f".{name}", roots.home / ".config" / name))
+    hits = set(_config_signals(roots.home, known, search))
     apps = _signed_signals(entries, roots, signed_apps, search)
     hits.update(_possible(app.stem, "known-vendor-signature") for app in apps)
     hits.update(_service_signals(entries, roots, apps, search))
