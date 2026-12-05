@@ -50,7 +50,6 @@ def machine_mapping(home: Path, *, identity: HardwareIdentity) -> dict[str, obje
             brew=_BREW.get(arch, _BREW["arm64"]),
             system_launch_agents=_SYSTEM_LAUNCH_AGENTS,
         ),
-        "project_dirs": None,
         "claude_code_managed_settings": MANAGED_SETTINGS_PATH,
         "processes": snapshot_processes(),
         "launchd_pids": snapshot_launchd_pids(),

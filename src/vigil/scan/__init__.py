@@ -14,7 +14,9 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 
 from vigil.discovery import Roots, discover, sweep_unlisted
+from vigil.discovery.projects import discover_claude_projects
 from vigil.readers.claude_code import USER_SETTINGS_RELPATH, read_claude_code_rules
+from vigil.readers.claude_code_transcripts import default_claude_code_transcripts_dir
 from vigil.record import RecordError, write_record
 from vigil.registry import FEATURE_FIELDS, KNOWN_AGENTS, REGISTRY_VERSION, TIER_AGENT, Agent, RegistryEntry, Tri
 from vigil.runstate import ProcessInfo, compute_run_states, run_state_answers
@@ -40,6 +42,8 @@ SCAN_ANSWERS_NOT_YET_READ = ("machine.management", "scan_coverage.full_disk_acce
 SCAN_ANSWERS_NOT_YET_READ += ("unattributed_runtime_processes", "unrecognised")
 """Scan-record answers no package produces yet."""
 _SETTINGS_FIELDS = ("permissions.agent.rule_sets", "permissions.agent.widest_configured")
+_PROJECT_FIELDS = ("permissions.agent.projects", *_SETTINGS_FIELDS, "permissions.agent.sandbox")
+"""Claude Code answers that read project folders, so a project discovery missed leaves them partial."""
 ACTIVITY_WINDOW_DAYS = 7
 """The activity window is always 7 days (record format, Agent record, 'activity')."""
 
@@ -125,6 +129,31 @@ def _settings(machine: Mapping, roots: Roots, readers: dict[str, dict]) -> dict[
     return dict(answers)
 
 
+def _projects(machine: Mapping, roots: Roots, readers: dict[str, dict]) -> tuple[object, tuple[str, ...]]:
+    """The project folders: the caller's when it gives them, else those found in Claude Code's project store under
+    the home folder, with discovery's gap reasons (PR #66). Discovery that raises is failed: no folders, unreadable."""
+    if "project_dirs" in machine:
+        return machine["project_dirs"], ()
+    try:
+        found = discover_claude_projects(default_claude_code_transcripts_dir(roots.home), roots.home)
+    except Exception:  # noqa: BLE001 - a package that raises is a failed reader; the scan goes on.
+        readers["project-discovery"] = dict(_FAILED)
+        return [], ("unreadable",)
+    readers["project-discovery"] = dict(_RAN)
+    return list(found.project_dirs), tuple(found.missing)
+
+
+def _with_gaps(answers: dict[str, object], gaps: Sequence[str]) -> None:
+    """Mark every known answer that reads projects partial, with the projects' gap reasons added to its own."""
+    for field in _PROJECT_FIELDS:
+        answer = answers.get(field)
+        if not gaps or not isinstance(answer, dict) or answer.get("strength") == "unknown":
+            continue
+        earlier = answer.get("missing") if answer.get("coverage") == "partial" else []
+        answer["missing"] = sorted({*(earlier if isinstance(earlier, list) else []), *gaps})
+        answer["coverage"] = "partial"
+
+
 def _item_fields(entry: RegistryEntry, agent: Agent, found: dict[str, object]) -> dict[str, object]:
     fields: dict[str, object] = {
         "install.kind": {"value": entry.install_kind, "strength": "exact", "basis": ["registry"]}
@@ -206,6 +235,8 @@ def write_scan(
     found: dict[str, dict[str, object]] = {agent.id: {} for agent in installed}
     for uid, answers in _run_states(machine, installed, readers).items():
         found[uid].update(answers)
+    project_dirs, project_gaps = _projects(machine, roots, readers) if "claude-code" in found else (None, ())
+    machine = {**machine, "project_dirs": project_dirs}
     if "claude-code" in found:
         found["claude-code"].update(_settings(machine, roots, readers))
     entries = {entry.slug: entry for entry in KNOWN_AGENTS}
@@ -214,6 +245,8 @@ def write_scan(
     for agent in installed:
         found[agent.id].update(product_answers(agent, machine, roots, readers))
         found[agent.id].update(in_reach if agent in tools else {})
+    if "claude-code" in found:
+        _with_gaps(found["claude-code"], project_gaps)
     for name in ("agent-settings", "transcripts", "credentials-in-reach"):
         readers.setdefault(name, dict(_NOT_LOOKED_AT))
     agent_fields = {agent.id: _item_fields(entries[agent.id], agent, found[agent.id]) for agent in installed}

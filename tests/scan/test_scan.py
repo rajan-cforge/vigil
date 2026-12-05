@@ -572,7 +572,7 @@ def test_write_scan_keeps_the_gaps_project_discovery_found(tmp_path: Path) -> No
     machine, _project = _with_project(tmp_path)
     _record_project(machine["roots"].home, tmp_path / "elsewhere")
     lines = _scan(tmp_path, machine)
-    assert all(validate_line(line) == [] for line in lines)
+    assert all(validate_line(json.dumps(line)) == [] for line in lines)
     agent = _item(lines, "claude-code")["permissions"]["agent"]
     for field in ("projects", "rule_sets", "widest_configured"):
         assert agent[field]["coverage"] == "partial", field
