@@ -57,15 +57,29 @@ def _every_product(tmp_path: Path) -> dict:
     (home / ".gemini" / "antigravity-cli" / "brain").mkdir(parents=True)
     (home / ".ssh").mkdir()
     key = home / ".ssh" / "id_example"
-    # An unencrypted OpenSSH header, made at runtime; it carries no key material.
-    header = b"openssh-key-v1\0" + (4).to_bytes(4, "big") + b"none" + (4).to_bytes(4, "big") + b"none"
-    key.write_bytes(b"-----BEGIN OPENSSH PRIVATE KEY-----\n" + base64.b64encode(header + bytes(range(64))) + b"\n")
+    key.write_bytes(_invented_openssh_key())
     system = tmp_path / "etc-codex"
     system.mkdir()
     machine["codex_system_config"] = system / "config.toml"
     machine["codex_requirements"] = system / "requirements.toml"
     machine["codex_legacy_managed"] = system / "managed_config.toml"
     return machine
+
+
+def _field(data: bytes) -> bytes:
+    return len(data).to_bytes(4, "big") + data
+
+
+def _invented_openssh_key() -> bytes:
+    """An unencrypted OpenSSH key file made at runtime from invented bytes: the structure is complete, so a reader
+    can take its fingerprint; there is no real key material in it."""
+    public = _field(b"ssh-ed25519") + _field(bytes(range(32)))
+    private = bytes(range(64))
+    body = b"openssh-key-v1\0" + _field(b"none") + _field(b"none") + _field(b"")
+    body += (1).to_bytes(4, "big") + _field(public) + _field(private)
+    armour = base64.b64encode(body)
+    lines = [armour[i : i + 70] for i in range(0, len(armour), 70)]
+    return b"-----BEGIN OPENSSH PRIVATE KEY-----\n" + b"\n".join(lines) + b"\n-----END OPENSSH PRIVATE KEY-----\n"
 
 
 def _no_reader(node: object, path: str = "") -> set[str]:
@@ -203,7 +217,11 @@ def test_credentials_in_reach_of_readers_that_all_failed_is_unknown(
     monkeypatch.setattr(
         _readers, "read_developer_credentials_in_reach", lambda _home: {"credentials.in_reach": unknown}
     )
-    monkeypatch.setattr(_readers, "read_ssh_credentials_in_reach", lambda _paths: {"credentials.in_reach": unknown})
+    monkeypatch.setattr(
+        _readers,
+        "read_identified_credentials_in_reach",
+        lambda _home, ssh_paths=None: {"credentials.in_reach": unknown},
+    )
     answer = _readers.credentials_in_reach(_roots(tmp_path), {})["credentials.in_reach"]
     assert answer["strength"] == "unknown" and answer["value"] is None
 
