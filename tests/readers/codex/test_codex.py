@@ -513,7 +513,6 @@ def test_read_codex_maps_config_approval_and_sandbox_to_starting_mode(tmp_path, 
         ("true", "unreadable"),
         ("[]", "unreadable"),
         ('"on-failure"', "cannot-be-known-from-disk"),
-        ('"untrusted"', "cannot-be-known-from-disk"),
         ("{ granular = { sandbox_approval = true } }", "not-looked-at"),
     ],
 )
@@ -686,3 +685,32 @@ def test_read_codex_bounds_read_even_if_session_grows_after_stat(tmp_path, monke
     ]
     assert starting["value"] == "dont-ask"
     assert "unreadable" in starting["missing"]
+
+
+@pytest.mark.happy
+@pytest.mark.parametrize("from_session", [False, True])
+@pytest.mark.parametrize(
+    ("policy", "sandbox", "value", "basis"),
+    [
+        ("on-request", "danger-full-access", "bypass", "vendor-documentation"),
+        ("untrusted", "workspace-write", "manual", None),
+    ],
+)
+def test_read_codex_applies_reviewed_full_access_and_untrusted_modes(
+    tmp_path, from_session, policy, sandbox, value, basis
+):
+    if from_session:
+        meta = {"type": "session_meta", "payload": {"originator": "codex-tui"}}
+        turn = {
+            "type": "turn_context",
+            "payload": {"approval_policy": policy, "sandbox_policy": {"type": sandbox}},
+        }
+        path = _file(tmp_path, "session", json.dumps(meta) + "\n" + json.dumps(turn))
+        result = read_codex(_agent(), sessions=(path,))
+    else:
+        path = _file(tmp_path, "fixture", f'approval_policy = "{policy}"\nsandbox_mode = "{sandbox}"')
+        result = read_codex(_agent(), **_settings(tmp_path, user=path))
+    answer = result["permissions.agent.starting_mode"]
+    assert answer["value"] == value
+    assert answer["basis"] == [basis or ("transcript" if from_session else "settings-file")]
+    assert answer["strength"] == ("exact" if basis is None and from_session else "likely")
