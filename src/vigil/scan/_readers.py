@@ -15,6 +15,10 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from vigil.discovery import Roots
+from vigil.readers.antigravity_cli_permissions import (
+    default_antigravity_cli_settings_path,
+    read_antigravity_cli_permissions,
+)
 from vigil.readers.antigravity_cli_transcripts import (
     default_antigravity_cli_transcripts_dir,
     read_antigravity_cli_transcripts,
@@ -43,6 +47,15 @@ _ACTIVITY = (
 _CC_CONN_FIELDS = ("connections.tool_servers", "connections.hooks", "connections.plugins")
 _CODEX_FIELDS = (*_MODE_FIELDS, "permissions.agent.shared_settings_with", "permissions.agent.trusted_projects")
 _CODEX_FIELDS += ("permissions.agent.projects", "connections.tool_servers", "credentials.in_settings", "run.ever_used")
+_AG_PERM_FIELDS = (
+    "permissions.agent.managed_settings",
+    "permissions.agent.sandbox",
+    "permissions.agent.bypass_available",
+    "permissions.agent.trusted_projects",
+    "permissions.agent.rule_sets",
+    "permissions.agent.widest_configured",
+    "credentials.in_settings",
+)
 _IN_REACH = "credentials.in_reach"
 _ORDER = ("verified", "exact", "likely", "unknown")
 
@@ -160,6 +173,13 @@ def product_answers(agent: Agent, machine: Mapping, roots: Roots, readers: dict)
         )
         return _call(readers, "agent-settings", _CODEX_FIELDS, codex)
     if agent.id == "antigravity-cli":
+        settings = default_antigravity_cli_settings_path(home)
+        perms = _call(
+            readers,
+            "agent-settings",
+            _AG_PERM_FIELDS,
+            lambda: read_antigravity_cli_permissions(settings_path=settings, home=home),
+        )
         brain = default_antigravity_cli_transcripts_dir(home)
         answers = _call(
             readers,
@@ -171,6 +191,7 @@ def product_answers(agent: Agent, machine: Mapping, roots: Roots, readers: dict)
         return {
             "run.last_active_at": _unknown("cannot-be-known-from-disk"),
             "run.last_active_on": _unknown("cannot-be-known-from-disk"),
+            **perms,
             **answers,
         }
     return {}
