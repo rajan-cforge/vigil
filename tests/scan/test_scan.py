@@ -518,18 +518,21 @@ def test_write_scan_writes_machine_identity_and_its_reader_ran(tmp_path: Path) -
     """Serial number, host name and account name reach the scan record; the machine-identity reader ran."""
     machine, _program = _plant(tmp_path)
     machine.update(serial_number="EXAMPLE0001", host_name="example-mac", account_name="example-user")
+    machine.update(computer_name="Example Mac", local_host_name="Example-Mac")
     first = _scan(tmp_path, machine)[0]
     assert first["machine"]["serial_number"] == "EXAMPLE0001" and first["machine"]["host_name"] == "example-mac"
+    assert first["machine"]["computer_name"] == "Example Mac" and first["machine"]["local_host_name"] == "Example-Mac"
     assert first["scan"]["account_name"] == "example-user"
     assert first["scan_coverage"]["readers"]["machine-identity"] == {"state": "ran"}
 
 
 @pytest.mark.unhappy
-@pytest.mark.parametrize("missing", ["serial_number", "host_name", "account_name"])
+@pytest.mark.parametrize("missing", ["serial_number", "host_name", "account_name", "computer_name", "local_host_name"])
 def test_write_scan_records_machine_identity_it_could_not_read(tmp_path: Path, missing: str) -> None:
     """A piece of identity that could not be read is left out and the machine-identity reader is failed."""
     machine, _program = _plant(tmp_path)
     machine.update(serial_number="EXAMPLE0001", host_name="example-mac", account_name="example-user")
+    machine.update(computer_name="Example Mac", local_host_name="Example-Mac")
     machine[missing] = None
     first = _scan(tmp_path, machine)[0]
     assert first["scan_coverage"]["readers"]["machine-identity"] == {"state": "failed", "reason": "unreadable"}
