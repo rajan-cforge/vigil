@@ -9,7 +9,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from vigil.readers._json_stream import MAX_TRANSCRIPT_BYTES, BadJson, JsonStream, _LimitExceeded
-from vigil.readers.codex._modes import _APPROVALS, _starting_mode
+from vigil.readers.codex._modes import _APPROVALS, _starting_mode, _vendor_inferred_bypass
 
 _LIMIT = MAX_TRANSCRIPT_BYTES
 _CLI = ("codex-tui", "codex_exec")
@@ -31,6 +31,7 @@ class _SessionStream(JsonStream):
 @dataclass
 class _Evidence:
     used: bool = False
+    vendor_inferred_bypass: bool = False
     sandboxes: set[str] = field(default_factory=set)
     modes: set[str] = field(default_factory=set)
     gaps: set[str] = field(default_factory=set)
@@ -148,6 +149,7 @@ def _read(path: Path, agent_id: str) -> _Evidence:
                         reason = "not-looked-at" if policy == "granular" else "cannot-be-known-from-disk"
                         evidence.mode_gaps.add(reason)
                     else:
+                        evidence.vendor_inferred_bypass |= _vendor_inferred_bypass(policy, sandbox)
                         evidence.modes.add(mode)
     except FileNotFoundError:
         return _Evidence()
@@ -171,6 +173,7 @@ def _session_evidence(agent_id: str, paths: Sequence[Path] | None) -> _Evidence:
     for path in paths:
         observed = _read(path, agent_id)
         combined.used |= observed.used
+        combined.vendor_inferred_bypass |= observed.vendor_inferred_bypass
         combined.sandboxes.update(observed.sandboxes)
         combined.modes.update(observed.modes)
         combined.gaps.update(observed.gaps)
