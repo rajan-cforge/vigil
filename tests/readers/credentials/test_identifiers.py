@@ -285,3 +285,122 @@ def test_kube_identifiers_reject_malformed_contexts(source):
     from vigil.readers.credentials._identifiers import _kube
 
     assert _kube(source) == ([], True)
+
+
+def _plant_credential_sources(home):
+    from base64 import b64encode
+
+    markers = {
+        kind: f"fixture-value-{kind}"
+        for kind in (
+            "aws-secret",
+            "aws-session",
+            "gcloud-refresh",
+            "github-oauth",
+            "kube-token",
+            "docker-password",
+            "npm-token",
+            "pypi-password",
+            "ssh-private",
+        )
+    }
+    key_id = "AKIA" + "C" * 16
+    docker_auth = b64encode(f"fixture-user:{markers['docker-password']}".encode()).decode()
+
+    def field(data):
+        return len(data).to_bytes(4, "big") + data
+
+    public = field(b"ssh-ed25519") + field(bytes(range(32)))
+    private = (
+        b"openssh-key-v1\x00"
+        + field(b"none")
+        + field(b"none")
+        + field(b"")
+        + (1).to_bytes(4, "big")
+        + field(public)
+        + field(markers["ssh-private"].encode())
+    )
+    private_armor = b64encode(private).decode()
+    fixtures = {
+        ".aws/credentials": f"[fixture]\naws_access_key_id={key_id}\naws_secret_access_key={markers['aws-secret']}"
+        f"\naws_session_token={markers['aws-session']}\n",
+        ".aws/config": "[profile fixture-sso]\nsso_session=fixture\nsso_account_id=111111111111\n",
+        ".config/gcloud/configurations/config_default": "[core]\naccount=fixture@example.invalid\n"
+        f"project=fixture-project\n[auth]\nrefresh_token={markers['gcloud-refresh']}\n",
+        ".config/gh/hosts.yml": f"github.com:\n  user: fixture-user\n  oauth_token: {markers['github-oauth']}\n",
+        ".kube/config": "contexts:\n- context:\n    cluster: fixture-cluster\n  name: fixture-context\n"
+        f"users:\n- name: fixture-user\n  user:\n    token: {markers['kube-token']}\n",
+        ".docker/config.json": json.dumps({"auths": {"docker.example.invalid": {"auth": docker_auth}}}),
+        ".npmrc": "//npm.example.invalid/:username=fixture-user\n"
+        f"//npm.example.invalid/:_authToken={markers['npm-token']}\n",
+        ".pypirc": "[fixture]\nrepository=https://pypi.example.invalid/path\nusername=fixture-user\n"
+        f"password={markers['pypi-password']}\n",
+        ".ssh/id_fixture": f"-----BEGIN OPENSSH PRIVATE KEY-----\n{private_armor}\n-----END OPENSSH PRIVATE KEY-----\n",
+    }
+    for relative, source in fixtures.items():
+        path = home / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(source, encoding="utf-8")
+        path.chmod(0o600)
+    return (*markers.values(), docker_auth, private_armor)
+
+
+@pytest.mark.happy
+def test_read_identified_credentials_in_reach_projects_and_writes_only_identifiers(tmp_path):
+    from vigil.readers.credentials.identifiers import read_identified_credentials_in_reach
+
+    from tests.record.test_record_write import _agent, _machine, _scan_fields
+    from vigil.record import write_record
+
+    forbidden = _plant_credential_sources(tmp_path)
+    answers = read_identified_credentials_in_reach(tmp_path, ssh_paths=(tmp_path / ".ssh/id_fixture",))
+    projected = json.dumps(answers)
+    assert all(secret not in projected for secret in forbidden)
+    answer = answers["credentials.in_reach"]
+    by_kind = {entry["kind"]: entry for entry in answer["value"]}
+    assert set(by_kind) == {
+        "aws-long-lived-key",
+        "aws-sso-profile",
+        "gcloud-config",
+        "github-cli-login",
+        "kube-context",
+        "docker-login",
+        "package-registry-token",
+        "ssh-private-key",
+    }
+    assert by_kind["package-registry-token"]["count"] == 2
+    assert by_kind["github-cli-login"]["identifiers"] == [{"host": "github.com", "account": "fixture-user"}]
+    ssh = by_kind["ssh-private-key"]["identifiers"][0]
+    assert ssh["fingerprint"].startswith("SHA256:")
+    assert ssh["file_name"] == "id_fixture"
+    assert by_kind["gcloud-config"]["identifiers"] == [
+        {"account": "fixture@example.invalid", "project": "fixture-project"},
+    ]
+    uid, _, fields = agent = _agent(1)
+    fields.update(answers)
+    record = write_record(_machine(agent), _scan_fields(), {uid: fields}, tmp_path)
+    output = record.read_text(encoding="utf-8")
+    assert all(secret not in output for secret in forbidden)
+    rows = [json.loads(line) for line in output.splitlines()]
+    assert any(row.get("credentials", {}).get("in_reach", {}).get("value") == answer["value"] for row in rows)
+
+
+@pytest.mark.unhappy
+def test_read_identified_credentials_in_reach_reports_listing_read_and_parse_gaps(tmp_path, monkeypatch):
+    from vigil.readers.credentials import identifiers
+
+    marker = "fixture-invalid-value"
+    target = tmp_path / "outside"
+    target.mkdir()
+    (target / "credentials").write_text(marker)
+    (tmp_path / ".aws").symlink_to(target, target_is_directory=True)
+    (tmp_path / ".kube").mkdir()
+    (tmp_path / ".kube/config").write_text("contexts: " + marker)
+    (tmp_path / ".docker").mkdir()
+    (tmp_path / ".docker/config.json").write_bytes(b"x" * 512)
+    monkeypatch.setattr(identifiers, "_MAX_BYTES", 128)
+    found = identifiers.read_identified_credentials_in_reach(tmp_path)["credentials.in_reach"]
+    assert found["coverage"] == "partial"
+    assert set(found["missing"]) >= {"unreadable", "not-looked-at"}
+    assert marker not in repr(found)
+    assert identifiers.read_identified_credentials_in_reach(None)["credentials.in_reach"]["reason"] == "not-looked-at"
