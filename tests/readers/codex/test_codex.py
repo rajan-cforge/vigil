@@ -831,6 +831,19 @@ def test_read_codex_reports_attributed_session_activity_and_credential_use(tmp_p
     assert answers["credentials.used"]["strength"] == "likely"
     assert "invented-private" not in repr(answers) and "invented_private" not in repr(answers)
 
+    from tests.record.test_record_write import _agent as example_agent
+    from tests.record.test_record_write import _lines, _machine, _scan_fields
+    from vigil.record import write_record
+
+    uid, entry, fields = example_agent(1)
+    for name in ("activity.active_days", "activity.tool_uses", "run.last_active_at", "credentials.used"):
+        fields[name] = answers[name]
+    output = write_record(_machine((uid, entry, fields)), _scan_fields(), {uid: fields}, tmp_path)
+    scan, item = _lines(output)
+    assert scan["item_refused"] == []
+    assert item["run"]["last_active_at"]["value"] == "2026-12-05T11:45:12Z"
+    assert "invented-private" not in repr(item) and "invented_private" not in repr(item)
+
 
 @pytest.mark.unhappy
 @pytest.mark.parametrize(
@@ -851,3 +864,121 @@ def test_read_codex_session_activity_reports_attribution_or_input_gaps(tmp_path,
     answers = read_codex(_agent(), sessions=(session,), observed_at=datetime(2026, 12, 5, 12, tzinfo=UTC))
     for field in ("activity.active_days", "activity.tool_uses", "run.last_active_at", "credentials.used"):
         assert answers[field]["reason"] == reason
+
+
+@pytest.mark.unhappy
+def test_read_codex_session_activity_preserves_caller_listing_gaps():
+    from datetime import UTC, datetime
+
+    answers = read_codex(
+        _agent(), sessions=(), observed_at=datetime(2026, 12, 5, tzinfo=UTC), session_missing=("unreadable",)
+    )
+    for field in ("activity.active_days", "activity.tool_uses", "run.last_active_at", "credentials.used"):
+        assert answers[field] == {"value": None, "strength": "unknown", "reason": "unreadable"}
+
+
+@pytest.mark.happy
+@pytest.mark.parametrize(
+    ("agent_id", "originator", "confidence"),
+    [
+        ("codex-cli", "codex-tui", "exact"),
+        ("chatgpt-desktop", "codex_work_desktop", "likely"),
+    ],
+)
+def test_read_codex_session_counts_named_credential_paths_and_safe_activity_only(
+    tmp_path, agent_id, originator, confidence
+):
+    from datetime import UTC, datetime
+
+    timestamp = "2026-12-05T10:10:00Z"
+    meta = {"type": "session_meta", "payload": {"originator": originator}}
+    events = [
+        {"type": "message", "role": "developer", "content": "invented-private-system-message"},
+        {"type": "web_search_call", "id": "invented-private-item"},
+        {"type": "web_search_call", "id": "invented-private-item"},
+        {"type": "web_search_call"},
+        {
+            "type": "custom_tool_call",
+            "call_id": "first",
+            "name": "read_file",
+            "arguments": json.dumps({"path": "~/.ssh/invented-private-key", "ignored": "invented-private-value"}),
+        },
+        {
+            "type": "function_call",
+            "call_id": "second",
+            "name": "read_file",
+            "arguments": json.dumps({"file_path": "/example/invented-private-path"}),
+        },
+    ]
+    rows = [meta, *({"timestamp": timestamp, "type": "response_item", "payload": event} for event in events)]
+    rows.append({"timestamp": timestamp, "type": "event_msg", "payload": {"type": "user_message"}})
+    session = _file(tmp_path, "fixture.jsonl", "\n".join(map(json.dumps, rows)))
+    answers = read_codex(_agent(agent_id), sessions=(session,), observed_at=datetime(2026, 12, 5, 12, tzinfo=UTC))
+    assert answers["activity.tool_uses"]["value"] == {"web-search": 2, "file-read": 2}
+    used = answers["credentials.used"]
+    assert used["strength"] == confidence and used["value"][0]["kind"] == "ssh-private-key"
+    assert used["value"][0]["how"] == "named-in-command"
+    assert "invented-private" not in repr(answers)
+
+
+@pytest.mark.unhappy
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        None,
+        {"cmd": "ignored"},
+        "{}",
+        '{"cmd":"true","command":"false"}',
+        '{"cmd":"true"}{}',
+        '{"cmd":null}',
+        "x" * (64 * 1024 + 1),
+    ],
+)
+def test_read_codex_session_preserves_activity_when_arguments_were_unreadable(tmp_path, arguments):
+    from datetime import UTC, datetime
+
+    rows = [
+        {"type": "session_meta", "payload": {"originator": "codex-tui"}},
+        {
+            "timestamp": "2026-12-05T10:10:00Z",
+            "type": "response_item",
+            "payload": {
+                "type": "function_call",
+                "name": "exec_command",
+                "call_id": "fixture",
+                "arguments": arguments,
+            },
+        },
+    ]
+    session = _file(tmp_path, "fixture.jsonl", "\n".join(map(json.dumps, rows)))
+    answers = read_codex(_agent(), sessions=(session,), observed_at=datetime(2026, 12, 5, 12, tzinfo=UTC))
+    assert answers["activity.tool_uses"]["value"] == {"shell": 1}
+    assert answers["credentials.used"]["reason"] == "unreadable"
+
+
+@pytest.mark.unhappy
+def test_read_codex_session_keeps_activity_gaps_for_future_capped_and_conflicting_records(tmp_path, monkeypatch):
+    from datetime import UTC, datetime
+
+    from vigil.readers.codex import _activity
+
+    monkeypatch.setattr(_activity, "_MAX_CALLS", 1)
+    meta = {"type": "session_meta", "payload": {"originator": "codex-tui"}}
+    rows = [meta]
+    for call_id, name, hour in [
+        ("first", "read_file", 10),
+        ("first", "apply_patch", 11),
+        ("second", "exec_command", 11),
+        (None, "apply_patch", 11),
+        ("future", "apply_patch", 13),
+    ]:
+        payload = {"type": "function_call", "name": name, "arguments": '{"path":"/tmp/fixture"}'}
+        if call_id is not None:
+            payload["call_id"] = call_id
+        rows.append({"timestamp": f"2026-12-05T{hour}:00:00Z", "type": "response_item", "payload": payload})
+    session = _file(tmp_path, "fixture.jsonl", "\n".join(map(json.dumps, rows)))
+    answers = read_codex(_agent(), sessions=(session,), observed_at=datetime(2026, 12, 5, 12, tzinfo=UTC))
+    assert answers["activity.tool_uses"]["value"] == {"file-read": 1}
+    assert answers["activity.tool_uses"]["missing"] == ["not-looked-at", "unreadable"]
+    assert answers["run.last_active_at"]["value"] == "2026-12-05T11:00:00Z"
+    assert answers["credentials.used"]["reason"] == "unreadable"
