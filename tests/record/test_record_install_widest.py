@@ -219,3 +219,14 @@ def test_documented_default_mode_is_none_when_not_settled(agent_id: object, vers
     from vigil.record.rollup import documented_default_mode
 
     assert documented_default_mode(agent_id, version) is None
+
+
+@pytest.mark.happy
+def test_documented_default_mode_of_antigravity_cli_with_no_version_is_auto() -> None:
+    """Owner, 2026-12-05: for Antigravity CLI a mode not set means auto (claims AG3), also when the version is not
+    known; a known version before v1.5.7 still has none."""
+    from vigil.record.rollup import documented_default_mode
+
+    assert documented_default_mode("antigravity-cli", None) == "auto"
+    assert documented_default_mode("antigravity-cli", "1.5.6") is None
+    assert documented_default_mode("claude-code", None) is None
