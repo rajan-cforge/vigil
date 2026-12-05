@@ -16,7 +16,7 @@ import pytest
 
 from vigil import runstate, scan
 from vigil.discovery import Roots
-from vigil.record import validate_line
+from vigil.record import VOCABULARIES, validate_line
 from vigil.registry import KNOWN_AGENTS, REGISTRY_VERSION
 from vigil.runstate import ProcessInfo
 
@@ -349,17 +349,34 @@ def test_write_scan_refuses_or_records_a_caller_input_of_the_wrong_type(
 def test_write_scan_repeats_no_path_name_or_rule_from_the_machine(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """The home folder's name, project folder names and rule text appear nowhere in the file or on the screen."""
-    machine, _program = _plant(tmp_path, [f"Bash({MARKER} *)", f"Read(~/{MARKER}/**)"])
+    """Project paths, evidence and rule shapes are on by default (owner, 2026-12-04), so the names are checked with
+    the --omit names that leave them out: then the home folder's name, project folder names and rule programs appear
+    nowhere. Rule text and credential values appear nowhere at any setting, the defaults included."""
+    rule_text, secret = "zq-rule-text-marker", "zq-credential-value-marker"
+    machine, _program = _plant(tmp_path, [f"Bash({MARKER} *)", f"Bash(npm run {rule_text})"])
+    home = machine["roots"].home
+    settings = json.loads((home / ".claude" / "settings.json").read_text(encoding="utf-8"))
+    settings["env"] = {"EXAMPLE_API_TOKEN": secret}
+    (home / ".claude" / "settings.json").write_text(json.dumps(settings), encoding="utf-8")
+    (home / ".aws").mkdir()
+    (home / ".aws" / "credentials").write_text(
+        f"[example]\naws_access_key_id = {'AKIA' + 'EXAMPLE0' * 2}\naws_secret_access_key = {secret}\n",
+        encoding="utf-8",
+    )
     project = tmp_path / f"project-{MARKER}"
     (project / ".claude").mkdir(parents=True)
     (project / ".claude" / "settings.json").write_text('{"permissions": {"allow": ["Bash(npm *)"]}}', encoding="utf-8")
     machine["project_dirs"] = [project]
-    out = tmp_path / "out"
-    out.mkdir()
-    path = scan.write_scan(machine, out)
-    seen = capsys.readouterr()
-    assert MARKER not in path.read_text(encoding="utf-8") + seen.out + seen.err + path.name
+    every = list(VOCABULARIES["disclosure.omitted"])
+    for index, omit in enumerate(([], ["project-paths", "rule-shapes"], every)):
+        out = tmp_path / f"out-{index}"
+        out.mkdir()
+        path = scan.write_scan(machine, out, omit=omit)
+        seen = capsys.readouterr()
+        text = path.read_text(encoding="utf-8") + seen.out + seen.err + path.name
+        assert rule_text not in text and secret not in text, omit
+        if omit:
+            assert MARKER not in text, omit
 
 
 @pytest.mark.unhappy
