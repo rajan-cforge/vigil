@@ -469,3 +469,44 @@ def test_read_grok_build_permissions_bad_sandbox_project_fifo_oversize_and_args(
         project_dirs=[proj_bad],
     )
     assert res_unr_sb["permissions.agent.sandbox"] == unr
+
+
+@pytest.mark.happy
+def test_read_grok_build_permissions_wired_into_scan_product_answers(tmp_path: Path) -> None:
+    from vigil.discovery import Roots
+    from vigil.registry import Agent, Tri, TriValue
+    from vigil.scan._readers import product_answers
+
+    home = tmp_path / "home"
+    perm_path, sbox_path = default_grok_build_permission_paths(home)
+    _write_json(perm_path, {"terminalAllowlist": ["python3 *"], "mcpAllowlist": []})
+    _write_json(sbox_path, {"enabled": True})
+    agent = Agent(id="cursor", name="Grok Build", known=True, installed=TriValue(Tri.YES))
+    roots = Roots(home=home, applications=(), brew=tmp_path / "brew")
+    readers: dict[str, dict[str, object]] = {}
+    ans = product_answers(agent, {"now": 1_700_000_000, "project_dirs": []}, roots, readers)
+    assert ans["permissions.agent.sandbox"]["value"] == "on"
+    assert ans["permissions.agent.widest_configured"]["value"] == "interpreter-or-shell"
+    assert ans["permissions.agent.projects"]["value"] == {"known": 0, "read": 0}
+    assert readers["agent-settings"] == {"state": "ran"}
+
+
+@pytest.mark.unhappy
+def test_read_grok_build_permissions_scan_wiring_records_reader_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from vigil.discovery import Roots
+    from vigil.registry import Agent, Tri, TriValue
+    from vigil.scan import _readers
+
+    def boom(**_kwargs: object) -> dict[str, object]:
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(_readers, "read_grok_build_permissions", boom)
+    agent = Agent(id="cursor", name="Grok Build", known=True, installed=TriValue(Tri.YES))
+    roots = Roots(home=tmp_path / "home", applications=(), brew=tmp_path / "brew")
+    readers: dict[str, dict[str, object]] = {}
+    ans = _readers.product_answers(agent, {"now": 0}, roots, readers)
+    assert ans["permissions.agent.widest_configured"] == {"value": None, "strength": "unknown", "reason": "unreadable"}
+    assert ans["permissions.agent.sandbox"] == {"value": None, "strength": "unknown", "reason": "unreadable"}
+    assert readers["agent-settings"] == {"state": "failed", "reason": "unreadable"}
