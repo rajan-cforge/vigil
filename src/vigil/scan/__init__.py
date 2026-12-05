@@ -17,7 +17,7 @@ from vigil.discovery import Roots, discover, sweep_unlisted
 from vigil.discovery.projects import discover_claude_projects
 from vigil.readers.claude_code import USER_SETTINGS_RELPATH, read_claude_code_rules
 from vigil.readers.claude_code_transcripts import default_claude_code_transcripts_dir
-from vigil.record import RecordError, write_record
+from vigil.record import RecordError, install_widest_in_force, write_record
 from vigil.registry import FEATURE_FIELDS, KNOWN_AGENTS, REGISTRY_VERSION, TIER_AGENT, Agent, RegistryEntry, Tri
 from vigil.runstate import ProcessInfo, compute_run_states, run_state_answers
 from vigil.scan._readers import credentials_in_reach, product_answers
@@ -41,7 +41,11 @@ ALWAYS_WRITTEN_AGENT += ("connections.account_connectors", "activity.tool_uses")
 SCAN_ANSWERS_NOT_YET_READ = ("machine.management", "scan_coverage.full_disk_access", "unreadable_processes")
 SCAN_ANSWERS_NOT_YET_READ += ("unattributed_runtime_processes", "unrecognised")
 """Scan-record answers no package produces yet."""
-_SETTINGS_FIELDS = ("permissions.agent.rule_sets", "permissions.agent.widest_configured")
+_SETTINGS_FIELDS = (
+    "permissions.agent.rule_sets",
+    "permissions.agent.widest_configured",
+    "permissions.agent.widest_in_force",
+)
 _PROJECT_FIELDS = ("permissions.agent.projects", *_SETTINGS_FIELDS, "permissions.agent.sandbox")
 """Claude Code answers that read project folders, so a project discovery missed leaves them partial."""
 ACTIVITY_WINDOW_DAYS = 7
@@ -126,7 +130,8 @@ def _settings(machine: Mapping, roots: Roots, readers: dict[str, dict]) -> dict[
         readers["agent-settings"] = dict(_FAILED)
         return {field: _unknown("unreadable") for field in _SETTINGS_FIELDS}
     readers["agent-settings"] = dict(_RAN)
-    return dict(answers)
+    # The install-wide answer: defaultMode in the order of claims R2, launch flags a gap (owner, 2026-12-04).
+    return {**answers, "permissions.agent.widest_in_force": install_widest_in_force(answers.get(_SETTINGS_FIELDS[0]))}
 
 
 def _projects(machine: Mapping, roots: Roots, readers: dict[str, dict]) -> tuple[object, tuple[str, ...]]:

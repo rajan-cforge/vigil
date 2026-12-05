@@ -311,13 +311,14 @@ cover. A composite answer must carry `coverage`:
 - Any answer that is not composite, a single value or such a map, carries `coverage`
   exactly when part of what it measures
   could not be read, with `partial` and the reasons in `missing`; otherwise it carries
-  none. The one exception is `permissions.agent.widest_configured`, which always
-  carries `coverage`, `complete` or `partial`, as its definition says.
+  none. The exceptions are `permissions.agent.widest_configured`, which always
+  carries `coverage`, `complete` or `partial`, and `permissions.agent.widest_in_force`,
+  which is always `partial`, as their definitions say.
 - The order of entries in a list carries no meaning. Two records that differ only in
   the order of a list's entries are the same record, and a reader compares lists
   without regard to order.
-- A roll-up takes the weakest strength of everything it was computed from. The two
-  roll-ups are `widest_configured` and `widest_in_force`, defined under "Rule groups".
+- A roll-up takes the weakest strength of everything it was computed from. The
+  roll-ups are `widest_configured` and `widest_in_force` (per session, and install-wide), defined under "Rule groups".
 
 ### Flags
 
@@ -562,7 +563,7 @@ under `narrow`. A wrapper followed only by a wildcard is grouped as the wrapper 
 | `Bash(/usr/bin/env python3 *)` | `interpreter-or-shell` | After the wrapper `env`, whose folder path is left off, the interpreter `python3` followed by a wildcard |
 | `Bash(python3.12 *)` | `interpreter-or-shell` | A versioned interpreter name joins its family, `python3` |
 
-Two roll-ups are computed from the groups, and they answer different questions.
+Three roll-ups are computed from the groups, and they answer different questions.
 
 - `permissions.agent.widest_configured`: what the settings files allow, whatever mode a
   session is in. It is the first value in the order that has a count above zero in any
@@ -585,6 +586,21 @@ Two roll-ups are computed from the groups, and they answer different questions.
   references (a `managed` rule set that exists but could not be read counts), and its
   starting mode. Settings held in the vendor's account are not an input here: no scan
   can read them, and `managed_settings` says so through its own `coverage`.
+
+- `permissions.agent.widest_in_force` (owner, 2026-12-04): what applies to a session
+  started now without a launch flag, for the install as a whole. It is the widest, in the
+  `widest_in_force` order, over every context the rule sets describe: outside any project
+  (the rule sets with no project), and in each project (those and the project's own). In
+  each context the starting mode is the first `default_mode` set, in settings precedence
+  (`managed`, `local`, `project`, `user-local`, `user`; claims K1), which is step 2 of the
+  order that decides the starting mode (claims R2). `bypass` gives `bypass-mode`.
+  Otherwise the rules that starting mode drops for certain are set aside, as for an
+  instance; a context with no mode set takes the built-in default (R2 step 3) to drop
+  nothing, since which default applies depends on version and plan (claims R3, K15).
+  Launch flags (R2 step 1) are not read and can widen it, so it is `likely` at best and
+  always `partial`, with `not-looked-at` in `missing` beside the rule sets' own reasons.
+  Its basis is `settings-file` and `vendor-documentation`. It is `unknown`, with the rule
+  sets' reason, when they are unknown.
 
 What each starting mode sets aside:
 
@@ -719,7 +735,7 @@ Each entry is an answer object unless marked "plain".
 | `run` | `running`; `process_count`; `descendants`; `as_background_service`; `open_connections` (count, now); `last_active_at` (UTC, to the second); `last_opened_on`; `ever_used`; `instances` |
 | `run.instances[]` | `instance_uid`, `version`, `started_on`, `project`, `rule_sets` (all plain); `launched_from`; `launch_flags`; `starting_mode` with `determined_by`; `dropped_in_starting_mode` (`{low, high}`, the range of allow rules the starting mode sets aside); `widest_in_force` |
 | `permissions.os` | `sandboxed`, which when `partly` also carries `components`, a map `{sandboxed, total}`; `declared_capabilities`; `privacy_grants` (list of `{service, decision}`, or `unknown`) |
-| `permissions.agent` | `managed_settings`; `sandbox`; `bypass_available`; `bypass_previously_accepted`; `shared_settings_with` (registry ids); `trusted_projects` (count); `undocumented_settings` (count of keys no vendor page documents); `projects` (`{known, read}` with coverage); `rule_sets`; `widest_configured`; `starting_mode` (see below) |
+| `permissions.agent` | `managed_settings`; `sandbox`; `bypass_available`; `bypass_previously_accepted`; `shared_settings_with` (registry ids); `trusted_projects` (count); `undocumented_settings` (count of keys no vendor page documents); `projects` (`{known, read}` with coverage); `rule_sets`; `widest_configured`; `widest_in_force` (install-wide, see "Rule groups"); `starting_mode` (see below) |
 | `permissions.agent.starting_mode` | The mode for the install as a whole. Written only when the agent has no per-session processes the scan can list, so its mode is one setting: a browser extension, a built-in feature, an app with a single mode switch. When `run.instances` has entries, each carries its own `starting_mode` and this field is absent. Same vocabulary and `determined_by` |
 | `permissions.agent.rule_sets[]` | `scope`; `project` (the project's path, absent for user and managed); `allow`, `ask`, `deny` (counts); `groups` (group → count); `default_mode`; `rule_shapes` (left out with `--omit rule-shapes`) |
 | `permissions.browser` | For a browser extension or an agent built into a browser: `site_access`; `withheld` (count of sites the user has withheld); `powers` (list); `profiles` (`{enabled, total}`; `enabled` is left out, and coverage is `partial`, where the browser does not record it) |
@@ -809,7 +825,8 @@ rank. Highest matching rank wins.
 | Low | Narrow rules only; credentials in reach but protected (system keychain, passphrase). |
 | Not checked | Every gap, with its reason. Never ranked as safe, never counted as zero. |
 
-Rules: "in force" means `widest_in_force`, which includes bypass mode, not `widest_configured`. An
+Rules: "in force" means `widest_in_force` (each running session's, or the install-wide one when none is
+listed), which includes bypass mode, not `widest_configured`. An
 unknown input never lowers a rank; the finding shows the rank it would have if the unknown were the
 worst case, marked "unconfirmed: <reason>".
 
