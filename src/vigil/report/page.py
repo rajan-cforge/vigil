@@ -101,12 +101,28 @@ _SCRIPT = """
       add(add(r, el("td")), shown(v));
     });
   });
+  var details = add(main, el("section"));
+  details.id = "details";
+  add(details, el("h2", "Connections, listening ports and activity"));
+  var dtable = add(details, el("table"));
+  var drow = add(add(dtable, el("thead")), el("tr"));
+  ["Name", "Tool servers", "Hooks", "Plugins", "Listening ports", "Credentials used", "Last 7 days"].forEach(
+    function (h) { add(drow, el("th", h)); });
+  var dbody = add(dtable, el("tbody"));
+  data.details.forEach(function (d) {
+    var r = add(dbody, el("tr"));
+    add(add(r, el("td")), el("strong", d.name));
+    [d.tool_servers, d.hooks, d.plugins, d.listening, d.credentials_used, d.activity].forEach(function (v) {
+      add(add(r, el("td")), shown(v));
+    });
+  });
   var checked = add(main, el("section"));
   checked.id = "checked";
   add(checked, el("h2", "What was checked, and what was not"));
   var list = add(checked, el("ul"));
   data.checked.readers.forEach(function (r) { add(list, el("li", r.name + ": " + r.state)); });
   add(list, el("li", "Looked for and not found: " + data.checked.not_found));
+  add(list, el("li", "Possible AI tools, not assessed: " + data.checked.possible_tools));
   var p = data.problems;
   add(list, el("li", "Lines the reader rejected: " + p.rejected_lines + "; values shown as invalid: " +
     p.invalid_values + "; values shown as unrecognised: " + p.unrecognised_values));
@@ -120,7 +136,7 @@ _SHELL = """<!doctype html>
  content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
 <title>Vigil machine report</title><style>{style}</style></head>
 <body><div class="app"><aside><div class="brand">Vigil</div><nav><a href="#main">Overview</a>
-<a href="#agents">Agents</a><a href="#checked">What was checked</a></nav>
+<a href="#agents">Agents</a><a href="#details">Connections and activity</a><a href="#checked">What was checked</a></nav>
 <div class="note">Read-only scan. This report stays on this Mac and makes no network request.</div></aside>
 <main id="main"></main></div>
 <script type="application/json" id="vigil-data">{data}</script>

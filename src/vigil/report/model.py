@@ -56,6 +56,16 @@ CREDENTIAL_WORDS: Mapping[str, str] = {
     "password-like-in-settings": "Password in a settings file",
     "other": "Other credential",
 }
+BOUND_WORDS: Mapping[str, str] = {
+    "every-interface": "Every interface",
+    "network-address": "A network address",
+    "this-machine-only": "This Mac only",
+}
+SIGNAL_WORDS: Mapping[str, str] = {
+    "tool-server-config": "A tool-server configuration",
+    "known-vendor-signature": "A known vendor's signature",
+    "background-service": "A background service",
+}
 _NARROW = frozenset({"narrow-rules-only", "no-allow-rules"})
 
 
@@ -223,6 +233,87 @@ def _agent(item: Mapping) -> dict[str, object]:
     }
 
 
+def _listed(answer: object, render: object) -> str:
+    """A list answer in words: each entry by render, which gives None for an entry of the wrong shape; 'None found'
+    only for a known empty list; unknown and invalid as such, with any partial reasons."""
+    if _why(answer) is not None:
+        return _shown(answer, {})
+    value = answer.get("value")  # type: ignore[union-attr]
+    texts = (
+        [render(entry) if isinstance(entry, Mapping) else None for entry in value]
+        if isinstance(value, list)
+        else [None]
+    )
+    shown = [text for text in texts if text is not None] + (["Invalid value"] if None in texts else [])
+    return (", ".join(shown) or "None found") + _missing(answer)  # type: ignore[arg-type]
+
+
+def _whole(value: object) -> bool:
+    return type(value) is int and value >= 0
+
+
+def _port(entry: Mapping) -> str | None:
+    bound, owner = BOUND_WORDS.get(str(entry.get("bound"))), entry.get("owner")
+    ok = _whole(entry.get("port")) and bound and owner in ("agent", "tool-server")
+    return f"{entry['port']} ({bound}, {owner})" if ok else None
+
+
+def _use(entry: Mapping) -> str | None:
+    kind, count, last = CREDENTIAL_WORDS.get(str(entry.get("kind"))), entry.get("count"), entry.get("last_used_at")
+    return f"{kind}, {count} times, last {last}" if kind and _whole(count) and isinstance(last, str) else None
+
+
+def _unread(answer: object) -> str | None:
+    """As _why, for an answer whose value may be a map (tool uses by kind, a plugin summary): only the reader's
+    unrecognised-value marker is a map that cannot be counted."""
+    value = _dig(answer, "value")
+    if isinstance(value, Mapping) and value.get("vigil_reader") is None and _why(answer) == "invalid value":
+        return None
+    return _why(answer)
+
+
+def _counted(answer: object, key: str, noun: str) -> str:
+    """A count in words: the sum of each entry's key for a list, or the value's own key for a map."""
+    if _unread(answer) is not None:
+        return _shown(answer, {})
+    value = answer.get("value")  # type: ignore[union-attr]
+    counts = [e.get(key) for e in value if isinstance(e, Mapping)] if isinstance(value, list) else [_dig(value, key)]
+    if not counts or not all(_whole(n) for n in counts) or (isinstance(value, list) and len(counts) != len(value)):
+        return ("None found" if value == [] else "Invalid value") + _missing(answer)  # type: ignore[arg-type]
+    return f"{sum(counts)} {noun}" + _missing(answer)  # type: ignore[arg-type,arg-type]
+
+
+def _activity(item: Mapping) -> str:
+    uses, days = _dig(item, "activity.tool_uses"), _dig(item, "activity.active_days")
+    for answer in (uses, days):
+        if _unread(answer) is not None:
+            return _shown(answer, {})
+    counts, active = _dig(uses, "value"), _dig(days, "value")
+    if not isinstance(counts, Mapping) or not all(_whole(n) for n in counts.values()) or not _whole(active):
+        return "Invalid value"
+    return f"{sum(counts.values())} tool uses on {active} of 7 days" + _missing(uses) + _missing(days)  # type: ignore[arg-type]
+
+
+def _details(item: Mapping) -> dict[str, str]:
+    """The rest of the six questions for one item: connections, listening ports, credentials used and activity."""
+    return {
+        "name": _text(_dig(item, "ai_agent.name")),
+        "tool_servers": _listed(
+            _dig(item, "connections.tool_servers"), lambda e: e.get("name") if isinstance(e.get("name"), str) else None
+        ),
+        "hooks": _counted(_dig(item, "connections.hooks"), "count", "hooks"),
+        "plugins": _counted(_dig(item, "connections.plugins"), "count", "plugins"),
+        "listening": _listed(_dig(item, "exposure.listening"), _port),
+        "credentials_used": _listed(_dig(item, "credentials.used"), _use),
+        "activity": _activity(item),
+    }
+
+
+def _possible(entry: Mapping) -> str | None:
+    name, signal = entry.get("name"), SIGNAL_WORDS.get(str(entry.get("signal")))
+    return f"{name} ({signal})" if isinstance(name, str) and name and signal else None
+
+
 def _readers(scan: Mapping) -> list[dict[str, str]]:
     readers = _dig(scan, "scan_coverage.readers")
     rows = []
@@ -284,10 +375,12 @@ def machine_view(found: RecordFile) -> dict[str, object]:
             "credentials_in_reach": _tally([_credential_parts(_dig(item, "credentials.in_reach")) for item in tools]),
         },
         "agents": agents,
+        "details": [_details(item) for item in items],
         "checked": {
             "products": _products(count, not_found, looked_for) if found.scan else NOT_IN_RECORD,
             "not_found": _not_found(not_found, looked_for),
             "readers": _readers(scan),
+            "possible_tools": _listed(scan.get("possible_tools"), _possible),
         },
         "problems": {
             "rejected_lines": found.rejected_lines,
