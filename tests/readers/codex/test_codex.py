@@ -803,14 +803,20 @@ prefix_rule(pattern = ["curl"], decision = "forbidden")
 
 
 @pytest.mark.happy
-def test_read_codex_uses_x4_sandbox_default_without_assuming_an_approval_default(tmp_path):
+@pytest.mark.parametrize("agent_id", ["codex-cli", "chatgpt-desktop"])
+def test_read_codex_uses_fx10_worst_case_defaults(tmp_path, agent_id):
     empty = _file(tmp_path, "empty.toml", "")
-    answers = read_codex(_agent(), **_settings(tmp_path, user=empty, profile=None))
+    answers = read_codex(_agent(agent_id), **_settings(tmp_path, user=empty, profile=None))
     sandbox = answers["permissions.agent.sandbox"]
-    assert sandbox["value"] == "read-only"
+    assert sandbox["value"] == "workspace-write"
+    assert sandbox["strength"] == "likely"
     assert sandbox["basis"] == ["vendor-documentation"]
-    assert answers["permissions.agent.starting_mode"]["reason"] == "cannot-be-known-from-disk"
-    configured = _file(tmp_path, "configured.toml", 'approval_policy = "on-request"')
+    starting = answers["permissions.agent.starting_mode"]
+    assert starting["value"] == "auto"
+    assert starting["basis"] == ["vendor-documentation"]
+    assert starting["determined_by"] == "built-in-default-for-version"
+    assert starting["coverage"] == "partial"
+    configured = _file(tmp_path, "configured.toml", 'sandbox_mode = "read-only"')
     starting = read_codex(_agent(), **_settings(tmp_path, user=configured))["permissions.agent.starting_mode"]
     assert starting["value"] == "manual"
     assert starting["basis"] == ["vendor-documentation"]
@@ -838,7 +844,7 @@ def test_read_codex_marks_unparsed_rule_files_without_disclosing_contents(tmp_pa
 
 @pytest.mark.unhappy
 @pytest.mark.parametrize(("profile", "reason"), [('"fixture-profile"', "not-looked-at"), ("false", "unreadable")])
-def test_read_codex_does_not_apply_x4_over_an_unscanned_or_invalid_profile(tmp_path, profile, reason):
+def test_read_codex_does_not_apply_fx10_over_an_unscanned_or_invalid_profile(tmp_path, profile, reason):
     user = _file(tmp_path, "config.toml", f"profile = {profile}")
     answers = read_codex(_agent(), **_settings(tmp_path, user=user, profile=None))
     assert answers["permissions.agent.sandbox"]["reason"] == reason
