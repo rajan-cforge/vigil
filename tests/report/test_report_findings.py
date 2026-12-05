@@ -244,3 +244,38 @@ def test_machine_findings_take_the_worst_case_when_in_force_is_unknown_and_crede
     }
     critical = _ranked(_found(_agent(UNKNOWN, gapped)), "critical")
     assert len(critical) == 1 and critical[0]["unconfirmed"].startswith("unconfirmed: could not be read")
+
+
+# --- Owner's ruling, 2026-12-05: auto mode.
+def _auto(uid: str, credentials: object = (KEY,)) -> dict:
+    item = _agent("auto-mode", credentials)
+    item["ai_agent"]["uid"] = uid
+    return item
+
+
+@pytest.mark.happy
+@pytest.mark.parametrize("uid", ["claude-code", "antigravity-cli", "example-coder"])
+def test_machine_findings_rank_auto_mode_as_any_command_without_asking(uid: str) -> None:
+    """Claude Code's classifier (R5) and Antigravity CLI's auto (no row on its limits): Critical with a long-lived
+    credential in reach, High without."""
+    critical = _ranked(_found(_auto(uid)), "critical")
+    assert len(critical) == 1 and critical[0]["unconfirmed"] == ""
+    keychain = {"kind": "github-cli-login", "count": 1, "protection": "system-keychain"}
+    found = _found(_auto(uid, (keychain,)))
+    assert not _ranked(found, "critical") and len(_ranked(found, "high")) == 1
+
+
+@pytest.mark.unhappy
+@pytest.mark.parametrize("uid", ["codex-cli", "chatgpt-desktop"])
+def test_machine_findings_rank_codex_auto_mode_critical_unconfirmed_while_network_access_is_not_read(uid: str) -> None:
+    """Codex in auto (on-request with workspace-write) is High, Critical if the sandbox allows network access; the
+    record does not carry that yet, so it is Critical, unconfirmed, with the reason."""
+    critical = _ranked(_found(_auto(uid, ())), "critical")
+    assert len(critical) == 1
+    assert critical[0]["unconfirmed"] == "unconfirmed: whether the sandbox allows network access is not read"
+
+
+@pytest.mark.happy
+def test_machine_view_words_auto_mode() -> None:
+    """The report's words for auto-mode are the ruling's."""
+    assert model.WIDEST_WORDS["auto-mode"] == "Acts without asking; a vendor classifier or sandbox decides"

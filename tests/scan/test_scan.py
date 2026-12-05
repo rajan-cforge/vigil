@@ -657,7 +657,7 @@ def test_write_scan_takes_claude_codes_documented_default_mode_when_none_is_set(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Claude Code from v2.1.283 starts in auto when no settings file sets a mode (claims R2, R3): a Bash(*) rule
-    is set aside, so the install-wide answer is narrower than what is configured. Discovery supplies the version."""
+    makes it auto-mode (owner, 2026-12-05), whatever the rules allow. Discovery supplies the version."""
     import dataclasses
 
     real = scan.discover
@@ -670,4 +670,4 @@ def test_write_scan_takes_claude_codes_documented_default_mode_when_none_is_set(
     machine, _program = _plant(tmp_path, ["Bash(*)", "Bash(git status)"])
     agent = _item(_scan(tmp_path, machine), "claude-code")["permissions"]["agent"]
     assert agent["widest_configured"]["value"] == "unrestricted-shell"
-    assert agent["widest_in_force"]["value"] == "narrow-rules-only"
+    assert agent["widest_in_force"]["value"] == "auto-mode"
