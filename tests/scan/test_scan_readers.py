@@ -141,15 +141,28 @@ def _roots(tmp_path: Path) -> object:
     return _every_product(tmp_path)["roots"]
 
 
+def _developer_files(home: Path) -> None:
+    """Invented developer credential locations (#74): files exist; their contents are never read."""
+    for relative in (".aws/credentials", ".kube/config"):
+        (home / relative).parent.mkdir(parents=True, exist_ok=True)
+        (home / relative).write_text("invented", encoding="utf-8")
+        (home / relative).chmod(0o600)
+
+
 @pytest.mark.happy
-def test_credentials_in_reach_lists_login_files_and_ssh_keys_with_the_gaps_of_both(tmp_path: Path) -> None:
-    """Entries from both readers, the weaker strength, both bases, and the login reader's no-reader gap."""
+def test_credentials_in_reach_lists_login_files_developer_credentials_and_ssh_keys(tmp_path: Path) -> None:
+    """Every agent's login file (another agent's is in reach too), developer locations (#74) and SSH keys, in one
+    answer; with a developer inventory there is no longer a no-reader gap."""
     from vigil.scan._readers import credentials_in_reach
 
+    roots = _roots(tmp_path)
+    _developer_files(roots.home)
     readers: dict = {}
-    answer = credentials_in_reach(_roots(tmp_path), readers)["credentials.in_reach"]
-    assert {entry["kind"] for entry in answer["value"]} == {"agent-login-file", "ssh-private-key"}
-    assert answer["coverage"] == "partial" and "no-reader" in answer["missing"]
+    answer = credentials_in_reach(roots, readers)["credentials.in_reach"]
+    kinds = {entry["kind"] for entry in answer["value"]}
+    assert kinds == {"agent-login-file", "ssh-private-key", "aws-long-lived-key", "kube-context"}
+    assert "no-reader" not in answer.get("missing", [])
+    assert answer["strength"] == "likely" and answer["coverage"] == "partial"
     assert readers == {"credentials-in-reach": {"state": "ran"}}
 
 
@@ -179,20 +192,38 @@ def test_credentials_in_reach_keeps_a_gap_when_the_ssh_folder_is_a_link_or_unlis
 
 
 @pytest.mark.unhappy
-def test_credentials_in_reach_of_two_unknown_readers_is_the_first_unknown(
+def test_credentials_in_reach_of_readers_that_all_failed_is_unknown(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """When neither reader could look, the answer stays unknown, with the first reason."""
+    """When no reader could look, the answer stays unknown, never an empty list."""
     from vigil.scan import _readers
 
-    monkeypatch.setattr(_readers, "read_credentials_in_reach", lambda _home: {"credentials.in_reach": None})
     unknown = {"value": None, "strength": "unknown", "reason": "not-looked-at"}
+    monkeypatch.setattr(_readers, "read_agent_login_in_reach", lambda _home, _id: {"credentials.in_reach": None})
+    monkeypatch.setattr(
+        _readers, "read_developer_credentials_in_reach", lambda _home: {"credentials.in_reach": unknown}
+    )
     monkeypatch.setattr(_readers, "read_ssh_credentials_in_reach", lambda _paths: {"credentials.in_reach": unknown})
-    assert _readers.credentials_in_reach(_roots(tmp_path), {})["credentials.in_reach"] == {
-        "value": None,
-        "strength": "unknown",
-        "reason": "unreadable",
-    }
+    answer = _readers.credentials_in_reach(_roots(tmp_path), {})["credentials.in_reach"]
+    assert answer["strength"] == "unknown" and answer["value"] is None
+
+
+@pytest.mark.unhappy
+def test_credentials_in_reach_records_a_developer_inventory_that_raises(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A reader that raises is failed; what the others found is kept, with the gap."""
+    from vigil.scan import _readers
+
+    def broken(_home: object) -> None:
+        raise OSError("zq")
+
+    monkeypatch.setattr(_readers, "read_developer_credentials_in_reach", broken)
+    readers: dict = {}
+    answer = _readers.credentials_in_reach(_roots(tmp_path), readers)["credentials.in_reach"]
+    assert readers["credentials-in-reach"] == {"state": "failed", "reason": "unreadable"}
+    assert {"agent-login-file", "ssh-private-key"} <= {entry["kind"] for entry in answer["value"]}
+    assert "unreadable" in answer["missing"]
 
 
 @pytest.mark.happy
