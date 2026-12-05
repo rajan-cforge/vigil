@@ -764,3 +764,90 @@ def test_read_codex_keeps_long_descriptive_tool_server_names(tmp_path):
     config = _file(tmp_path, "config", f'[mcp_servers.{name}]\ncommand = "fixture"\n')
     answer = read_codex(_agent(), **_settings(tmp_path, user=config))["connections.tool_servers"]
     assert [server["name"] for server in answer["value"]] == [name]
+
+
+@pytest.mark.happy
+@pytest.mark.parametrize(
+    ("agent_id", "originator", "strength"),
+    [
+        ("codex-cli", "codex-tui", "exact"),
+        ("chatgpt-desktop", "codex_work_desktop", "likely"),
+    ],
+)
+def test_read_codex_reports_attributed_session_activity_and_credential_use(tmp_path, agent_id, originator, strength):
+    from datetime import UTC, datetime
+
+    def line(time, kind, payload):
+        return json.dumps({"timestamp": time, "type": kind, "payload": payload})
+
+    def call(time, name, uid, arguments):
+        return line(
+            time,
+            "response_item",
+            {
+                "type": "function_call",
+                "name": name,
+                "call_id": uid,
+                "arguments": json.dumps(arguments),
+            },
+        )
+
+    current = "2026-12-05T10:10:00Z"
+    prior = "2026-11-29T03:44:00Z"
+    uid = "invented-private-call-id"
+    rows = [
+        line(prior, "session_meta", {"originator": originator}),
+        call("2026-11-28T23:59:59Z", "exec_command", "old", {"cmd": "ssh invented-private-peer"}),
+        call(prior, "exec_command", uid, {"cmd": "aws invented-private-command"}),
+        call(prior, "exec_command", uid, {"cmd": "aws invented-private-command"}),
+        call(current, "exec_command", "latest", {"cmd": "aws invented-private-command"}),
+        call(current, "mcp__invented_private_server__tool", "mcp", {"token": "invented-private-credential"}),
+        line(
+            "2026-12-05T11:45:12.123Z",
+            "response_item",
+            {
+                "type": "message",
+                "role": "assistant",
+                "content": ["invented-private-transcript"],
+            },
+        ),
+    ]
+    session = _file(tmp_path, "invented-private-path.jsonl", "\n".join(rows))
+    answers = read_codex(_agent(agent_id), sessions=(session,), observed_at=datetime(2026, 12, 5, 12, tzinfo=UTC))
+    assert answers["activity.active_days"]["value"] == 2
+    assert answers["activity.tool_uses"]["value"] == {"shell": 2, "tool-server-call": 1}
+    assert answers["activity.tool_uses"]["strength"] == strength
+    assert answers["run.last_active_at"]["value"] == "2026-12-05T11:45:12Z"
+    assert answers["credentials.used"]["value"] == [
+        {
+            "kind": "aws-long-lived-key",
+            "count": 2,
+            "how": "default-use",
+            "first_used_at": prior,
+            "last_used_at": current,
+        }
+    ]
+    assert answers["credentials.used"]["window_days"] == 7
+    assert answers["credentials.used"]["strength"] == "likely"
+    assert "invented-private" not in repr(answers) and "invented_private" not in repr(answers)
+
+
+@pytest.mark.unhappy
+@pytest.mark.parametrize(
+    ("originator", "reason"), [("codex-tui", "unreadable"), ("unrecognised", "shared-with-another-agent")]
+)
+def test_read_codex_session_activity_reports_attribution_or_input_gaps(tmp_path, originator, reason):
+    from datetime import UTC, datetime
+
+    rows = [
+        {"type": "session_meta", "payload": {"originator": originator}},
+        {
+            "timestamp": 17 if originator == "codex-tui" else "2026-12-05T10:10:00Z",
+            "type": "response_item",
+            "payload": {"type": "message", "role": "user"},
+        },
+    ]
+    session = _file(tmp_path, "fixture.jsonl", "\n".join(map(json.dumps, rows)))
+    answers = read_codex(_agent(), sessions=(session,), observed_at=datetime(2026, 12, 5, 12, tzinfo=UTC))
+    for field in ("activity.active_days", "activity.tool_uses", "run.last_active_at", "credentials.used"):
+        assert answers[field]["reason"] == reason
