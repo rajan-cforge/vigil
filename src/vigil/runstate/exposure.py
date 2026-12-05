@@ -173,13 +173,10 @@ def listening_answers(state: RunState) -> dict[str, dict[str, object]]:
     if snapshot.listeners is None:
         reason = "unreadable" if "unreadable" in missing else next(iter(snapshot.missing), "not-looked-at")
         return {_FIELD: {"value": None, "strength": "unknown", "reason": reason}}
-    bindings: set[tuple[int, Scope, _Owner]] = set()
-    for listener in snapshot.listeners:
-        if listener.scope == "specific-address":
-            # Record v1 has no value for a listener bound to a specific non-loopback address.
-            missing.add("cannot-be-known-from-disk")
-        else:
-            bindings.add((listener.port, listener.scope, listener.owner))
+    bindings = {
+        (listener.port, "network-address" if listener.scope == "specific-address" else listener.scope, listener.owner)
+        for listener in snapshot.listeners
+    }
     owners = {owner for _, _, owner in bindings}
     basis = ["socket-table"]
     value = []
