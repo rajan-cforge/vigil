@@ -374,7 +374,7 @@ def test_read_antigravity_cli_permissions_wired_into_scan_product_answers(tmp_pa
     roots = Roots(home=home, applications=(), brew=tmp_path / "brew")
     readers: dict[str, dict[str, object]] = {}
     ans = product_answers(agent, {"now": 1_700_000_000}, roots, readers)
-    assert ans["permissions.agent.starting_mode"]["value"] == "accept-edits"
+    assert ans["permissions.agent.rule_sets"]["value"][0]["default_mode"] == "accept-edits"
     assert ans["permissions.agent.sandbox"]["value"] == "on"
     assert ans["permissions.agent.widest_configured"]["value"] == "interpreter-or-shell"
     assert readers["agent-settings"] == {"state": "ran"}
