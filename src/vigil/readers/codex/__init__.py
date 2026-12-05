@@ -4,13 +4,17 @@ from __future__ import annotations
 
 from collections import Counter
 from collections.abc import Sequence
+from datetime import datetime
 from pathlib import Path
+from typing import Literal
 
 from vigil.readers._common import _add_evidence, _settings_home
 from vigil.readers._toml_stream import _Fact, scan_toml
+from vigil.readers.claude_code_transcripts import _build_credentials_used
+from vigil.readers.codex._activity import _window
 from vigil.readers.codex._modes import _APPROVALS, _starting_mode, _vendor_inferred_bypass
 from vigil.readers.codex._rules import _read_rules
-from vigil.readers.codex._sessions import _session_evidence
+from vigil.readers.codex._sessions import _Evidence, _session_evidence
 from vigil.registry import Agent
 
 _IDS = {"codex-cli": "chatgpt-desktop", "chatgpt-desktop": "codex-cli"}
@@ -60,6 +64,29 @@ def _answer(
 
 def _reason(gaps: set[str]) -> str:
     return next(reason for reason in ("unreadable", "not-looked-at", "held-in-vendor-account") if reason in gaps)
+
+
+def _activity_answers(evidence: _Evidence, strength: str) -> dict[str, dict[str, object]]:
+    activity = evidence.activity
+    # X15: ephemeral sessions create no day or tool record even when all supplied paths were read.
+    gaps = evidence.gaps | activity.gaps | {"not-looked-at"}
+
+    def summarize(value: object, missing: set[str]) -> dict[str, object]:
+        if value:
+            return _answer(value, strength, "transcript", missing=missing)
+        reason = next(code for code in ("unreadable", "shared-with-another-agent", "not-looked-at") if code in missing)
+        return _unknown(reason)
+
+    tools, counts, bounds, credential_gaps = activity.counts(strength)
+    credential_gaps.update(gaps)
+    return {
+        "activity.active_days": summarize(len(activity.dates), gaps),
+        "activity.tool_uses": summarize(dict(sorted(tools.items())), gaps),
+        "run.last_active_at": summarize(activity.latest, gaps),
+        "credentials.used": (
+            _build_credentials_used(counts, bounds, credential_gaps) if counts else summarize(None, credential_gaps)
+        ),
+    }
 
 
 def _read(path: Path | None) -> tuple[str | None, tuple[_Fact, ...]]:
@@ -249,6 +276,8 @@ def read_codex(
     profile: Path | None = None,
     trusted_projects: Sequence[Path] | None = None,
     sessions: Sequence[Path] | None = None,
+    observed_at: datetime | None = None,
+    session_missing: Sequence[Literal["unreadable", "not-looked-at"]] = (),
     home: Path | None = None,
 ) -> dict[str, dict[str, object]]:
     """Return Codex-family settings and attributable session answers from caller-selected paths."""
@@ -295,7 +324,8 @@ def read_codex(
             missing=project_gaps,
         )
     )
-    evidence = _session_evidence(agent.id, sessions)
+    evidence = _session_evidence(agent.id, sessions, _window(observed_at))
+    evidence.activity.gaps.update(session_missing)
     strength = "exact" if agent.id == "codex-cli" else "likely"
     # No selected profile in the readable supplied config is different from an unscanned selected profile.
     main_layers = (system_layer, user_layer, *projects, legacy)
@@ -331,6 +361,7 @@ def read_codex(
         sandbox["missing"] = sorted(set(sandbox["missing"]) | evidence.gaps)
     rule_sets, widest = _read_rules(user, system, legacy_managed, profile, trusted_projects or ())
     return {
+        **_activity_answers(evidence, strength),
         "permissions.agent.sandbox": sandbox,
         "permissions.agent.rule_sets": rule_sets,
         "permissions.agent.widest_configured": widest,

@@ -9,6 +9,14 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from vigil.readers._json_stream import MAX_TRANSCRIPT_BYTES, BadJson, JsonStream, _LimitExceeded
+from vigil.readers.codex._activity import (
+    _CREDENTIAL_PATH_TOOLS,
+    _MAX_ARGUMENTS,
+    _SHELL_ARGUMENT_TOOLS,
+    _Activity,
+    _credential_hints,
+    _Row,
+)
 from vigil.readers.codex._modes import _APPROVALS, _starting_mode, _vendor_inferred_bypass
 
 _LIMIT = MAX_TRANSCRIPT_BYTES
@@ -36,6 +44,7 @@ class _Evidence:
     modes: set[str] = field(default_factory=set)
     gaps: set[str] = field(default_factory=set)
     mode_gaps: set[str] = field(default_factory=set)
+    activity: _Activity = field(default_factory=_Activity)
 
 
 def _object(stream: JsonStream, fields: dict) -> None:
@@ -53,7 +62,7 @@ def _object(stream: JsonStream, fields: dict) -> None:
     stream.scan_object(fields.keys(), entry)
 
 
-def _record(stream: JsonStream) -> dict[str, str]:
+def _record(stream: JsonStream, row: _Row | None = None) -> dict[str, str]:
     result: dict[str, str] = {}
 
     def choose(key: str, options: tuple[str, ...]) -> None:
@@ -82,17 +91,46 @@ def _record(stream: JsonStream) -> dict[str, str]:
         if stream.ws() != 123:
             stream.skip_value(0)
             return
-        _object(
-            stream,
-            {
-                "originator": lambda: choose("originator", (*_CLI, *_DESKTOP, _LEGACY)),
-                "source": origin_source,
-                "approval_policy": approval,
-                "sandbox_policy": sandbox,
-            },
-        )
+        fields = {
+            "originator": lambda: choose("originator", (*_CLI, *_DESKTOP, _LEGACY)),
+            "source": origin_source,
+            "approval_policy": approval,
+            "sandbox_policy": sandbox,
+        }
+        if row is None:
+            _object(stream, fields)
+            return
+        arguments: str | None = None
 
-    _object(stream, {"type": lambda: choose("type", ("session_meta", "turn_context")), "payload": payload})
+        def capture_arguments() -> None:
+            nonlocal arguments
+            if stream.ws() == 34:
+                arguments = stream.capture_string(_MAX_ARGUMENTS)
+            else:
+                stream.skip_value(0)
+
+        _object(stream, {**fields, **row.fields(stream), "arguments": capture_arguments})
+        if row.name in (_SHELL_ARGUMENT_TOOLS | _CREDENTIAL_PATH_TOOLS):
+            try:
+                row.hints = _credential_hints(row.name, arguments)
+            except BadJson:
+                row.credential_gap = "unreadable"
+        elif row.tool() is not None:
+            row.credential_gap = "not-looked-at"
+
+    def timestamp() -> None:
+        if stream.ws() == 34:
+            row.timestamp = stream.read_iso_timestamp()
+        else:
+            stream.skip_value(0)
+
+    fields = {
+        "type": lambda: choose("type", ("session_meta", "turn_context", "response_item", "event_msg")),
+        "payload": payload,
+    }
+    if row is not None:
+        fields["timestamp"] = timestamp
+    _object(stream, fields)
     return result
 
 
@@ -105,7 +143,7 @@ def _owner(meta: dict[str, str]) -> str | None:
     return None
 
 
-def _read(path: Path, agent_id: str) -> _Evidence:
+def _read(path: Path, agent_id: str, window: tuple[str, str] | None = None) -> _Evidence:
     if not path.is_absolute():
         return _Evidence(gaps={"unreadable"})
     evidence = _Evidence()
@@ -119,10 +157,11 @@ def _read(path: Path, agent_id: str) -> _Evidence:
                 raise BadJson
             stream = _SessionStream(source, max_bytes=_LIMIT)
             while stream.ws() != -1:
+                row = _Row() if window is not None and owner == agent_id else None
                 try:
                     stream.in_record = True
                     try:
-                        record = _record(stream)
+                        record = _record(stream, row)
                     finally:
                         stream.in_record = False
                     stream.end_line()
@@ -132,6 +171,8 @@ def _read(path: Path, agent_id: str) -> _Evidence:
                     stream.skip_to_newline()
                     evidence.gaps.add("unreadable")
                     continue
+                if row is not None:
+                    evidence.activity.observe(record.get("type"), row, window)
                 if record.get("type") == "session_meta":
                     if found_meta:
                         raise BadJson
@@ -164,18 +205,19 @@ def _read(path: Path, agent_id: str) -> _Evidence:
     return evidence
 
 
-def _session_evidence(agent_id: str, paths: Sequence[Path] | None) -> _Evidence:
+def _session_evidence(agent_id: str, paths: Sequence[Path] | None, window: tuple[str, str] | None = None) -> _Evidence:
     """Reduce corroborating sessions and keep gaps without retaining any machine text."""
     combined = _Evidence()
     if paths is None:
         combined.gaps.add("not-looked-at")
         return combined
     for path in paths:
-        observed = _read(path, agent_id)
+        observed = _read(path, agent_id, window)
         combined.used |= observed.used
         combined.vendor_inferred_bypass |= observed.vendor_inferred_bypass
         combined.sandboxes.update(observed.sandboxes)
         combined.modes.update(observed.modes)
         combined.gaps.update(observed.gaps)
         combined.mode_gaps.update(observed.mode_gaps)
+        combined.activity.merge(observed.activity)
     return combined
