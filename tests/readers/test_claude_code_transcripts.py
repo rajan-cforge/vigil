@@ -395,17 +395,23 @@ def test_read_claude_code_transcripts_counts_all_shell_programs_and_file_credent
             {
                 "type": "assistant",
                 "timestamp": "2026-12-03T14:20:00Z",
-                "message": {"content": [{"type": "tool_use", "id": "m2", "name": "Bash", "input": {"command": "gh pr"}}]},
+                "message": {
+                    "content": [{"type": "tool_use", "id": "m2", "name": "Bash", "input": {"command": "gh pr"}}]
+                },
             },
             {
                 "type": "assistant",
                 "timestamp": "2026-12-02T09:15:30-02:00",
-                "message": {"content": [{"type": "tool_use", "id": "m1", "name": "Bash", "input": {"command": "gh pr"}}]},
+                "message": {
+                    "content": [{"type": "tool_use", "id": "m1", "name": "Bash", "input": {"command": "gh pr"}}]
+                },
             },
             {
                 "type": "assistant",
                 "timestamp": "2026-12-03T18:45:12.999Z",
-                "message": {"content": [{"type": "tool_use", "id": "m3", "name": "Bash", "input": {"command": "gh pr"}}]},
+                "message": {
+                    "content": [{"type": "tool_use", "id": "m3", "name": "Bash", "input": {"command": "gh pr"}}]
+                },
             },
         ],
     )
