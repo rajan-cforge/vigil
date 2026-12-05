@@ -666,3 +666,64 @@ def test_read_claude_code_connections_validates_argument_types(tmp_path: Path) -
             user_settings_path=p,
             project_dirs=["x"],  # type: ignore[list-item]
         )
+
+
+@pytest.mark.happy
+def test_read_claude_code_connections_managed_none_and_scan_wiring(tmp_path: Path) -> None:
+    from vigil.discovery import Roots
+    from vigil.registry import Agent, Tri, TriValue
+    from vigil.scan._readers import product_answers
+
+    home = tmp_path / "home"
+    _write_json(home / ".claude.json", {"mcpServers": {"srv": {"command": "npx"}}})
+    _write_json(
+        home / ".claude" / "settings.json",
+        {"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "true"}]}]}},
+    )
+
+    direct = read_claude_code_connections(
+        managed_mcp_path=None,
+        managed_settings_path=None,
+        user_settings_path=home / ".claude" / "settings.json",
+        user_state_path=home / ".claude.json",
+        remote_settings_path=home / ".claude" / "remote-settings.json",
+        plugins_dir=home / ".claude" / "plugins",
+        project_dirs=[],
+    )
+    assert "not-looked-at" in direct["connections.tool_servers"]["missing"]
+    assert "not-looked-at" in direct["connections.hooks"]["missing"]
+    assert direct["connections.plugins"]["missing"] == ["not-looked-at"]
+    assert len(direct["connections.tool_servers"]["value"]) == 1
+    assert direct["connections.hooks"]["value"] == [{"event": "stop", "source": "user-settings", "count": 1}]
+
+    agent = Agent(id="claude-code", name="Claude Code", known=True, installed=TriValue(Tri.YES))
+    roots = Roots(home=home, applications=(), brew=tmp_path / "brew")
+    readers: dict[str, dict[str, object]] = {}
+    ans = product_answers(agent, {"now": 1_700_000_000, "project_dirs": []}, roots, readers)
+    assert ans["connections.tool_servers"] == direct["connections.tool_servers"]
+    assert ans["connections.hooks"] == direct["connections.hooks"]
+    assert ans["connections.plugins"] == direct["connections.plugins"]
+    assert readers["agent-settings"] == {"state": "ran"}
+
+
+@pytest.mark.unhappy
+def test_read_claude_code_connections_scan_wiring_records_reader_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from vigil.discovery import Roots
+    from vigil.registry import Agent, Tri, TriValue
+    from vigil.scan import _readers
+
+    def boom(**_kwargs: object) -> dict[str, object]:
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(_readers, "read_claude_code_connections", boom)
+    agent = Agent(id="claude-code", name="Claude Code", known=True, installed=TriValue(Tri.YES))
+    roots = Roots(home=tmp_path / "home", applications=(), brew=tmp_path / "brew")
+    readers: dict[str, dict[str, object]] = {}
+    ans = _readers.product_answers(agent, {"now": 0}, roots, readers)
+    unr = {"value": None, "strength": "unknown", "reason": "unreadable"}
+    assert ans["connections.tool_servers"] == unr
+    assert ans["connections.hooks"] == unr
+    assert ans["connections.plugins"] == unr
+    assert readers["agent-settings"] == {"state": "failed", "reason": "unreadable"}
