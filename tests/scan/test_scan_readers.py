@@ -152,7 +152,7 @@ def _developer_files(home: Path) -> None:
 @pytest.mark.happy
 def test_credentials_in_reach_lists_login_files_developer_credentials_and_ssh_keys(tmp_path: Path) -> None:
     """Every agent's login file (another agent's is in reach too), developer locations (#74) and SSH keys, in one
-    answer; with a developer inventory there is no longer a no-reader gap."""
+    answer. Kinds no reader inventories yet (web sessions, project env files) keep the no-reader gap."""
     from vigil.scan._readers import credentials_in_reach
 
     roots = _roots(tmp_path)
@@ -161,7 +161,7 @@ def test_credentials_in_reach_lists_login_files_developer_credentials_and_ssh_ke
     answer = credentials_in_reach(roots, readers)["credentials.in_reach"]
     kinds = {entry["kind"] for entry in answer["value"]}
     assert kinds == {"agent-login-file", "ssh-private-key", "aws-long-lived-key", "kube-context"}
-    assert "no-reader" not in answer.get("missing", [])
+    assert {"no-reader", "cannot-be-known-from-disk"} <= set(answer["missing"])
     assert answer["strength"] == "likely" and answer["coverage"] == "partial"
     assert readers == {"credentials-in-reach": {"state": "ran"}}
 

@@ -27,9 +27,9 @@ from vigil.readers.claude_code_connections import default_claude_code_connection
 from vigil.readers.claude_code_modes import default_claude_code_mode_paths, read_claude_code_modes
 from vigil.readers.claude_code_transcripts import default_claude_code_transcripts_dir, read_claude_code_transcripts
 from vigil.readers.codex import read_codex
-from vigil.readers.credentials import read_credentials_in_reach
+from vigil.readers.credentials import read_agent_login_in_reach, read_developer_credentials_in_reach
 from vigil.readers.credentials.ssh import read_ssh_credentials_in_reach
-from vigil.registry import Agent
+from vigil.registry import KNOWN_AGENTS, Agent
 
 FILE_LIST_LIMIT = 10_000
 _RAN = {"state": "ran"}
@@ -57,6 +57,7 @@ _AG_PERM_FIELDS = (
     "credentials.in_settings",
 )
 _IN_REACH = "credentials.in_reach"
+_CRED = "credentials-in-reach"
 _ORDER = ("verified", "exact", "likely", "unknown")
 
 
@@ -115,11 +116,19 @@ def _merged(answers: list[object]) -> dict[str, object]:
 
 
 def credentials_in_reach(roots: Roots, readers: dict) -> dict[str, object]:
-    """Login files (claims X14, G16) and SSH keys in ~/.ssh, as one credentials.in_reach answer."""
-    login = _call(readers, "credentials-in-reach", (_IN_REACH,), lambda: read_credentials_in_reach(roots.home))
-    keys = _files(roots.home / ".ssh", "")
-    ssh = _call(readers, "credentials-in-reach", (_IN_REACH,), lambda: read_ssh_credentials_in_reach(keys))
-    return {_IN_REACH: _merged([login.get(_IN_REACH), ssh.get(_IN_REACH)])}
+    """Every documented agent login file (claims X14, G16): another agent's is in reach too; the developer credential
+    locations of #74; and SSH keys in ~/.ssh. One credentials.in_reach answer for every agent."""
+    home = roots.home
+    answers = []
+    for entry in KNOWN_AGENTS:
+        login = _call(readers, _CRED, (_IN_REACH,), lambda slug=entry.slug: read_agent_login_in_reach(home, slug))
+        found = login.get(_IN_REACH)
+        if not (isinstance(found, Mapping) and found.get("reason") == "no-reader"):
+            answers.append(found)  # A product with no documented login file has nothing to count.
+    developer = _call(readers, _CRED, (_IN_REACH,), lambda: read_developer_credentials_in_reach(home))
+    keys = _files(home / ".ssh", "")
+    ssh = _call(readers, _CRED, (_IN_REACH,), lambda: read_ssh_credentials_in_reach(keys))
+    return {_IN_REACH: _merged([*answers, developer.get(_IN_REACH), ssh.get(_IN_REACH)])}
 
 
 def product_answers(agent: Agent, machine: Mapping, roots: Roots, readers: dict) -> dict[str, object]:
