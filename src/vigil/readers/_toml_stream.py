@@ -179,19 +179,36 @@ class _Toml:
     def key(self) -> _Key:
         digest = hashlib.sha256()
         part = hashlib.sha256()
+        whole = hashlib.sha256()
         marked = False
 
+        def feed(previous: str, char: str, following: str) -> None:
+            nonlocal part, whole, marked
+            alphanumeric = char.isalnum()
+            if not alphanumeric:
+                marked |= whole.digest() in self.markers
+                whole = hashlib.sha256()
+            if not alphanumeric or (
+                char.isupper() and previous.isalnum() and (not previous.isupper() or following.islower())
+            ):
+                marked |= part.digest() in self.markers
+                part = hashlib.sha256()
+            if alphanumeric:
+                encoded = char.casefold().encode("utf-8")
+                part.update(encoded)
+                whole.update(encoded)
+
         def track() -> Iterator[str]:
-            nonlocal part, marked
-            for char in self.keys():
-                digest.update(char.encode("utf-8"))
+            previous = char = ""
+            for following in self.keys():
+                digest.update(following.encode("utf-8"))
                 if self.markers:
-                    if char.isalnum():
-                        part.update(char.casefold().encode("utf-8"))
-                    else:
-                        marked |= part.digest() in self.markers
-                        part = hashlib.sha256()
-                yield char
+                    feed(previous, char, following)
+                    previous, char = char, following
+                yield following
+            if self.markers:
+                feed(previous, char, "")
+                feed(char, "", "")
 
         match = _matching(track(), self.known)
         key_id = digest.digest()
