@@ -19,6 +19,7 @@ _NODE_FAMILY = re.compile(r"(?:node|bun|deno)[0-9.]*", re.IGNORECASE)
 _LAUNCHD_PID = re.compile(rb"[1-9][0-9]*|-")
 _LAUNCHD_STATUS = re.compile(rb"-?[0-9]+")
 _HARDWARE_OUTPUT_LIMIT = 128 * 1024
+_MACHINE_NAME_LIMIT = 4096
 _HARDWARE_PROPERTY = re.compile(rb'^[ \t]*"(IOPlatformUUID|IOPlatformSerialNumber)"[ \t]*=[ \t]*(.*)$', re.MULTILINE)
 _HARDWARE_VALUE = {
     b"IOPlatformUUID": re.compile(rb'"([0-9A-Fa-f]{8}(?:-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12})"'),
@@ -139,11 +140,15 @@ def run_state_answers(state: RunState) -> dict[str, dict[str, object]]:
 
 @dataclass(frozen=True)
 class HardwareIdentity:
-    """Hardware identifiers and a reason if either could not be read."""
+    """Hardware identifiers and stable macOS names with separate lookup reasons."""
 
     hardware_uuid: str | None = field(repr=False)
     serial_number: str | None = field(repr=False)
     reason: Literal["unreadable"] | None
+    computer_name: str | None = field(default=None, repr=False)
+    local_host_name: str | None = field(default=None, repr=False)
+    computer_name_reason: Literal["unreadable"] | None = "unreadable"
+    local_host_name_reason: Literal["unreadable"] | None = "unreadable"
 
 
 def _read_output(argv: list[str], *, env: dict[str, str] | None = None) -> bytes | None:
@@ -156,20 +161,39 @@ def _read_output(argv: list[str], *, env: dict[str, str] | None = None) -> bytes
     return result.stdout if result.returncode == 0 else None
 
 
-def read_hardware_identity() -> HardwareIdentity:
-    """Read only the macOS hardware UUID and serial number from the platform device."""
-    output = _read_output(["/usr/sbin/ioreg", "-rd1", "-c", "IOPlatformExpertDevice"], env={"LC_ALL": "C"})
-    if output is None or len(output) > _HARDWARE_OUTPUT_LIMIT:
-        return HardwareIdentity(None, None, "unreadable")
+def _read_machine_name(property_name: Literal["ComputerName", "LocalHostName"]) -> str | None:
+    output = _read_output(["/usr/sbin/scutil", "--get", property_name], env={"LC_ALL": "C"})
+    if not output or len(output) > _MACHINE_NAME_LIMIT:
+        return None
+    try:
+        name = output.decode("utf-8").removesuffix("\n")
+    except UnicodeDecodeError:
+        return None
+    return name if name.strip() and name.isprintable() else None
 
+
+def read_hardware_identity() -> HardwareIdentity:
+    """Read the platform UUID, serial number and two macOS names with independent failures."""
+    output = _read_output(["/usr/sbin/ioreg", "-rd1", "-c", "IOPlatformExpertDevice"], env={"LC_ALL": "C"})
     identifiers: dict[bytes, str | None] = {}
-    for property_match in _HARDWARE_PROPERTY.finditer(output):
-        key, raw = property_match.groups()
-        value = _HARDWARE_VALUE[key].fullmatch(raw.rstrip())
-        identifiers[key] = value[1].decode("ascii") if key not in identifiers and value else None
+    if output is not None and len(output) <= _HARDWARE_OUTPUT_LIMIT:
+        for property_match in _HARDWARE_PROPERTY.finditer(output):
+            key, raw = property_match.groups()
+            value = _HARDWARE_VALUE[key].fullmatch(raw.rstrip())
+            identifiers[key] = value[1].decode("ascii") if key not in identifiers and value else None
     hardware_uuid = identifiers.get(b"IOPlatformUUID")
     serial_number = identifiers.get(b"IOPlatformSerialNumber")
-    return HardwareIdentity(hardware_uuid, serial_number, None if hardware_uuid and serial_number else "unreadable")
+    computer_name = _read_machine_name("ComputerName")
+    local_host_name = _read_machine_name("LocalHostName")
+    return HardwareIdentity(
+        hardware_uuid=hardware_uuid,
+        serial_number=serial_number,
+        reason=None if hardware_uuid and serial_number else "unreadable",
+        computer_name=computer_name,
+        local_host_name=local_host_name,
+        computer_name_reason=None if computer_name is not None else "unreadable",
+        local_host_name_reason=None if local_host_name is not None else "unreadable",
+    )
 
 
 def _load_executable_reader() -> Callable[[int], str | None]:
