@@ -203,8 +203,10 @@ def _credential_parts(answer: object) -> tuple[int, list[str]]:
     if _why(answer) is not None:
         return _parts(answer, 0)
     entries, bad = _entries(answer)  # type: ignore[arg-type]
-    count, reasons = _parts(answer, sum(e["count"] for e in entries if type(e.get("count")) is int and e["count"] > 0))
-    return count, ["invalid value", *reasons] if bad else reasons
+    counts = [e.get("count") for e in entries]
+    valid = [n for n in counts if type(n) is int and n >= 0]
+    count, reasons = _parts(answer, sum(valid))
+    return count, ["invalid value", *reasons] if bad or len(valid) != len(counts) else reasons
 
 
 def _agent(item: Mapping) -> dict[str, object]:
@@ -243,7 +245,10 @@ def _products(count: object, names: list[str], answer: object) -> object:
     """How many known products were looked for: a number only when the not-found list was read."""
     if _why(answer) is not None or not isinstance(_dig(answer, "value"), list):
         return _not_found(names, answer)
-    return count + len(names) if type(count) is int else NOT_IN_RECORD
+    if type(count) is not int:
+        return NOT_IN_RECORD
+    partial = _missing(answer)  # type: ignore[arg-type]
+    return f"Checked for {count + len(names)} known AI products{partial}" if partial else count + len(names)
 
 
 def machine_view(found: RecordFile) -> dict[str, object]:
