@@ -7,7 +7,7 @@ from collections.abc import Sequence
 from pathlib import Path
 
 from vigil.readers._toml_stream import _Fact, scan_toml
-from vigil.readers.codex._modes import _APPROVALS, _starting_mode
+from vigil.readers.codex._modes import _APPROVALS, _starting_mode, _vendor_inferred_bypass
 from vigil.readers.codex._sessions import _session_evidence
 from vigil.registry import Agent
 
@@ -99,14 +99,17 @@ def _configured_mode(
             mode = _starting_mode(fact.value, sandbox["value"])
             if mode is None:
                 return _unknown("cannot-be-known-from-disk")
-            answer = _answer(mode, "likely", missing={"not-looked-at", "held-in-vendor-account"})
+            basis = "vendor-documentation" if _vendor_inferred_bypass(fact.value, sandbox["value"]) else "settings-file"
+            answer = _answer(mode, "likely", basis, missing={"not-looked-at", "held-in-vendor-account"})
             answer["determined_by"] = "managed-settings" if index == 0 else "settings-file"
             return answer
     return _unknown("cannot-be-known-from-disk")
 
 
-def _observed_mode(modes: set[str], gaps: set[str], strength: str) -> dict[str, object]:
+def _observed_mode(modes: set[str], gaps: set[str], strength: str, vendor_inferred_bypass: bool) -> dict[str, object]:
     if len(modes) == 1:
+        if vendor_inferred_bypass:
+            return _answer("bypass", "likely", "vendor-documentation", missing=gaps)
         return _answer(next(iter(modes)), strength, "transcript", missing=gaps)
     if modes:
         return _unknown("cannot-be-known-from-disk")
@@ -272,7 +275,9 @@ def read_codex(
     sandbox = _sandbox(layers)
     starting = _configured_mode(layers, sandbox)
     if evidence.used or (sessions is not None and starting["value"] is None and evidence.gaps):
-        starting = _observed_mode(evidence.modes, evidence.gaps | evidence.mode_gaps, strength)
+        starting = _observed_mode(
+            evidence.modes, evidence.gaps | evidence.mode_gaps, strength, evidence.vendor_inferred_bypass
+        )
     elif sessions is not None and starting["value"] is not None:
         starting["missing"] = sorted(set(starting["missing"]) | evidence.gaps)
     if evidence.sandboxes:
