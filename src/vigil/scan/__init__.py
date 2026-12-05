@@ -114,7 +114,7 @@ def _run_states(machine: Mapping, installed: list[Agent], readers: dict[str, dic
     return answers
 
 
-def _settings(machine: Mapping, roots: Roots, readers: dict[str, dict]) -> dict[str, dict]:
+def _settings(machine: Mapping, roots: Roots, readers: dict[str, dict], version: object) -> dict[str, dict]:
     managed = machine.get("claude_code_managed_settings")
     # With no managed path supplied, none is built or opened: the reader reads the user and project scopes and
     # marks the managed scope not looked at.
@@ -131,7 +131,8 @@ def _settings(machine: Mapping, roots: Roots, readers: dict[str, dict]) -> dict[
         return {field: _unknown("unreadable") for field in _SETTINGS_FIELDS}
     readers["agent-settings"] = dict(_RAN)
     # The install-wide answer: defaultMode in the order of claims R2, launch flags a gap (owner, 2026-12-04).
-    return {**answers, "permissions.agent.widest_in_force": install_widest_in_force(answers.get(_SETTINGS_FIELDS[0]))}
+    widest = install_widest_in_force(answers.get(_SETTINGS_FIELDS[0]), agent_id="claude-code", version=version)
+    return {**answers, "permissions.agent.widest_in_force": widest}
 
 
 def _projects(machine: Mapping, roots: Roots, readers: dict[str, dict]) -> tuple[object, tuple[str, ...]]:
@@ -243,7 +244,8 @@ def write_scan(
     project_dirs, project_gaps = _projects(machine, roots, readers) if "claude-code" in found else (None, ())
     machine = {**machine, "project_dirs": project_dirs}
     if "claude-code" in found:
-        found["claude-code"].update(_settings(machine, roots, readers))
+        version = next(agent.version for agent in installed if agent.id == "claude-code")
+        found["claude-code"].update(_settings(machine, roots, readers, version))
     entries = {entry.slug: entry for entry in KNOWN_AGENTS}
     tools = [agent for agent in installed if entries[agent.id].tier == TIER_AGENT]
     in_reach = credentials_in_reach(roots, readers) if tools else {}

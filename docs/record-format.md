@@ -595,8 +595,10 @@ Three roll-ups are computed from the groups, and they answer different questions
   (`managed`, `local`, `project`, `user-local`, `user`; claims K1), which is step 2 of the
   order that decides the starting mode (claims R2). `bypass` gives `bypass-mode`.
   Otherwise the rules that starting mode drops for certain are set aside, as for an
-  instance; a context with no mode set takes the built-in default (R2 step 3) to drop
-  nothing, since which default applies depends on version and plan (claims R3, K15).
+  instance. A context with no mode set takes the vendor's documented default, never
+  `manual` (owner, 2026-12-04): `auto` for Claude Code from v2.1.283 (R2 step 3, R3) and for
+  Antigravity CLI from v1.5.7 (claims AG3). For an earlier or unknown version, whose default
+  depends on the plan (R3), or a product with no documented default, nothing is set aside.
   Launch flags (R2 step 1) are not read and can widen it, so it is `likely` at best and
   always `partial`, with `not-looked-at` in `missing` beside the rule sets' own reasons.
   Its basis is `settings-file` and `vendor-documentation`. It is `unknown`, with the rule
