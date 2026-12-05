@@ -530,3 +530,80 @@ def test_product_answers_declares_codexs_new_fields_when_the_reader_fails(
     unknown = {"value": None, "strength": "unknown", "reason": "unreadable"}
     for field in ("rule_sets", "widest_configured", "widest_in_force", "starting_mode"):
         assert answers[f"permissions.agent.{field}"] == unknown, field
+
+
+# --- Codex's #103 follow-up: the scan clock, both session folders, their listing gaps, and the activity fields.
+def _codex_call(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, machine: dict | None = None) -> dict:
+    from vigil.registry import Agent, Tri, TriValue
+    from vigil.scan import _readers
+
+    seen: dict = {}
+
+    def capture(agent: object, **kwargs: object) -> dict:
+        seen.update(kwargs)
+        return {}
+
+    monkeypatch.setattr(_readers, "read_codex", capture)
+    machine = machine or _every_product(tmp_path)
+    agent = Agent(id="codex-cli", name="Codex CLI", known=True, installed=TriValue(Tri.YES))
+    _readers.product_answers(agent, machine, machine["roots"], {})
+    return seen
+
+
+@pytest.mark.happy
+def test_product_answers_gives_codex_the_scan_clock_and_both_session_folders(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """observed_at is the scan's own time; sessions lists sessions/ and archived_sessions/ (claims X15)."""
+    from datetime import UTC, datetime
+
+    machine = _every_product(tmp_path)
+    codex = machine["roots"].home / ".codex"
+    for folder in ("sessions", "archived_sessions"):
+        (codex / folder).mkdir(parents=True, exist_ok=True)
+        (codex / folder / f"rollout-{folder}.jsonl").write_text("{}\n", encoding="utf-8")
+    seen = _codex_call(tmp_path, monkeypatch, machine)
+    assert seen["observed_at"] == datetime.fromtimestamp(machine["now"], tz=UTC)
+    assert sorted(path.name for path in seen["sessions"]) == [
+        "rollout-archived_sessions.jsonl",
+        "rollout-sessions.jsonl",
+    ]
+    assert list(seen["session_missing"]) == []
+
+
+@pytest.mark.unhappy
+def test_product_answers_tells_codex_which_session_folder_it_could_not_list(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A folder that cannot be listed is session_missing 'unreadable', never an empty history."""
+    from vigil.scan import _readers
+
+    def unlistable(*_args: object, **kwargs: object) -> object:
+        kwargs["onerror"](PermissionError("denied"))
+        return iter(())
+
+    machine = _every_product(tmp_path)
+    (machine["roots"].home / ".codex" / "archived_sessions").mkdir(parents=True)
+    monkeypatch.setattr(_readers.os, "walk", unlistable)
+    seen = _codex_call(tmp_path, monkeypatch, machine)
+    assert "unreadable" in seen["session_missing"]
+
+
+@pytest.mark.unhappy
+def test_product_answers_declares_codexs_activity_fields_when_the_reader_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A Codex reader that raises leaves activity, last active and credentials used unknown, unreadable."""
+    from vigil.registry import Agent, Tri, TriValue
+    from vigil.scan import _readers
+
+    def broken(*_args: object, **_kwargs: object) -> None:
+        raise OSError("zq")
+
+    monkeypatch.setattr(_readers, "read_codex", broken)
+    machine = _every_product(tmp_path)
+    agent = Agent(id="codex-cli", name="Codex CLI", known=True, installed=TriValue(Tri.YES))
+    answers = _readers.product_answers(agent, machine, machine["roots"], {})
+    unknown = {"value": None, "strength": "unknown", "reason": "unreadable"}
+    for field in ("activity.active_days", "activity.tool_uses", "run.last_active_at", "credentials.used"):
+        assert answers[field] == unknown, field
