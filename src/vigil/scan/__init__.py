@@ -17,7 +17,7 @@ from vigil.discovery import Roots, discover, sweep_unlisted
 from vigil.discovery.projects import discover_claude_projects
 from vigil.readers.claude_code import USER_SETTINGS_RELPATH, read_claude_code_rules
 from vigil.readers.claude_code_transcripts import default_claude_code_transcripts_dir
-from vigil.record import RecordError, write_record
+from vigil.record import RecordError, install_widest_in_force, write_record
 from vigil.registry import FEATURE_FIELDS, KNOWN_AGENTS, REGISTRY_VERSION, TIER_AGENT, Agent, RegistryEntry, Tri
 from vigil.runstate import ProcessInfo, compute_run_states, run_state_answers
 from vigil.scan._readers import credentials_in_reach, product_answers
@@ -34,14 +34,18 @@ ALWAYS_WRITTEN_ITEM = ("enabled", "install.kind", "install.state", "install.iden
 ALWAYS_WRITTEN_ITEM += ("exposure.listening",)
 """Fields every item record carries (record format, 'Which fields are written')."""
 ALWAYS_WRITTEN_AGENT = ("install.source", "install.versions_on_disk", "install.copies", "run.instances")
-ALWAYS_WRITTEN_AGENT += ("run.last_active_on", "run.ever_used", "permissions.agent.managed_settings")
+ALWAYS_WRITTEN_AGENT += ("run.last_active_at", "run.ever_used", "permissions.agent.managed_settings")
 ALWAYS_WRITTEN_AGENT += ("credentials.in_reach", "credentials.used", "connections.remote_relay")
 ALWAYS_WRITTEN_AGENT += ("connections.account_connectors", "activity.tool_uses")
 """Fields every agent record carries besides."""
 SCAN_ANSWERS_NOT_YET_READ = ("machine.management", "scan_coverage.full_disk_access", "unreadable_processes")
 SCAN_ANSWERS_NOT_YET_READ += ("unattributed_runtime_processes", "unrecognised")
 """Scan-record answers no package produces yet."""
-_SETTINGS_FIELDS = ("permissions.agent.rule_sets", "permissions.agent.widest_configured")
+_SETTINGS_FIELDS = (
+    "permissions.agent.rule_sets",
+    "permissions.agent.widest_configured",
+    "permissions.agent.widest_in_force",
+)
 _PROJECT_FIELDS = ("permissions.agent.projects", *_SETTINGS_FIELDS, "permissions.agent.sandbox")
 """Claude Code answers that read project folders, so a project discovery missed leaves them partial."""
 ACTIVITY_WINDOW_DAYS = 7
@@ -110,7 +114,7 @@ def _run_states(machine: Mapping, installed: list[Agent], readers: dict[str, dic
     return answers
 
 
-def _settings(machine: Mapping, roots: Roots, readers: dict[str, dict]) -> dict[str, dict]:
+def _settings(machine: Mapping, roots: Roots, readers: dict[str, dict], version: object) -> dict[str, dict]:
     managed = machine.get("claude_code_managed_settings")
     # With no managed path supplied, none is built or opened: the reader reads the user and project scopes and
     # marks the managed scope not looked at.
@@ -126,7 +130,9 @@ def _settings(machine: Mapping, roots: Roots, readers: dict[str, dict]) -> dict[
         readers["agent-settings"] = dict(_FAILED)
         return {field: _unknown("unreadable") for field in _SETTINGS_FIELDS}
     readers["agent-settings"] = dict(_RAN)
-    return dict(answers)
+    # The install-wide answer: defaultMode in the order of claims R2, launch flags a gap (owner, 2026-12-04).
+    widest = install_widest_in_force(answers.get(_SETTINGS_FIELDS[0]), agent_id="claude-code", version=version)
+    return {**answers, "permissions.agent.widest_in_force": widest}
 
 
 def _projects(machine: Mapping, roots: Roots, readers: dict[str, dict]) -> tuple[object, tuple[str, ...]]:
@@ -238,7 +244,8 @@ def write_scan(
     project_dirs, project_gaps = _projects(machine, roots, readers) if "claude-code" in found else (None, ())
     machine = {**machine, "project_dirs": project_dirs}
     if "claude-code" in found:
-        found["claude-code"].update(_settings(machine, roots, readers))
+        version = next(agent.version for agent in installed if agent.id == "claude-code")
+        found["claude-code"].update(_settings(machine, roots, readers, version))
     entries = {entry.slug: entry for entry in KNOWN_AGENTS}
     tools = [agent for agent in installed if entries[agent.id].tier == TIER_AGENT]
     in_reach = credentials_in_reach(roots, readers) if tools else {}
@@ -251,7 +258,7 @@ def write_scan(
         readers.setdefault(name, dict(_NOT_LOOKED_AT))
     agent_fields = {agent.id: _item_fields(entries[agent.id], agent, found[agent.id]) for agent in installed}
     seconds = max(0, int(time.monotonic() - started))
-    identity = ("serial_number", "host_name", "account_name")
+    identity = ("serial_number", "host_name", "account_name", "computer_name", "local_host_name")
     record_machine = {key: machine.get(key) for key in ("hardware_uuid", "user_id", "now", *identity)}
     named = all(isinstance(machine.get(key), str) and machine.get(key) for key in identity)
     readers["machine-identity"] = dict(_RAN) if named else dict(_FAILED)

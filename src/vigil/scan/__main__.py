@@ -34,6 +34,9 @@ def machine_mapping(home: Path, *, identity: HardwareIdentity) -> dict[str, obje
         "hardware_uuid": identity.hardware_uuid,
         "serial_number": identity.serial_number,
         "host_name": platform.node(),
+        # The two names System Settings shows (Codex's #74): MDM tools show the computer name first.
+        "computer_name": identity.computer_name,
+        "local_host_name": identity.local_host_name,
         # The account's short name; the home folder carries it (pwd is not on the standard-library allowlist).
         "account_name": home.name,
         "codex_system_config": _CODEX_ETC / "config.toml",

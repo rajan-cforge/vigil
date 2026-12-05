@@ -88,11 +88,11 @@ jobs:
             python tools/check_dependencies.py
           fi
       - name: Check changed-line size limit
-        env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        # On a pull request, HEAD is GitHub's merge commit and HEAD^1 is the current tip of
+        # main, so this measures only the pull request's own change, however far main moved.
         run: |
-          if [ -n "$BASE_SHA" ]; then
-            python tools/check_size.py --base "$BASE_SHA"
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            python tools/check_size.py --base "$(git rev-parse HEAD^1)"
           else
             python tools/check_size.py
           fi
