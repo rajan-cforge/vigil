@@ -113,6 +113,13 @@ def test_ReportError_for_a_folder_that_cannot_be_written(tmp_path: Path) -> None
 
 
 @pytest.mark.happy
+def test_machine_report_html_has_a_section_for_connections_ports_and_activity() -> None:
+    """The page shows the details table and the possible AI tools, placed as text."""
+    html = page.machine_report_html(model.machine_view(read_record(Path("/nonexistent"))))
+    assert 'id = "details"' in html and "Possible AI tools, not assessed" in html
+
+
+@pytest.mark.happy
 def test_machine_report_html_heads_the_page_with_the_computer_name() -> None:
     """The heading is the computer name; the network host name follows in the line below it."""
     html = page.machine_report_html(model.machine_view(read_record(Path("/nonexistent"))))
