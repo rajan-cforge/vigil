@@ -407,3 +407,35 @@ def test_machine_view_qualifies_the_checked_total_when_the_not_found_list_is_par
     scan["not_installed"]["missing"] = ["not-looked-at"]
     view = _view(tmp_path, [scan, *(spec.example(number) for number in range(1, 7))])
     assert view["checked"]["products"] == "Checked for 9 known AI products (partial: not looked at in this version)"
+
+
+# --- The install-wide answer (#81, #88): with no session listed, it decides what the report says is in force.
+def _install_wide(item: dict, value: str) -> dict:
+    item["run"]["instances"] = {"value": None, "strength": "unknown", "reason": "no-reader"}
+    item["permissions"]["agent"]["widest_configured"]["value"] = "no-allow-rules"
+    item["permissions"]["agent"]["widest_in_force"] = {
+        "value": value,
+        "strength": "likely",
+        "basis": ["settings-file", "vendor-documentation"],
+        "coverage": "partial",
+        "missing": ["not-looked-at"],
+    }
+    return item
+
+
+@pytest.mark.unhappy
+def test_machine_view_shows_bypass_from_the_settings_default_mode_never_narrower() -> None:
+    """A bypass default mode in the settings is in force, though the configured rules allow nothing."""
+    view = _agent_view(_install_wide(spec.example(1), "bypass-mode"))
+    assert view["agents"][0]["without_asking"].startswith("Anything, in bypass mode")
+    assert view["counts"]["act_without_asking"]["known"] == 1
+
+
+@pytest.mark.happy
+def test_machine_view_uses_the_install_wide_answer_over_the_configured_rules() -> None:
+    """Auto mode set Bash(*) aside: the install-wide answer, not the configured group, is shown."""
+    item = _install_wide(spec.example(1), "narrow-rules-only")
+    item["permissions"]["agent"]["widest_configured"]["value"] = "unrestricted-shell"
+    view = _agent_view(item)
+    assert view["agents"][0]["without_asking"].startswith("Narrow rules only")
+    assert "(partial: not looked at in this version" in view["agents"][0]["without_asking"]
