@@ -533,3 +533,65 @@ def test_write_scan_records_machine_identity_it_could_not_read(tmp_path: Path, m
     machine[missing] = None
     first = _scan(tmp_path, machine)[0]
     assert first["scan_coverage"]["readers"]["machine-identity"] == {"state": "failed", "reason": "unreadable"}
+
+
+# --- Project folders: found by the scan from Claude Code's project store when the caller gives none (PR #66).
+def _record_project(home: Path, project: Path) -> None:
+    name = "".join(char if char.isascii() and char.isalnum() else "-" for char in str(project))
+    (home / ".claude" / "projects" / name).mkdir(parents=True)
+
+
+def _with_project(tmp_path: Path, where: Path | None = None) -> tuple[dict, Path]:
+    machine, _program = _plant(tmp_path)
+    del machine["project_dirs"]
+    home = machine["roots"].home
+    project = where or home / "work" / "payments"
+    (project / ".claude").mkdir(parents=True)
+    (project / ".claude" / "settings.json").write_text(
+        json.dumps({"permissions": {"allow": ["Bash(npm *)"]}}), encoding="utf-8"
+    )
+    _record_project(home, project)
+    return machine, project
+
+
+@pytest.mark.happy
+def test_write_scan_finds_the_project_folders_when_the_caller_gives_none(tmp_path: Path) -> None:
+    """A project in Claude Code's store is found, its rules read, and project discovery is recorded as ran."""
+    machine, _project = _with_project(tmp_path)
+    lines = _scan(tmp_path, machine)
+    agent = _item(lines, "claude-code")["permissions"]["agent"]
+    assert agent["projects"]["value"] == {"known": 1, "read": 1}
+    assert agent["projects"]["coverage"] == "complete"
+    assert {entry["scope"] for entry in agent["rule_sets"]["value"]} >= {"project"}
+    assert lines[0]["scan_coverage"]["readers"]["project-discovery"] == {"state": "ran"}
+
+
+@pytest.mark.unhappy
+def test_write_scan_keeps_the_gaps_project_discovery_found(tmp_path: Path) -> None:
+    """A recorded project outside the home folder is a gap: every answer that reads projects is partial, with it."""
+    machine, _project = _with_project(tmp_path)
+    _record_project(machine["roots"].home, tmp_path / "elsewhere")
+    lines = _scan(tmp_path, machine)
+    assert all(validate_line(line) == [] for line in lines)
+    agent = _item(lines, "claude-code")["permissions"]["agent"]
+    for field in ("projects", "rule_sets", "widest_configured"):
+        assert agent[field]["coverage"] == "partial", field
+        assert "cannot-be-known-from-disk" in agent[field]["missing"], field
+    assert agent["projects"]["value"] == {"known": 1, "read": 1}
+
+
+@pytest.mark.unhappy
+def test_write_scan_records_project_discovery_that_raises_and_goes_on(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Discovery that raises is a failed reader; the projects answer says they could not be read, never none."""
+
+    def broken(*_args: object) -> None:
+        raise OSError("zq")
+
+    monkeypatch.setattr(scan, "discover_claude_projects", broken)
+    machine, _project = _with_project(tmp_path)
+    lines = _scan(tmp_path, machine)
+    assert lines[0]["scan_coverage"]["readers"]["project-discovery"] == {"state": "failed", "reason": "unreadable"}
+    projects = _item(lines, "claude-code")["permissions"]["agent"]["projects"]
+    assert projects["coverage"] == "partial" and projects["missing"] == ["unreadable"]
