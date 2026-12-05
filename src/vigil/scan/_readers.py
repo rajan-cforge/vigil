@@ -25,6 +25,7 @@ from vigil.readers.claude_code_transcripts import default_claude_code_transcript
 from vigil.readers.codex import read_codex
 from vigil.readers.credentials import read_credentials_in_reach
 from vigil.readers.credentials.ssh import read_ssh_credentials_in_reach
+from vigil.readers.grok_build_permissions import default_grok_build_permission_paths, read_grok_build_permissions
 from vigil.registry import Agent
 
 FILE_LIST_LIMIT = 10_000
@@ -42,6 +43,15 @@ _ACTIVITY = (
 )
 _CODEX_FIELDS = (*_MODE_FIELDS, "permissions.agent.shared_settings_with", "permissions.agent.trusted_projects")
 _CODEX_FIELDS += ("permissions.agent.projects", "connections.tool_servers", "credentials.in_settings", "run.ever_used")
+_GROK_PERM_FIELDS = (
+    "permissions.agent.managed_settings",
+    "permissions.agent.starting_mode",
+    "permissions.agent.bypass_available",
+    "permissions.agent.sandbox",
+    "permissions.agent.projects",
+    "permissions.agent.rule_sets",
+    "permissions.agent.widest_configured",
+)
 _IN_REACH = "credentials.in_reach"
 _ORDER = ("verified", "exact", "likely", "unknown")
 
@@ -168,4 +178,12 @@ def product_answers(agent: Agent, machine: Mapping, roots: Roots, readers: dict)
             "run.last_active_on": _unknown("cannot-be-known-from-disk"),
             **answers,
         }
+    if agent.id == "cursor":
+        user_perm, user_sbox = default_grok_build_permission_paths(home)
+        grok = lambda: read_grok_build_permissions(  # noqa: E731 - one call, named for _call
+            user_permissions_path=user_perm,
+            user_sandbox_path=user_sbox,
+            project_dirs=machine.get("project_dirs"),
+        )
+        return _call(readers, "agent-settings", _GROK_PERM_FIELDS, grok)
     return {}
