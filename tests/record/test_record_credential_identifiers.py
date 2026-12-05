@@ -42,7 +42,7 @@ GOOD = [
         "kind": "ssh-private-key",
         "count": 1,
         "protection": "no-passphrase",
-        "identifiers": [{"fingerprint": FINGERPRINT}],
+        "identifiers": [{"fingerprint": FINGERPRINT, "file": "id_example_ed25519"}],
     },
     {
         "kind": "github-cli-login",
@@ -61,6 +61,12 @@ GOOD = [
         "count": 1,
         "protection": "plain-file",
         "identifiers": [{"host": "registry.example.org:8443", "account": "ci-bot"}],
+    },
+    {
+        "kind": "gcloud-config",
+        "count": 1,
+        "protection": "plain-file",
+        "identifiers": [{"account": "dev@example.com", "project": "example-project-123456"}],
     },
 ]
 
@@ -152,3 +158,29 @@ def test_identifier_problems_names_the_key_never_the_value() -> None:
         "credentials.in_reach.value[].identifiers[].*: a key the entry's kind does not take",
         "credentials.in_reach.value[].identifiers[].fingerprint: a key the entry's kind does not take",
     ]
+
+
+# --- The reviewer's P2s on dae5034: real long names pass; only a mixed-alphabet run is secret-shaped.
+@pytest.mark.happy
+def test_validate_line_accepts_a_gke_style_kube_context(product: Product) -> None:
+    """GKE contexts are gke_<project>_<zone>_<cluster>: long runs of lower case, digits, _ and -, and real names."""
+    gke = "gke_example-project-123456_us-central1-a_example-production-cluster-01"
+    entry = {
+        "kind": "kube-context",
+        "count": 1,
+        "protection": "plain-file",
+        "identifiers": [{"cluster": gke, "context": gke}],
+    }
+    assert _problems(product, [entry]) == []
+
+
+@pytest.mark.unhappy
+def test_validate_line_rejects_an_ssh_key_file_that_is_a_path_or_a_gcloud_key_of_another_kind(
+    product: Product,
+) -> None:
+    """The key file is a file name, not a path; gcloud takes account and project only."""
+    problems = _problems(product, _with(1, [{"fingerprint": FINGERPRINT, "file": "~/.ssh/id_example"}]))
+    assert any(".identifiers[].file" in problem for problem in problems), problems
+    entries = copy.deepcopy(GOOD)
+    entries[-1]["identifiers"] = [{"account": "dev@example.com", "host": "example.com"}]
+    assert any(".identifiers[].host" in problem for problem in _problems(product, entries))
