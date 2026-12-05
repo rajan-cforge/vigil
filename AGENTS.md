@@ -132,6 +132,11 @@ each shown by tests. The diff file lists those tests under the number of the che
    exception text contains a path, file name, key, name or value read from the machine, unless the
    record format allows that field and the disclosure setting turns it on.
 
+Review depth follows risk (owner, 2026-12-04). Code that opens files, transcripts or process
+data, or decides what leaves the machine (`vigil.readers`, `vigil.discovery`, `vigil.runstate`,
+`vigil.record`), is read line by line for INV-A. Everything else passes on green CI and on correct
+headline answers in the latest record from the owner's Mac.
+
 A review finding is P1 or P2 only when the branch breaks one of these three checks, or gets a
 headline answer wrong: a wider permission reported as narrower, a credential in reach left out, or
 a mode misread. Everything else, such as which group a narrow rule falls in or a rule-set count
@@ -145,8 +150,13 @@ when it is cheap. Group counts in `permissions.agent.rule_sets[].groups` are bes
   stack branches when one branch fits.
 - One worktree per agent, under `~/Projects/vigil-wt/<agent>`, on its own branch. Work only
   there.
-- No agent pushes, merges, opens a pull request, or edits another agent's files. No agent
-  changes git configuration, repository settings, rulesets, secrets or variables.
+- When a branch is ready for review, its author pushes that branch and opens a pull request
+  against `main` (owner, 2026-12-04). CI runs on it. No agent merges, pushes to `main`,
+  force-pushes a reviewed commit, or edits another agent's files. A fix after review is a new
+  commit on the same branch, posted on the board again. No agent changes git configuration,
+  repository settings, rulesets, secrets or variables.
+- The owner merges a pull request only when the board shows it reviewed at its current head
+  commit and CI is green. GitHub's auto-merge may be used for that.
 - Run `git branch --show-current` before every commit. Commits carry no AI attribution
   trailers.
 - Code ported from the earlier repository is read line by line, cut to what the scan
