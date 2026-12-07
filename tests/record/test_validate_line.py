@@ -1531,3 +1531,28 @@ def test_validate_line_keeps_the_machine_names_on_the_scan_record_only() -> None
     problems = validate_line(json.dumps(line))
     assert "machine.computer_name: only on the scan record" in problems
     assert "machine.local_host_name: only on the scan record" in problems
+
+
+# --- permissions.agent.sandbox_network (reviewer, 2026-12-06): whether the agent's sandbox lets commands reach the
+# network (Codex: sandbox_workspace_write.network_access, claims X5).
+@pytest.mark.happy
+@pytest.mark.parametrize("value", ["allowed", "blocked"])
+def test_validate_line_accepts_a_sandbox_network_answer(value: str) -> None:
+    from vigil.record import validate_line
+
+    line = spec.example(1)
+    line["permissions"]["agent"]["sandbox_network"] = {"value": value, "strength": "likely", "basis": ["settings-file"]}
+    assert validate_line(json.dumps(line)) == []
+
+
+@pytest.mark.unhappy
+def test_validate_line_rejects_a_sandbox_network_value_outside_its_vocabulary() -> None:
+    from vigil.record import validate_line
+
+    line = spec.example(1)
+    line["permissions"]["agent"]["sandbox_network"] = {
+        "value": "open",
+        "strength": "likely",
+        "basis": ["settings-file"],
+    }
+    assert any(p.startswith("permissions.agent.sandbox_network.value") for p in validate_line(json.dumps(line)))
