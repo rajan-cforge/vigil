@@ -15,6 +15,10 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from vigil.discovery import Roots
+from vigil.readers.antigravity_cli_connections import (
+    default_antigravity_cli_connection_paths,
+    read_antigravity_cli_connections,
+)
 from vigil.readers.antigravity_cli_permissions import (
     default_antigravity_cli_settings_path,
     read_antigravity_cli_permissions,
@@ -75,6 +79,8 @@ _AG_PERM_FIELDS = (
     "credentials.in_settings",
 )
 _IN_REACH = "credentials.in_reach"
+_IN_SETTINGS = "credentials.in_settings"
+_AG_CONN_FIELDS = ("connections.tool_servers", "connections.hooks", "connections.plugins", _IN_SETTINGS)
 _CRED = "credentials-in-reach"
 _ORDER = ("verified", "exact", "likely", "unknown")
 
@@ -275,6 +281,22 @@ def product_answers(agent: Agent, machine: Mapping, roots: Roots, readers: dict)
         perms["permissions.agent.widest_in_force"] = install_widest_in_force(
             perms.get("permissions.agent.rule_sets"), agent_id=agent.id, version=agent.version
         )
+        mcp, hooks, plugins = default_antigravity_cli_connection_paths(home)
+        project_dirs = machine.get("project_dirs")
+        connections = _call(
+            readers,
+            "agent-settings",
+            _AG_CONN_FIELDS,
+            lambda: read_antigravity_cli_connections(
+                global_mcp_path=mcp,
+                global_hooks_path=hooks,
+                global_plugins_dir=plugins,
+                project_dirs=project_dirs if isinstance(project_dirs, list) else None,
+            ),
+        )
+        # Both readers count credentials in settings files: one answer, entries joined, gaps kept.
+        settings_found = [perms.get(_IN_SETTINGS), connections.pop(_IN_SETTINGS, None)]
+        perms[_IN_SETTINGS] = _merged([found for found in settings_found if found is not None] or [None])
         brain = default_antigravity_cli_transcripts_dir(home)
         answers = _call(
             readers,
@@ -287,6 +309,7 @@ def product_answers(agent: Agent, machine: Mapping, roots: Roots, readers: dict)
             "run.last_active_at": _unknown("cannot-be-known-from-disk"),
             "run.last_active_on": _unknown("cannot-be-known-from-disk"),
             **perms,
+            **connections,
             **answers,
         }
     if agent.id == "cursor":

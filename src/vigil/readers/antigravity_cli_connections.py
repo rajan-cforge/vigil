@@ -9,6 +9,8 @@ from collections.abc import Sequence
 from pathlib import Path
 
 from vigil.readers._json_stream import MAX_FILE_BYTES, UNKNOWN_KEY, BadJson, JsonStream, read_json_file
+from vigil.readers._toml_stream import _SERVER_NAME_LIMIT
+from vigil.readers.claude_code_plugins import server_name
 
 GLOBAL_MCP_RELPATH = Path(".gemini/config/mcp_config.json")
 GLOBAL_HOOKS_RELPATH = Path(".gemini/config/hooks.json")
@@ -103,12 +105,15 @@ def _scan_mcp_server(stream: JsonStream) -> _ServerRec:
     return resolved, complete and not disabled, has_cred, opaque_cred, complete
 
 
-def _parse_mcp_file(stream: JsonStream) -> list[_ServerRec]:
-    out: list[_ServerRec] = []
+def _parse_mcp_file(stream: JsonStream) -> list[tuple[str | None, _ServerRec]]:
+    """Each server in mcpServers with its own key as name, checked by the #85 rule (server_name); None if it fails."""
+    out: list[tuple[str | None, _ServerRec]] = []
 
     def on_root(k: str | object, _ln: int) -> None:
         if k == "mcpServers":
-            stream.scan_object((), lambda _sn, _sln: out.append(_scan_mcp_server(stream)))
+            stream.scan_named_object(
+                _SERVER_NAME_LIMIT, lambda name, _ln2: out.append((server_name(name), _scan_mcp_server(stream)))
+            )
         else:
             stream.skip_value(1)
 
@@ -283,12 +288,12 @@ def read_antigravity_cli_connections(
     in_settings: list[dict[str, object]] = []
     provides = {"skills": 0, "subagents": 0, "commands": 0, "tool_servers": 0, "hooks": 0}
     plugin_count = 0
-    user_num = plug_num = 0
+    plug_num = 0
     s_miss, h_miss, p_miss, c_miss = (set[str]() for _ in range(4))
     s_ok = h_ok = p_ok = c_ok = False
 
     def ingest_mcp(path: Path, *, scope: str, source: str, project: str | None, is_plugin: bool) -> None:
-        nonlocal user_num, plug_num, s_ok, c_ok
+        nonlocal plug_num, s_ok, c_ok
         st, items = read_json_file(path, _parse_mcp_file, max_bytes=max_bytes)
         if st == "unreadable":
             s_miss.add("unreadable")
@@ -298,7 +303,7 @@ def read_antigravity_cli_connections(
             return
         s_ok = c_ok = True
         hdr_cnt = 0
-        for tr, enabled, has_hdr, opaque_cred, complete in items or ():
+        for name, (tr, enabled, has_hdr, opaque_cred, complete) in items or ():
             if not complete:
                 s_miss.add("unreadable")
             if opaque_cred:
@@ -306,9 +311,11 @@ def read_antigravity_cli_connections(
             if is_plugin:
                 plug_num += 1
                 provides["tool_servers"] += 1
-            else:
-                user_num += 1
-            name = f"plugin-defined-{plug_num}" if is_plugin else f"user-defined-{user_num}"
+                name = f"plugin-defined-{plug_num}"  # plugin servers follow the known-marketplace rule, unchanged
+            elif name is None:
+                s_miss.add("unreadable")  # a name the record cannot carry: left out, as #85 does for Codex
+                hdr_cnt += int(has_hdr)
+                continue
             en = "yes" if enabled else "no"
             servers.append({"name": name, "scope": scope, "source": source, "transport": tr, "enabled": en})
             hdr_cnt += int(has_hdr)

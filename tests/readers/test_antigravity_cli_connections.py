@@ -285,7 +285,7 @@ def test_read_antigravity_cli_connections_never_buffers_or_repeats_secrets(
         g_mcp,
         {
             "mcpServers": {
-                f"srv-{marker}": {
+                "notes": {
                     "serverUrl": f"https://example.invalid/{marker}",
                     "headers": {"Authorization": f"Bearer {marker}"},
                     "env": {"KEY": marker},
@@ -315,6 +315,8 @@ def test_read_antigravity_cli_connections_never_buffers_or_repeats_secrets(
     combined = json.dumps(result) + captured.out + captured.err
     assert marker not in combined
     assert str(tmp_path) not in combined
+    # The server's real name is carried (owner, 2026-12-04); its URL, headers, env and hook commands are not.
+    assert [server["name"] for server in result["connections.tool_servers"]["value"]] == ["notes"]
 
 
 @pytest.mark.unhappy
@@ -532,7 +534,16 @@ def test_read_antigravity_cli_connections_disables_incomplete_declarations(tmp_p
     assert [item["enabled"] for item in servers["value"]] == ["no"] * 5 + ["yes"]
     assert servers["coverage"] == "partial"
     assert servers["missing"] == ["unreadable"]
-    assert "fixture-" not in repr(answers)
+    # Real names are carried (owner, 2026-12-04); nothing else from the declarations is.
+    assert [item["name"] for item in servers["value"]] == [
+        "fixture-empty",
+        "fixture-no-command",
+        "fixture-no-endpoint",
+        "fixture-mismatch",
+        "fixture-conflict",
+        "fixture-good",
+    ]
+    assert "invented" not in repr(answers) and "example.invalid" not in repr(answers)
 
 
 @pytest.mark.happy
