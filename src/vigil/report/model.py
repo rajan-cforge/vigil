@@ -121,15 +121,18 @@ def _in_force(item: Mapping) -> object:
         [_dig(s, "widest_in_force") for s in sessions if isinstance(s, Mapping)] if isinstance(sessions, list) else []
     )
     if not answers:
-        # With no session listed: the install-wide answer (#81, #88), then a whole-install bypass mode, then the rules.
-        mode = _dig(item, "permissions.agent.starting_mode.value")
+        # With no session listed: the install-wide answer (#81, #88), then the whole-install starting mode, then the
+        # rules. An unknown mode is shown as unknown, never as the rules: it could be bypass (gate P1, 2026-12-07).
+        starting = _dig(item, "permissions.agent.starting_mode")
+        mode = _dig(starting, "value")
         found = _dig(item, "permissions.agent.widest_in_force")
         if found is None:
-            found = (
-                {"value": "bypass-mode", "strength": "exact"}
-                if mode == "bypass"
-                else _dig(item, "permissions.agent.widest_configured")
-            )
+            if isinstance(starting, Mapping) and _why(starting) is not None:
+                found = starting
+            elif mode in ("bypass", "auto"):
+                found = {"value": f"{mode}-mode", "strength": "likely"}
+            else:
+                found = _dig(item, "permissions.agent.widest_configured")
     else:
         unknown = [answer for answer in answers if _why(answer) is not None]
         order = list(WIDEST_WORDS)
