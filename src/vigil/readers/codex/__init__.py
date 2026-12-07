@@ -10,7 +10,7 @@ from typing import Literal
 
 from vigil.readers._common import _add_evidence, _settings_home
 from vigil.readers._toml_stream import _Fact, scan_toml
-from vigil.readers.claude_code_transcripts import _build_credentials_used
+from vigil.readers.claude_code_transcripts import WINDOW_DAYS, _build_credentials_used
 from vigil.readers.codex._activity import _window
 from vigil.readers.codex._modes import _APPROVALS, _starting_mode, _vendor_inferred_bypass
 from vigil.readers.codex._rules import _read_rules
@@ -84,13 +84,18 @@ def _activity_answers(evidence: _Evidence, strength: str, listed: bool) -> dict[
     tools_answer = (
         _answer({}, "likely", "transcript", missing=gaps) if empty else summarize(dict(sorted(tools.items())), gaps)
     )
+    if empty:
+        credentials = _answer([], "likely", "transcript", missing=credential_gaps)
+        credentials["window_days"] = WINDOW_DAYS
+    elif counts:
+        credentials = _build_credentials_used(counts, bounds, credential_gaps)
+    else:
+        credentials = summarize(None, credential_gaps)
     return {
         "activity.active_days": days_answer,
         "activity.tool_uses": tools_answer,
         "run.last_active_at": summarize(activity.latest, gaps),
-        "credentials.used": (
-            _build_credentials_used(counts, bounds, credential_gaps) if counts else summarize(None, credential_gaps)
-        ),
+        "credentials.used": credentials,
     }
 
 
