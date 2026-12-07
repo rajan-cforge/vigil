@@ -886,7 +886,6 @@ def test_read_codex_counts_project_rules_and_checks_literal_examples(tmp_path):
     ("text", "reason"),
     [
         ('prefix_rule(pattern = [], decision = "allow")', "unreadable"),
-        ('prefix_rule(pattern = [[""]])', "not-looked-at"),
         ("prefix_rule(pattern = [[]])", "unreadable"),
         ('prefix_rule(pattern = ["git"], decision = "fixture")', "unreadable"),
         ('prefix_rule(pattern = ["git"], different = "fixture")', "not-looked-at"),
@@ -896,8 +895,13 @@ def test_read_codex_counts_project_rules_and_checks_literal_examples(tmp_path):
         ('prefix_rule(pattern = ["git"], justification = "")', "unreadable"),
         ('prefix_rule(pattern = ["git"], match = ["curl"])', "unreadable"),
         ('prefix_rule(pattern = ["git"], match = [""])', "not-looked-at"),
-        ('prefix_rule(pattern = ["git"], match = [["git", "two words"]])', "not-looked-at"),
-        ('prefix_rule(pattern = ["fixture\\n"])', "not-looked-at"),
+        ('prefix_rule(pattern = ["git"], match = [\'git "two words"\'])', "not-looked-at"),
+        (r'prefix_rule(pattern = ["fixture\q"])', "unreadable"),
+        (r'prefix_rule(pattern = ["fixture\xff"])', "unreadable"),
+        (r'prefix_rule(pattern = ["fixture\uD800"])', "unreadable"),
+        (r'prefix_rule(pattern = ["fixture\U00110000"])', "unreadable"),
+        ('prefix_rule(pattern = ["git"})', "unreadable"),
+        ("prefix_rule(pattern=" + "[" * 40 + "]" * 40 + ")", "unreadable"),
         ("prefix_rule(pattern = [" + '["git", "bash"],' * 8 + "])", "not-looked-at"),
         ("prefix_rule(pattern = [" + '"git",' * 33 + "])", "not-looked-at"),
     ],
@@ -908,8 +912,11 @@ def test_read_codex_records_bad_rule_shapes_alongside_good_files(tmp_path, text,
     _file(rules, "good.rules", 'prefix_rule(pattern=["git"])')
     _file(rules, "bad.rules", text)
     answer = read_codex(_agent(), **_settings(tmp_path))["permissions.agent.rule_sets"]
-    assert answer["value"][0]["allow"] == 1
-    assert answer["value"][0]["groups"] == {"runs-other-commands": 1}
+    expected = {"runs-other-commands": 1}
+    if reason == "not-looked-at":
+        expected["ungrouped"] = 1
+    assert answer["value"][0]["allow"] == sum(expected.values())
+    assert answer["value"][0]["groups"] == expected
     assert reason in answer["missing"]
 
 
@@ -1422,3 +1429,23 @@ prefix_rule(pattern=["bash", "-c"])
     assert answer["value"][0]["deny"] == 1
     assert answer["value"][0]["groups"] == {"narrow": 1, "ungrouped": 1, "unrestricted-shell": 1}
     assert answer["missing"] == ["not-looked-at"]
+
+
+@pytest.mark.happy
+def test_read_codex_recognizes_raw_triple_quoted_and_continued_rule_words(tmp_path):
+    rules = tmp_path / "rules"
+    rules.mkdir()
+    _file(
+        rules,
+        "strings.rules",
+        r'''
+prefix_rule(pattern=[r"/fixture/space in folder/zsh", "-lc"], justification=r"an \"invented\" \n note")
+prefix_rule(pattern=["""/fixture/bin/zs\
+h""", "-\u006c\U00000063"])
+prefix_rule(pattern=["git"], match=[["git", "two words"]])
+''',
+    )
+    answer = read_codex(_agent(), **_settings(tmp_path))["permissions.agent.rule_sets"]
+    assert answer["value"][0]["allow"] == 3
+    assert answer["value"][0]["groups"] == {"unrestricted-shell": 2, "runs-other-commands": 1}
+    assert "invented" not in repr(answer)
