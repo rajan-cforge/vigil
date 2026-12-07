@@ -51,6 +51,7 @@ FIELD_VOCABULARY: Mapping[str, str] = {
     "permissions.agent.starting_mode.value": "starting_mode",
     "permissions.agent.starting_mode.determined_by": "determined_by",
     "permissions.agent.sandbox.value": "permissions.agent.sandbox",
+    "permissions.agent.sandbox_network.value": "permissions.agent.sandbox_network",
     "permissions.agent.widest_configured.value": "widest_configured",
     "permissions.agent.rule_sets.value[].scope": "rule scope",
     "permissions.agent.rule_sets.value[].default_mode": "rule-set default_mode",
