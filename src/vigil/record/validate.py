@@ -92,6 +92,7 @@ _FIELDS: Mapping[str, str] = {
     _A + "starting_mode.value": "starting_mode",
     _A + "starting_mode.determined_by": "determined_by",
     _A + "sandbox.value": "permissions.agent.sandbox",
+    _A + "sandbox_network.value": "permissions.agent.sandbox_network",
     _A + "widest_configured.value": "widest_configured",
     _A + "widest_in_force.value": "widest_in_force",
     _RS + "scope": "rule scope",
@@ -173,7 +174,7 @@ _FIELD_KEYS = frozenset(
         "type type_id uid unattributed_runtime_processes undocumented_settings unreadable_processes "
         "unrecognised used user_uid value version versions_on_disk widest_configured widest_in_force "
         "window_days withheld hardware_uuid serial_number host_name account_name computer_name local_host_name"
-        " identifiers profile access_key_id fingerprint account host cluster"
+        " sandbox_network identifiers profile access_key_id fingerprint account host cluster"
     ).split()
 )
 """Every field name the record format defines, as the worked examples show them."""

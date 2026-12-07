@@ -132,7 +132,16 @@ def _permission(item: Mapping, agent: str, in_force: object) -> list[dict]:
     if known and value == "auto-mode" and _is(model._dig(item, "ai_agent.uid"), _SANDBOXED_AUTO):
         so_what = "It acts without asking inside its sandbox; if the sandbox allows network access, data can leave."
         title = f"{agent} acts without asking in its sandbox"
-        return [_finding("critical", agent, title, so_what, in_force, unconfirmed=f"unconfirmed: {_NETWORK_UNREAD}")]
+        network = model._dig(item, "permissions.agent.sandbox_network")
+        if model._dig(network, "value") == "blocked" and model._why(network) is None:
+            so_what = "It acts without asking inside its sandbox, which blocks network access."
+            return [_finding("high", agent, title, so_what, in_force, network)]
+        if model._dig(network, "value") == "allowed" and model._why(network) is None:
+            so_what = "It acts without asking inside its sandbox, which allows network access: data can leave."
+            return [_finding("critical", agent, title, so_what, in_force, network)]
+        why = model._why(network) if isinstance(network, Mapping) else None
+        unread = f"unconfirmed: {why or _NETWORK_UNREAD}"
+        return [_finding("critical", agent, title, so_what, in_force, network, unconfirmed=unread)]
     doing = model.WIDEST_WORDS[str(value)].lower() if known else "possibly any command"
     doing = "any command, as a vendor classifier allows" if value == "auto-mode" else doing
     unconfirmed = [] if known else [why or "invalid value"]

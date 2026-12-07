@@ -57,6 +57,7 @@ _VOCABULARY_WORDS = {
     "launched_from": ("terminal-app editor another-agent background-service login-item scheduler desktop-launch other"),
     "launch_flags": ("bypass allow-bypass permission-mode resume settings plugin-dir mcp-config other"),
     "permissions.agent.sandbox": ("off on some-sessions read-only workspace-write full-access other"),
+    "permissions.agent.sandbox_network": ("allowed blocked"),
     "permissions.os.sandboxed": ("yes no partly"),
     "declared_capabilities": (
         "apple-events accessibility screen-capture camera microphone bluetooth usb location photos contacts "
