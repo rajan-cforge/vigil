@@ -27,6 +27,8 @@ holds for: Claude Code, claims R2 step 3 and R3; Antigravity CLI, claims AG3. Be
 not listed, the default is not settled (R3: it depends on the plan), so nothing is set aside. The last item says
 whether the default holds when the version is not known: for Antigravity CLI it does (owner, 2026-12-05)."""
 PRECEDENCE = ("managed", "local", "project", "user-local", "user")
+_MODE_VALUES = {"bypass": "bypass-mode", "auto": "auto-mode"}
+"""Install-wide modes whose in-force value no rule can widen."""
 _PROMPT_FREE = ("auto", "bypass")
 """Settings scopes, highest first (claims K1): the first default mode set among them is the starting mode."""
 
@@ -156,7 +158,8 @@ def install_widest_in_force(
 
     A product whose mode is one install-wide setting (Codex: approval policy and sandbox, claims X20 with FX10's
     defaults) passes its starting_mode answer: it is every context's mode, and unknown when it is unknown, since it
-    could be bypass. The modes' dropped rules (claims R5) are Claude Code's; no row says another product drops any.
+    could be bypass. When that mode is bypass or auto, it decides even if the rule sets are unknown. The modes'
+    dropped rules (claims R5) are Claude Code's; no row says another product drops any.
     """
     mode_gaps: list[str] = []
     if starting_mode is not None:
@@ -169,10 +172,22 @@ def install_widest_in_force(
     if not isinstance(rule_sets, dict) or rule_sets.get("strength") == "unknown" or not isinstance(value, list):
         reason = rule_sets.get("reason") if isinstance(rule_sets, dict) else None
         unknown = rule_sets.get("strength") == "unknown" if isinstance(rule_sets, dict) else False
+        reason = reason if unknown and isinstance(reason, str) else "unreadable"
+        mode = starting_mode.get("value") if isinstance(starting_mode, dict) else None
+        if mode in _MODE_VALUES:
+            # No rule group ranks above auto-mode: a known install-wide bypass or auto decides, rules unread (gate fix,
+            # 2026-12-07). The rules' gap is kept in missing.
+            return {
+                "value": _MODE_VALUES[mode],
+                "strength": "likely",
+                "basis": ["settings-file", "vendor-documentation"],
+                "coverage": "partial",
+                "missing": sorted({reason, *mode_gaps, "not-looked-at"}),
+            }
         return {
             "value": None,
             "strength": "unknown",
-            "reason": reason if unknown and isinstance(reason, str) else "unreadable",
+            "reason": reason,
         }
     sets = _maps(value)
     shared = [rule_set for rule_set in sets if not rule_set.get("project")]
