@@ -21,9 +21,13 @@ _IDS = {"codex-cli": "chatgpt-desktop", "chatgpt-desktop": "codex-cli"}
 _MODES = {"read-only": "read-only", "workspace-write": "workspace-write", "danger-full-access": "full-access"}
 _PROFILES = {":read-only": "read-only", ":workspace": "workspace-write", ":danger-full-access": "full-access"}
 _MCP = ("mcp_servers", "*")
+_WORKSPACE_SANDBOX = ("sandbox_workspace_write",)
+_NETWORK_ACCESS = (*_WORKSPACE_SANDBOX, "network_access")
 _FIELDS = {
     ("sandbox_mode",): frozenset(_MODES),
     ("default_permissions",): frozenset(_PROFILES),
+    _WORKSPACE_SANDBOX: frozenset(),
+    _NETWORK_ACCESS: frozenset({True, False}),
     ("approval_policy",): frozenset(_APPROVALS),
     ("approval_policy", "granular"): frozenset(),
     ("profile",): frozenset(),
@@ -125,6 +129,26 @@ def _sandbox(layers: Sequence[_Layer], home: Path | None) -> dict[str, object]:
     return _answer(
         "workspace-write", "likely", "vendor-documentation", missing={"not-looked-at", "held-in-vendor-account"}
     )
+
+
+def _sandbox_network(layers: Sequence[_Layer], sandbox: dict[str, object], home: Path | None) -> dict[str, object]:
+    if sandbox["value"] != "workspace-write":
+        return _unknown(str(sandbox.get("reason", "cannot-be-known-from-disk")))
+    gaps = {"not-looked-at", "held-in-vendor-account"}
+    for path, (gap, facts) in reversed(layers):
+        if gap or path is None:
+            return _unknown(gap or "not-looked-at")
+        for fact in facts:
+            if fact.path == _WORKSPACE_SANDBOX and fact.form != "header":
+                return _unknown("not-looked-at" if fact.form == "table" else "unreadable")
+            if fact.path == _NETWORK_ACCESS:
+                if type(fact.value) is not bool:
+                    return _unknown("unreadable")
+                answer = _answer("allowed" if fact.value else "blocked", "likely", missing=gaps)
+                _add_evidence(answer, [(path, fact.line, None)], home)
+                return answer
+    # X5 documents the default for the workspace-write sandbox.
+    return _answer("blocked", "likely", "vendor-documentation", missing=gaps)
 
 
 def _configured_mode(layers: Sequence[_Layer], sandbox: dict[str, object], home: Path | None) -> dict[str, object]:
@@ -360,6 +384,7 @@ def read_codex(
         (legacy_managed, legacy),
     )
     sandbox = _sandbox(layers, known_home)
+    sandbox_network = _sandbox_network(layers, sandbox, known_home)
     starting = _configured_mode(layers, sandbox, known_home)
     if evidence.used or (sessions is not None and starting["value"] is None and evidence.gaps):
         starting = _observed_mode(
@@ -376,6 +401,7 @@ def read_codex(
     return {
         **_activity_answers(evidence, strength, sessions is not None and window is not None),
         "permissions.agent.sandbox": sandbox,
+        "permissions.agent.sandbox_network": sandbox_network,
         "permissions.agent.rule_sets": rule_sets,
         "permissions.agent.widest_configured": widest,
         "permissions.agent.starting_mode": starting,

@@ -1497,3 +1497,12 @@ def test_read_codex_uses_network_layer_precedence_and_marks_unreadable_overrides
     assert read_codex(_agent(), **branches)["permissions.agent.sandbox_network"]["value"] == "allowed"
     project.write_text("sandbox_workspace_write = [", encoding="utf-8")
     assert read_codex(_agent(), **branches)["permissions.agent.sandbox_network"]["reason"] == "unreadable"
+
+
+@pytest.mark.unhappy
+def test_read_codex_does_not_infer_blocked_network_over_an_unreadable_lower_layer(tmp_path):
+    user = _file(tmp_path, "user", 'default_permissions = ":workspace"')
+    system = _file(tmp_path, "system", "sandbox_workspace_write = [")
+    result = read_codex(_agent(), **_settings(tmp_path, user=user, system=system))
+    assert result["permissions.agent.sandbox"]["value"] == "workspace-write"
+    assert result["permissions.agent.sandbox_network"]["reason"] == "unreadable"
