@@ -279,3 +279,28 @@ def test_machine_findings_rank_codex_auto_mode_critical_unconfirmed_while_networ
 def test_machine_view_words_auto_mode() -> None:
     """The report's words for auto-mode are the ruling's."""
     assert model.WIDEST_WORDS["auto-mode"] == "Acts without asking; a vendor classifier or sandbox decides"
+
+
+# --- Codex in auto ranks on permissions.agent.sandbox_network (owner's ruling, 2026-12-05; field 2026-12-06).
+@pytest.mark.happy
+@pytest.mark.parametrize(("network", "rank"), [("blocked", "high"), ("allowed", "critical")])
+def test_machine_findings_rank_codex_auto_mode_on_its_sandbox_network(network: str, rank: str) -> None:
+    """Blocked: High. Allowed: Critical. Both confirmed."""
+    item = _auto("codex-cli", ())
+    item["permissions"]["agent"]["sandbox_network"] = {
+        "value": network,
+        "strength": "likely",
+        "basis": ["settings-file"],
+    }
+    found = _ranked(_found(item), rank)
+    assert len(found) == 1 and found[0]["unconfirmed"] == ""
+    assert not _ranked(_found(item), "critical" if rank == "high" else "high")
+
+
+@pytest.mark.unhappy
+def test_machine_findings_rank_codex_auto_mode_critical_unconfirmed_when_its_sandbox_network_is_unknown() -> None:
+    """An unknown sandbox network keeps the worst case, with the answer's own reason."""
+    item = _auto("chatgpt-desktop", ())
+    item["permissions"]["agent"]["sandbox_network"] = UNKNOWN
+    critical = _ranked(_found(item), "critical")
+    assert len(critical) == 1 and critical[0]["unconfirmed"] == "unconfirmed: could not be read"
