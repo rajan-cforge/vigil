@@ -6,7 +6,7 @@ import re
 import subprocess
 from collections import defaultdict
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Literal, Protocol
 
@@ -18,6 +18,13 @@ _UID_MASK = 2**32 - 1
 _NODE_FAMILY = re.compile(r"(?:node|bun|deno)[0-9.]*", re.IGNORECASE)
 _LAUNCHD_PID = re.compile(rb"[1-9][0-9]*|-")
 _LAUNCHD_STATUS = re.compile(rb"-?[0-9]+")
+_HARDWARE_OUTPUT_LIMIT = 128 * 1024
+_MACHINE_NAME_LIMIT = 4096
+_HARDWARE_PROPERTY = re.compile(rb'^[ \t]*"(IOPlatformUUID|IOPlatformSerialNumber)"[ \t]*=[ \t]*(.*)$', re.MULTILINE)
+_HARDWARE_VALUE = {
+    b"IOPlatformUUID": re.compile(rb'"([0-9A-Fa-f]{8}(?:-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12})"'),
+    b"IOPlatformSerialNumber": re.compile(rb'"([A-Za-z0-9]{1,32})"'),
+}
 _MONTHS = "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split()
 _Uncertainty = tuple[str, str]
 
@@ -107,19 +114,15 @@ def run_state_answers(state: RunState) -> dict[str, dict[str, object]]:
         },
     }
     if state.processes:
-        if state.count_reason is None:
-            # Descendants have their own record field and do not count as direct matches.
-            answers["run.process_count"] = {
-                "value": sum(process.via != "parent" for process in state.processes),
-                "strength": state.strength,
-                "basis": list(_PROCESS_TABLE),
-            }
-        else:
-            answers["run.process_count"] = {
-                "value": None,
-                "strength": "unknown",
-                "reason": state.count_reason,
-            }
+        # Count only direct matches. Emit a floor when some processes could not be attributed.
+        process_count: dict[str, object] = {
+            "value": sum(process.via != "parent" for process in state.processes),
+            "strength": state.strength,
+            "basis": list(_PROCESS_TABLE),
+        }
+        if state.count_reason is not None:
+            process_count.update(coverage="partial", missing=[state.count_reason])
+        answers["run.process_count"] = process_count
         if state.service_reason is None:
             answers["run.as_background_service"] = {
                 "value": "yes" if state.service_confirmed or state.basis == _LAUNCHD else "no",
@@ -135,14 +138,62 @@ def run_state_answers(state: RunState) -> dict[str, dict[str, object]]:
     return answers
 
 
+@dataclass(frozen=True)
+class HardwareIdentity:
+    """Hardware identifiers and stable macOS names with separate lookup reasons."""
+
+    hardware_uuid: str | None = field(repr=False)
+    serial_number: str | None = field(repr=False)
+    reason: Literal["unreadable"] | None
+    computer_name: str | None = field(default=None, repr=False)
+    local_host_name: str | None = field(default=None, repr=False)
+    computer_name_reason: Literal["unreadable"] | None = "unreadable"
+    local_host_name_reason: Literal["unreadable"] | None = "unreadable"
+
+
 def _read_output(argv: list[str], *, env: dict[str, str] | None = None) -> bytes | None:
     try:
-        result = subprocess.run(  # noqa: S603 - both callers use fixed absolute system commands.
+        result = subprocess.run(  # noqa: S603 - callers use fixed absolute system commands.
             argv, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=5, check=False, env=env
         )
     except (OSError, subprocess.SubprocessError):
         return None
     return result.stdout if result.returncode == 0 else None
+
+
+def _read_machine_name(property_name: Literal["ComputerName", "LocalHostName"]) -> str | None:
+    output = _read_output(["/usr/sbin/scutil", "--get", property_name], env={"LC_ALL": "C"})
+    if not output or len(output) > _MACHINE_NAME_LIMIT:
+        return None
+    try:
+        name = output.decode("utf-8").removesuffix("\n")
+    except UnicodeDecodeError:
+        return None
+    return name if name.strip() and name.isprintable() else None
+
+
+def read_hardware_identity() -> HardwareIdentity:
+    """Read the platform UUID, serial number and two macOS names with independent failures."""
+    output = _read_output(["/usr/sbin/ioreg", "-rd1", "-c", "IOPlatformExpertDevice"], env={"LC_ALL": "C"})
+    identifiers: dict[bytes, str | None] = {}
+    if output is not None and len(output) <= _HARDWARE_OUTPUT_LIMIT:
+        for property_match in _HARDWARE_PROPERTY.finditer(output):
+            key, raw = property_match.groups()
+            value = _HARDWARE_VALUE[key].fullmatch(raw.rstrip())
+            identifiers[key] = value[1].decode("ascii") if key not in identifiers and value else None
+    hardware_uuid = identifiers.get(b"IOPlatformUUID")
+    serial_number = identifiers.get(b"IOPlatformSerialNumber")
+    computer_name = _read_machine_name("ComputerName")
+    local_host_name = _read_machine_name("LocalHostName")
+    return HardwareIdentity(
+        hardware_uuid=hardware_uuid,
+        serial_number=serial_number,
+        reason=None if hardware_uuid and serial_number else "unreadable",
+        computer_name=computer_name,
+        local_host_name=local_host_name,
+        computer_name_reason=None if computer_name is not None else "unreadable",
+        local_host_name_reason=None if local_host_name is not None else "unreadable",
+    )
 
 
 def _load_executable_reader() -> Callable[[int], str | None]:

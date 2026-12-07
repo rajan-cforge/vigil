@@ -27,9 +27,11 @@ import json
 import os
 import stat
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import BinaryIO
+
+from vigil.readers._common import _add_evidence, _Location, _settings_home
 
 MANAGED_SETTINGS_PATH = Path("/Library/Application Support/ClaudeCode/managed-settings.json")
 USER_SETTINGS_RELPATH = Path(".claude") / "settings.json"
@@ -59,6 +61,7 @@ class _ModeFields:
     skip_prompt: bool | None = None
     disable_bypass: bool | None = None
     sandbox_enabled: bool | None = None
+    locations: dict[str, _Location] = field(default_factory=dict)
 
 
 def default_claude_code_mode_paths(home: Path) -> tuple[Path, Path, Path]:
@@ -72,6 +75,7 @@ class _JsonModeScanner:
     def __init__(self, source: BinaryIO) -> None:
         self._source = source
         self._peeked: int | None = None
+        self._line = 1
 
     def _peek(self) -> int:
         if self._peeked is None:
@@ -82,6 +86,7 @@ class _JsonModeScanner:
     def _next(self) -> int:
         byte = self._peek()
         self._peeked = None
+        self._line += byte == 10
         return byte
 
     def _ws(self) -> int:
@@ -195,9 +200,10 @@ class _JsonModeScanner:
         else:
             raise _BadJson
 
-    def read_root(self) -> _ModeFields:
+    def read_root(self, path: Path) -> _ModeFields:
         has_any_key = False
         skip_prompt = disable_bypass = sandbox_enabled = None
+        locations: dict[str, _Location] = {}
 
         def read_sub(target: str, expect_bool: bool) -> bool | None:
             found: bool | None = None
@@ -206,11 +212,10 @@ class _JsonModeScanner:
                 nonlocal found
                 if k != target:
                     self._skip_value(2)
-                elif expect_bool:
-                    found = self._read_bool()
                 else:
                     self._ws()
-                    found = self._scan_string(_MAX_MODE_STR_BYTES) == "disable"
+                    locations[target] = (path, self._line, None)
+                    found = self._read_bool() if expect_bool else self._scan_string(_MAX_MODE_STR_BYTES) == "disable"
 
             self._scan_object(_MAX_KEY_BYTES, on_sub)
             return found
@@ -219,6 +224,8 @@ class _JsonModeScanner:
             nonlocal has_any_key, skip_prompt, disable_bypass, sandbox_enabled
             has_any_key = True
             if key == "skipDangerousModePermissionPrompt":
+                self._ws()
+                locations["accepted"] = (path, self._line, None)
                 skip_prompt = self._read_bool()
             elif key == "permissions":
                 disable_bypass = read_sub("disableBypassPermissionsMode", False)
@@ -230,7 +237,7 @@ class _JsonModeScanner:
         self._scan_object(_MAX_KEY_BYTES, on_root)
         if self._ws() != -1:
             raise _BadJson
-        return _ModeFields(has_any_key, skip_prompt, disable_bypass, sandbox_enabled)
+        return _ModeFields(has_any_key, skip_prompt, disable_bypass, sandbox_enabled, locations)
 
 
 def _read_mode_file(path: Path) -> tuple[str, _ModeFields | None]:
@@ -245,7 +252,7 @@ def _read_mode_file(path: Path) -> tuple[str, _ModeFields | None]:
             info = os.fstat(source.fileno())
             if not stat.S_ISREG(info.st_mode) or info.st_size > _MAX_SETTINGS_BYTES:
                 return ("unreadable", None)
-            return ("ok", _JsonModeScanner(source).read_root())
+            return ("ok", _JsonModeScanner(source).read_root(path))
     except (OSError, _BadJson):
         return ("unreadable", None)
 
@@ -264,15 +271,17 @@ def _merge_managed_files(managed_path: Path) -> tuple[bool, _ModeFields]:
         dropin_failed, dropins = True, []
     unreadable, has_any_key = dropin_failed, False
     disable_bypass = sandbox_enabled = None
+    locations: dict[str, _Location] = {}
     for path in (managed_path, *dropins):
         status, fields = _read_mode_file(path)
         if fields is None:
             unreadable = unreadable or status == "unreadable"
             continue
         has_any_key = has_any_key or fields.has_any_key
+        locations.update(fields.locations)
         disable_bypass = fields.disable_bypass if fields.disable_bypass is not None else disable_bypass
         sandbox_enabled = fields.sandbox_enabled if fields.sandbox_enabled is not None else sandbox_enabled
-    return (unreadable, _ModeFields(has_any_key, None, disable_bypass, sandbox_enabled))
+    return (unreadable, _ModeFields(has_any_key, None, disable_bypass, sandbox_enabled, locations))
 
 
 def _answer(value: str, missing: list[str] | None = None) -> dict[str, object]:
@@ -292,6 +301,7 @@ def read_claude_code_modes(
     user_path: Path,
     project_dirs: Sequence[Path] | None = None,
     remote_managed_path: Path | None = None,
+    home: Path | None = None,
 ) -> dict[str, dict[str, object]]:
     """Read Claude Code's managed_settings, sandbox, bypass_available, and bypass_previously_accepted."""
     if managed_path is not None and not isinstance(managed_path, Path):
@@ -343,6 +353,25 @@ def read_claude_code_modes(
     else:
         bypass_answer = _answer("yes", ["not-looked-at"] if mdm_could_override else None)
 
+    known_home = home or _settings_home(user_path, USER_SETTINGS_RELPATH)
+    bypass_sources = (
+        (remote_fields, user_fields)
+        if remote_fields.disable_bypass or user_fields.disable_bypass
+        else (active_managed, user_fields)
+    )
+    _add_evidence(
+        bypass_answer,
+        (
+            fields.locations["disableBypassPermissionsMode"]
+            for fields in bypass_sources
+            if "disableBypassPermissionsMode" in fields.locations
+        ),
+        known_home,
+    )
+    _add_evidence(
+        accepted_answer, (loc for name, loc in user_fields.locations.items() if name == "accepted"), known_home
+    )
+    sandbox_sources = [active_managed if active_managed.sandbox_enabled is not None else user_fields]
     if any_managed_unreadable or user_unreadable:
         sandbox_answer = _unknown("unreadable")
     elif active_managed.sandbox_enabled is not None:
@@ -362,6 +391,10 @@ def read_claude_code_modes(
                 continue
             p_val = p_data.sandbox_enabled if p_data and p_data.sandbox_enabled is not None else base_on
             eff = l_data.sandbox_enabled if l_data and l_data.sandbox_enabled is not None else p_val
+            for fields in (l_data, p_data):
+                if fields is not None and fields.sandbox_enabled is not None:
+                    sandbox_sources.append(fields)
+                    break
             saw_diff = saw_diff or (eff != base_on)
         if saw_diff:
             missing = (["unreadable"] if project_unreadable else []) + (["not-looked-at"] if mdm_could_override else [])
@@ -371,6 +404,11 @@ def read_claude_code_modes(
         else:
             sandbox_answer = _answer("on" if base_on else "off", ["not-looked-at"] if mdm_could_override else None)
 
+    _add_evidence(
+        sandbox_answer,
+        (fields.locations["enabled"] for fields in sandbox_sources if "enabled" in fields.locations),
+        known_home,
+    )
     return {
         "permissions.agent.managed_settings": managed_answer,
         "permissions.agent.sandbox": sandbox_answer,

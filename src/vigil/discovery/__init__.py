@@ -27,6 +27,8 @@ _EDITOR_STORES = (".vscode/extensions", ".vscode-insiders/extensions")
 _CHROMIUM_ID = re.compile(r"[a-p]{32}")
 _EDITOR_ID = re.compile(r"[a-z0-9-]+\.[a-z0-9-]+", re.ASCII | re.IGNORECASE)
 _VERSION = re.compile(r"[0-9][A-Za-z0-9._+-]{0,63}")
+_CLAUDE_NATIVE_PATH = "{home}/.local/share/claude/versions/*"
+_CLAUDE_NATIVE_VERSION = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+(?:[-+][A-Za-z0-9][A-Za-z0-9.+-]*)?")
 
 
 @dataclass(frozen=True)
@@ -464,9 +466,25 @@ def _discover_entry(
         search.unsearched |= bool(entry.bundle_ids)
         is_install = _PATH_KINDS[entry.install_kind]
         for template in entry.paths:
+            native_claude = entry.slug == "claude-code" and template == _CLAUDE_NATIVE_PATH
             for path, mode in _template_paths((template,), roots, search):
+                version_name = path.name
+                if native_claude and stat.S_ISDIR(mode):
+                    program = search.location(path / "claude")
+                    if program is None:
+                        continue
+                    if not program[0].is_relative_to(path):
+                        search.unsearched = True
+                        continue
+                    path, mode = program
                 if not is_install(mode):
                     continue
+                if (
+                    native_claude
+                    and _VERSION.fullmatch(version_name)
+                    and _CLAUDE_NATIVE_VERSION.fullmatch(version_name)
+                ):
+                    versions.append(version_name)
                 if entry.install_kind == "package":
                     matches, version = _package_version(path, template, search)
                     if not matches:
@@ -538,6 +556,12 @@ _MCP_FILENAMES = {"mcp.json", "mcp_config.json"}
 _SWEEP_CACHE_FOLDERS = frozenset({".npm", ".cache", ".cargo", ".rustup", ".gradle", ".m2", ".Trash"})
 _MAX_SWEEP_ENTRIES = 4096
 _MAX_CONFIG_DEPTH = 2
+_CONFIG_ALIASES = {
+    "claude-code": "claude",
+    "codex-cli": "codex",
+    "gemini-cli": "gemini",
+    "antigravity-cli": "gemini",
+}
 
 
 @dataclass(frozen=True, order=True)
@@ -579,6 +603,8 @@ def _config_signals(home: Path, known: set[Path], search: _Search) -> Iterator[P
                     remaining = _MAX_SWEEP_ENTRIES
                     child_label = entry.name.removeprefix(".")
                 else:
+                    if use_child_name and home / ".config" / entry.name in known:
+                        continue
                     if remaining == 0:
                         search.unsearched = True
                         return
@@ -680,7 +706,12 @@ def sweep_unlisted(
     """Find unassessed tool signals using filenames and caller-verified app signatures."""
     entries = tuple(entries)
     search = _Search()
-    hits = set(_config_signals(roots.home, set(known_config_dirs), search))
+    names = {name for entry in entries for name in (entry.slug, *entry.extra_aliases)}
+    names.update(_CONFIG_ALIASES[slug] for slug in names & _CONFIG_ALIASES.keys())
+    known = set(known_config_dirs)
+    for name in names:
+        known.update((roots.home / f".{name}", roots.home / ".config" / name))
+    hits = set(_config_signals(roots.home, known, search))
     apps = _signed_signals(entries, roots, signed_apps, search)
     hits.update(_possible(app.stem, "known-vendor-signature") for app in apps)
     hits.update(_service_signals(entries, roots, apps, search))

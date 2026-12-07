@@ -26,7 +26,7 @@ Functions
     validate_line(line: str) -> list[str]
         Check one line as the writer must produce it. Return the problems found; an empty
         list means the line is valid.
-    write_record(machine, scan_fields, agents, out_dir, *, include=(), managed_include=None,
+    write_record(machine, scan_fields, agents, out_dir, *, omit=(), managed_omit=None,
                  machine_id=None) -> Path
         Build the scan record and one item record per agent from field-path answers, check
         each with validate_line, write the file atomically, and return its path.

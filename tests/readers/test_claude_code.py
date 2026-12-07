@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 
 import pytest
 
-from vigil.readers import claude_code
+from tests.readers.evidence_helpers import without_evidence
+from vigil.readers import claude_code, rules
 from vigil.readers.claude_code import (
     MANAGED_SETTINGS_PATH,
     default_claude_code_paths,
@@ -98,7 +100,7 @@ def test_read_claude_code_rules_reads_managed_and_user_without_leaking_text(tmp_
     rule_sets = result["permissions.agent.rule_sets"]
     widest = result["permissions.agent.widest_configured"]
 
-    assert rule_sets == {
+    assert without_evidence(rule_sets) == {
         "value": [
             {
                 "scope": "managed",
@@ -122,7 +124,7 @@ def test_read_claude_code_rules_reads_managed_and_user_without_leaking_text(tmp_
         "coverage": "partial",
         "missing": ["not-looked-at"],
     }
-    assert widest == {
+    assert without_evidence(widest) == {
         "value": "interpreter-or-shell",
         "strength": "exact",
         "basis": ["settings-file"],
@@ -138,9 +140,9 @@ def test_read_claude_code_rules_reads_managed_and_user_without_leaking_text(tmp_
     # INV-A: serialized output contains no rule text, no paths, and no server names.
     dumped = json.dumps(result)
     assert "unique-marker" not in dumped
-    assert "python3" not in dumped
+    assert "python3" not in json.dumps(without_evidence(result))
     assert "mcp__docs" not in dumped
-    assert str(tmp_path) not in dumped
+    assert str(tmp_path) not in json.dumps(without_evidence(result))
 
 
 @pytest.mark.happy
@@ -305,7 +307,7 @@ def test_read_claude_code_rules_merges_managed_dropins_in_alphabetical_order(tmp
         user_path=tmp_path / ".claude" / "settings.json",
         home=Path("/synthetic/dev"),
     )
-    assert result["permissions.agent.rule_sets"] == {
+    assert without_evidence(result["permissions.agent.rule_sets"]) == {
         "value": [
             {
                 "scope": "managed",
@@ -326,7 +328,7 @@ def test_read_claude_code_rules_merges_managed_dropins_in_alphabetical_order(tmp
         "coverage": "partial",
         "missing": ["not-looked-at"],
     }
-    assert result["permissions.agent.widest_configured"] == {
+    assert without_evidence(result["permissions.agent.widest_configured"]) == {
         "value": "interpreter-or-shell",
         "strength": "exact",
         "basis": ["settings-file"],
@@ -414,7 +416,7 @@ def test_read_claude_code_rules_unreadable_dropin_file_marks_partial_unreadable(
         }
     ]
     assert result["permissions.agent.rule_sets"]["missing"] == ["not-looked-at", "unreadable"]
-    assert result["permissions.agent.widest_configured"] == {
+    assert without_evidence(result["permissions.agent.widest_configured"]) == {
         "value": "runs-other-commands",
         "strength": "exact",
         "basis": ["settings-file"],
@@ -431,7 +433,7 @@ def test_read_claude_code_rules_one_readable_one_unreadable(tmp_path: Path) -> N
     _write_json(user, {"permissions": {"allow": ["Read"]}})
 
     result = read_claude_code_rules(managed_path=managed, user_path=user)
-    assert result["permissions.agent.rule_sets"] == {
+    assert without_evidence(result["permissions.agent.rule_sets"]) == {
         "value": [
             {
                 "scope": "user",
@@ -447,7 +449,7 @@ def test_read_claude_code_rules_one_readable_one_unreadable(tmp_path: Path) -> N
         "coverage": "partial",
         "missing": ["not-looked-at", "unreadable"],
     }
-    assert result["permissions.agent.widest_configured"] == {
+    assert without_evidence(result["permissions.agent.widest_configured"]) == {
         "value": "bare-tool-name",
         "strength": "exact",
         "basis": ["settings-file"],
@@ -502,7 +504,7 @@ def test_read_claude_code_rules_reads_projects_and_locals_in_caller_order(tmp_pa
         "basis": ["settings-file"],
         "coverage": "complete",
     }
-    assert result["permissions.agent.rule_sets"] == {
+    assert without_evidence(result["permissions.agent.rule_sets"]) == {
         "value": [
             {
                 "scope": "user",
@@ -551,7 +553,7 @@ def test_read_claude_code_rules_reads_projects_and_locals_in_caller_order(tmp_pa
         "basis": ["settings-file"],
         "coverage": "complete",
     }
-    assert result["permissions.agent.widest_configured"] == {
+    assert without_evidence(result["permissions.agent.widest_configured"]) == {
         "value": "unrestricted-shell",
         "strength": "exact",
         "basis": ["settings-file"],
@@ -573,7 +575,7 @@ def test_read_claude_code_rules_reads_projects_and_locals_in_caller_order(tmp_pa
     assert proj_scopes == [("project", "p1"), ("local", "p1"), ("local", "p2")]
 
     # INV-A: no project path or rule text leaks into serialized output.
-    dumped = json.dumps(result)
+    dumped = json.dumps(without_evidence(result))
     assert "alpha-secret-name" not in dumped
     assert "beta-secret-name" not in dumped
     assert "gamma-empty" not in dumped
@@ -649,7 +651,7 @@ def test_read_claude_code_rules_partial_project_unreadable_updates_counts_and_mi
         "coverage": "partial",
         "missing": ["unreadable"],
     }
-    assert result["permissions.agent.rule_sets"] == {
+    assert without_evidence(result["permissions.agent.rule_sets"]) == {
         "value": [
             {
                 "scope": "project",
@@ -675,7 +677,7 @@ def test_read_claude_code_rules_partial_project_unreadable_updates_counts_and_mi
         "coverage": "partial",
         "missing": ["unreadable"],
     }
-    assert result["permissions.agent.widest_configured"] == {
+    assert without_evidence(result["permissions.agent.widest_configured"]) == {
         "value": "interpreter-or-shell",
         "strength": "exact",
         "basis": ["settings-file"],
@@ -727,7 +729,7 @@ def test_read_claude_code_rules_managed_unreadable_keeps_projects_complete(tmp_p
     }
     assert result["permissions.agent.rule_sets"]["coverage"] == "partial"
     assert result["permissions.agent.rule_sets"]["missing"] == ["unreadable"]
-    assert result["permissions.agent.widest_configured"] == {
+    assert without_evidence(result["permissions.agent.widest_configured"]) == {
         "value": "bare-tool-name",
         "strength": "exact",
         "basis": ["settings-file"],
@@ -752,7 +754,7 @@ def test_read_claude_code_rules_malformed_rule_is_ungrouped_and_keeps_reading(tm
         user_path=user,
         project_dirs=[],
     )
-    assert result["permissions.agent.rule_sets"] == {
+    assert without_evidence(result["permissions.agent.rule_sets"]) == {
         "value": [
             {
                 "scope": "user",
@@ -771,7 +773,7 @@ def test_read_claude_code_rules_malformed_rule_is_ungrouped_and_keeps_reading(tm
         "basis": ["settings-file"],
         "coverage": "complete",
     }
-    assert result["permissions.agent.widest_configured"] == {
+    assert without_evidence(result["permissions.agent.widest_configured"]) == {
         "value": "interpreter-or-shell",
         "strength": "exact",
         "basis": ["settings-file"],
@@ -832,6 +834,7 @@ def test_read_claude_code_rules_repeats_nothing_read_from_machine(
             "extraKeySentinel": "extraValSentinel",
             "permissions": {
                 "defaultMode": "modeSentinelValue",
+                "additionalDirectories": ["/synthetic/extraPermSentinel"],
                 "allow": ["Bash(git status --ruleSentinel)", "Bash(brokenSentinel", "mcp__serverSentinel__tool"],
                 "ask": ["Bash(askSentinel)"],
                 "deny": ["Bash(denySentinel)"],
@@ -845,20 +848,143 @@ def test_read_claude_code_rules_repeats_nothing_read_from_machine(
     )
     captured = capsys.readouterr()
     combined = json.dumps(result) + captured.out + captured.err
+    payload = json.dumps(without_evidence(result)) + captured.out + captured.err
+    assert "sentinel-project-dir" not in payload
+    assert "managedSentinel" not in payload
     for sentinel in (
-        "sentinel-project-dir",
         "extraKeySentinel",
         "extraValSentinel",
+        "extraPermSentinel",
         "modeSentinelValue",
         "ruleSentinel",
         "brokenSentinel",
         "serverSentinel",
         "askSentinel",
         "denySentinel",
-        "managedSentinel",
         str(tmp_path),
     ):
         assert sentinel not in combined
+
+
+@pytest.mark.happy
+def test_read_claude_code_rules_streams_past_env_token_and_classifies_rules_without_buffering(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    token_value = "".join(["sk", "-ant-synthetic-", "0" * 32])
+    payload_base = {
+        "permissions": {
+            "defaultMode": "acceptEdits",
+            "allow": [
+                "Bash(sudo *)",
+                "Bash(bash --rcfile x -c *)",
+                "Bash(bash -o posix -c *)",
+                "Bash(git status)",
+            ],
+            "ask": ["Bash(rm *)"],
+            "deny": ["Bash(curl *)"],
+        }
+    }
+    payload_with_env = {
+        "env": {
+            "ANTHROPIC_AUTH_TOKEN": token_value,
+            "OTHER_SECRET": "x" * 16_384,
+        },
+        **payload_base,
+    }
+    plain_path = tmp_path / "plain.json"
+    env_path = tmp_path / "with_env.json"
+    _write_json(plain_path, payload_base)
+    _write_json(env_path, payload_with_env)
+
+    orig_fdopen = os.fdopen
+    fdopen_bufferings: list[int] = []
+
+    def spy_fdopen(fd: int, mode: str = "r", buffering: int = -1, *args: object, **kwargs: object) -> object:
+        fdopen_bufferings.append(buffering)
+        return orig_fdopen(fd, mode, buffering, *args, **kwargs)
+
+    def forbid_read_text(self: Path, *args: object, **kwargs: object) -> str:
+        raise AssertionError("claude_code must stream via _json_stream, not Path.read_text")
+
+    def forbid_json_loads(*args: object, **kwargs: object) -> object:
+        raise AssertionError("claude_code must stream via _json_stream, not json.loads")
+
+    def forbid_group_allow_rule(*args: object, **kwargs: object) -> str:
+        raise AssertionError("claude_code must classify via _rule_stream, not rules.group_allow_rule")
+
+    monkeypatch.setattr(os, "fdopen", spy_fdopen)
+    monkeypatch.setattr(Path, "read_text", forbid_read_text)
+    monkeypatch.setattr(json, "loads", forbid_json_loads)
+    monkeypatch.setattr(rules, "group_allow_rule", forbid_group_allow_rule)
+    monkeypatch.delattr(claude_code, "group_allow_rule", raising=False)
+
+    res_plain = read_claude_code_rules(managed_path=None, user_path=plain_path, project_dirs=[])
+    res_env = read_claude_code_rules(managed_path=None, user_path=env_path, project_dirs=[])
+
+    assert without_evidence(res_env) == without_evidence(res_plain)
+    assert fdopen_bufferings == [0, 0]
+    assert res_env["permissions.agent.rule_sets"]["value"] == [
+        {
+            "scope": "user",
+            "allow": 4,
+            "ask": 1,
+            "deny": 1,
+            "groups": {
+                "destructive-privileged-or-network": 1,
+                "unrestricted-shell": 2,
+                "narrow": 1,
+            },
+            "default_mode": "accept-edits",
+        }
+    ]
+    assert res_env["permissions.agent.widest_configured"]["value"] == "unrestricted-shell"
+    captured = capsys.readouterr()
+    combined = json.dumps(res_env) + captured.out + captured.err
+    assert token_value not in combined
+    assert "ANTHROPIC_AUTH_TOKEN" not in combined
+    assert "rcfile" not in combined
+
+
+@pytest.mark.unhappy
+def test_read_claude_code_rules_deeply_nested_unknown_key_and_trailing_tokens_are_unreadable(tmp_path: Path) -> None:
+    nested = tmp_path / "nested_env.json"
+    depth = 100
+    body = '{"env": ' + "[" * depth + "]" * depth + ', "permissions": {"allow": ["Read"]}}'
+    nested.write_text(body, encoding="utf-8")
+    res_nested = read_claude_code_rules(managed_path=None, user_path=nested, project_dirs=[])
+    expected = {"value": None, "strength": "unknown", "reason": "unreadable"}
+    assert res_nested["permissions.agent.rule_sets"] == expected
+    assert res_nested["permissions.agent.widest_configured"] == expected
+
+    trailing = tmp_path / "trailing.json"
+    trailing.write_text('{"permissions": {"allow": ["Read"]}} trailing', encoding="utf-8")
+    res_trailing = read_claude_code_rules(managed_path=None, user_path=trailing, project_dirs=[])
+    assert res_trailing["permissions.agent.rule_sets"] == expected
+    assert res_trailing["permissions.agent.widest_configured"] == expected
+
+
+@pytest.mark.happy
+def test_read_claude_code_rules_duplicate_keys_last_wins(tmp_path: Path) -> None:
+    user = tmp_path / ".claude" / "settings.json"
+    user.parent.mkdir(parents=True, exist_ok=True)
+    user.write_text(
+        '{"permissions": {"allow": ["Bash(*)"], "defaultMode": "auto"}, '
+        '"permissions": {"allow": ["Read"], "allow": ["Bash(git status)"], '
+        '"ask": ["Bash(rm *)"], "ask": [], "deny": ["Bash(a)"], "deny": ["Bash(b)", "Bash(b)"], '
+        '"defaultMode": "plan"}}',
+        encoding="utf-8",
+    )
+    result = read_claude_code_rules(managed_path=None, user_path=user, project_dirs=[])
+    assert result["permissions.agent.rule_sets"]["value"] == [
+        {
+            "scope": "user",
+            "allow": 1,
+            "ask": 0,
+            "deny": 1,
+            "groups": {"narrow": 1},
+            "default_mode": "plan",
+        }
+    ]
 
 
 @pytest.mark.happy
@@ -880,7 +1006,7 @@ def test_read_claude_code_rules_managed_path_none_opens_no_managed_files_and_rec
         "basis": ["settings-file"],
         "coverage": "complete",
     }
-    assert result["permissions.agent.rule_sets"] == {
+    assert without_evidence(result["permissions.agent.rule_sets"]) == {
         "value": [
             {"scope": "user", "allow": 1, "ask": 0, "deny": 0, "groups": {"narrow": 1}, "default_mode": "not-set"}
         ],
@@ -889,7 +1015,7 @@ def test_read_claude_code_rules_managed_path_none_opens_no_managed_files_and_rec
         "coverage": "partial",
         "missing": ["not-looked-at"],
     }
-    assert result["permissions.agent.widest_configured"] == {
+    assert without_evidence(result["permissions.agent.widest_configured"]) == {
         "value": "narrow-rules-only",
         "strength": "exact",
         "basis": ["settings-file"],

@@ -47,7 +47,7 @@ CAUGHT = frozenset(
         "a name over the cap",
         "a string over the cap that is not a name",
         "a control character in a name",
-        "a time of day",
+        "a last-active time not to the second",
         # 5a-3: coverage of lists and composites; rule groups and starting modes; tool-server names.
         "a list answer without coverage",
         "activity.tool_uses without coverage",
@@ -61,17 +61,11 @@ CAUGHT = frozenset(
         "widest_configured that is not the widest group",
         "a dropped range for a session started in bypass mode",
         "a dropped range for a session whose starting mode is unknown",
-        "rule shapes without the include name",
-        "a plugin-defined name on a server that is not a plugin's",
-        "a user-defined name on a plugin's server",
+        "rule shapes although rule-shapes is omitted",
     }
 )
 CAUGHT_MUTATIONS = [m for m in MUTATIONS if m[0] in CAUGHT]
 HOSTILE = "<script>hostile-marker-7Q</script>"
-_UNKNOWN_SERVER_NAME = (
-    "connections.tool_servers.value[].name: "
-    "a replacement name or a name the registry knows, unless server-names is included"
-)
 # A problem: where (a path, or "line"), then the rule, in lower case; never a value from the line.
 PROBLEM = re.compile(r"(line|[a-z_*][a-z0-9_*-]*(\.[a-z0-9_*-]+|\[\])*): [a-z0-9 ',;./()\[\]_-]+")
 
@@ -83,7 +77,7 @@ def assert_problem_form(problems: list[str]) -> None:
 
 def test_validate_line_breach_list_names_only_known_mutations() -> None:
     """Every label above is a row of MUTATIONS, so a renamed row cannot drop out silently."""
-    assert len(CAUGHT_MUTATIONS) == len(CAUGHT) == 43
+    assert len(CAUGHT_MUTATIONS) == len(CAUGHT) == 41
 
 
 @pytest.mark.happy
@@ -153,14 +147,14 @@ MORE_BREACHES = [
     ("a part without its own basis", 1, "credentials.used.value.0.basis", []),
     ("a format of another version", 2, "format", "vigil.record/2.0"),
     ("observed_at with no seconds", 2, "observed_at", "2026-12-01T10:22Z"),
-    ("an included list that is not a list", 2, "disclosure.included", "host-name"),
-    ("an included list out of order", 2, "disclosure.included", ["user-name", "host-name"]),
+    ("an omitted list that is not a list", 2, "disclosure.omitted", "profile-names"),
+    ("an omitted list out of order", 2, "disclosure.omitted", ["server-names", "project-paths"]),
     ("a scan id that is not a version 4 UUID", 2, "scan.uid", "00000000-0000-0000-0000-000000000000"),
     ("a type id outside the vocabulary", 2, "ai_agent.type_id", 7),
     ("a type caption that does not match its id", 2, "ai_agent.type", "Native"),
     ("a list with more entries than the limit", 2, "flags", [{"value": "serves-models"}] * 1001),
     ("a line over the size limit", 2, "tier_reason", "x" * (1024 * 1024)),
-    ("an included list holding a number", 2, "disclosure.included", [1]),
+    ("an omitted list holding a number", 2, "disclosure.omitted", [1]),
     ("a stand-in word in mixed case", 2, "install.certificate_name.value", "Unknown"),
     ("not-applicable in a plain field", 2, "install.certificate_name.value", "not-applicable"),
     (
@@ -242,14 +236,12 @@ def test_validate_line_accepts_the_ends_of_the_port_range(product: Product, port
 
 
 @pytest.mark.happy
-def test_validate_line_accepts_a_project_path_when_project_paths_are_included(product: Product) -> None:
-    """With project-paths disclosed, a project field holds a path, not a p<N> reference."""
+@pytest.mark.parametrize("project", ["~/work/app", "/srv/app", "[omitted]", "p2"])
+def test_validate_line_accepts_a_project_path_by_default(product: Product, project: str) -> None:
+    """A project field holds the project's path or [omitted] (owner, 2026-12-04); p<N> only until readers move."""
     line = spec.example(1)
-    before = product.validate_line(json.dumps(line))
-    line["run"]["instances"]["value"][0]["project"] = "~/work/app"
-    assert len(product.validate_line(json.dumps(line))) > len(before)
-    line["disclosure"]["included"] = ["project-paths"]
-    assert product.validate_line(json.dumps(line)) == before
+    line["run"]["instances"]["value"][0]["project"] = project
+    assert product.validate_line(json.dumps(line)) == []
 
 
 @pytest.mark.unhappy
@@ -285,11 +277,11 @@ def test_validate_line_accepts_a_string_exactly_at_its_cap(product: Product, whe
 
 
 @pytest.mark.unhappy
-def test_validate_line_included_names_must_all_be_strings(product: Product) -> None:
-    """disclosure.included is a list of names; a number in it is named as that breach."""
+def test_validate_line_omitted_names_must_all_be_strings(product: Product) -> None:
+    """disclosure.omitted is a list of names; a number in it is named as that breach."""
     line = spec.example(2)
-    line["disclosure"]["included"] = [1]
-    assert "disclosure.included: must be a list of names" in product.validate_line(json.dumps(line))
+    line["disclosure"]["omitted"] = [1]
+    assert "disclosure.omitted: a sorted list of names from the vocabulary" in product.validate_line(json.dumps(line))
 
 
 def _answer_paths(line: dict) -> list[str]:
@@ -426,12 +418,12 @@ def test_validate_line_counts_the_limit_in_bytes_not_characters(product: Product
 
 
 @pytest.mark.unhappy
-@pytest.mark.parametrize("included", [5, 1.5, True, "host-name", {"host-name": 1}])
-def test_validate_line_reports_an_included_list_that_is_not_a_list(product: Product, included: object) -> None:
-    """disclosure.included of any other JSON type gives the common-field problem and never raises."""
+@pytest.mark.parametrize("omitted", [5, 1.5, True, "profile-names", {"profile-names": 1}, [["x"]]])
+def test_validate_line_reports_an_omitted_list_that_is_not_a_list(product: Product, omitted: object) -> None:
+    """disclosure.omitted of any other JSON type is reported and never raises."""
     line = spec.example(1)
-    line["disclosure"]["included"] = included
-    assert "disclosure.included: must be a list of names" in product.validate_line(json.dumps(line))
+    line["disclosure"]["omitted"] = omitted
+    assert "disclosure.omitted: a sorted list of names from the vocabulary" in product.validate_line(json.dumps(line))
 
 
 @pytest.mark.unhappy
@@ -673,21 +665,26 @@ def test_validate_line_list_with_one_likely_part_is_likely(
 
 
 def _with_rule_shapes() -> dict:
-    """Return example 1 with rule-shapes included and a valid rule_shapes list on its project rule set."""
+    """Return example 1 with a valid rule_shapes list on its project rule set (on by default)."""
     line = spec.example(1)
-    line["disclosure"]["included"] = ["rule-shapes"]
     line["permissions"]["agent"]["rule_sets"]["value"][1]["rule_shapes"] = [
         {"list": "allow", "tool": "shell", "program": "git", "wide": "yes", "count": 39},
-        {"list": "allow", "tool": "tool-server", "program": "user-defined-1", "wide": "yes", "count": 1},
+        {"list": "allow", "tool": "tool-server", "program": "acme-tickets", "wide": "yes", "count": 1},
         {"list": "deny", "tool": "file", "wide": "no", "count": 5},
     ]
     return line
 
 
 @pytest.mark.happy
-def test_validate_line_accepts_rule_shapes_when_their_include_name_is_in_force(product: Product) -> None:
-    """With rule-shapes included, a list of shapes that adds up to the rule set's counts is valid."""
+def test_validate_line_accepts_rule_shapes_by_default(product: Product) -> None:
+    """A list of shapes that adds up to the rule set's counts is valid with nothing omitted."""
     assert product.validate_line(json.dumps(_with_rule_shapes())) == []
+
+
+def _omitting(name: str) -> dict:
+    line = spec.example(1)
+    line["disclosure"]["omitted"] = [name]
+    return line
 
 
 _SHAPES = "permissions.agent.rule_sets.value.1.rule_shapes"
@@ -724,7 +721,7 @@ RULE_BREACHES = [
         "an instance naming a rule set not carried",
         spec.example(1),
         f"{_I}.rule_sets",
-        ["user", "p1/project", "p1/local", "p2/local"],
+        ["user", "project:~/work/payments-api", "local:~/work/payments-api", "local:~/work/other"],
     ),
     ("rule shapes that are not a list of maps", _with_rule_shapes(), _SHAPES, ["allow"]),
     ("a shape with a key it may not carry", _with_rule_shapes(), f"{_SHAPES}.2.text", "x"),
@@ -734,7 +731,12 @@ RULE_BREACHES = [
     ("a tool-server shape naming no carried server", _with_rule_shapes(), f"{_SHAPES}.1.program", "user-defined-9"),
     ("a program that breaks the character rule", _with_rule_shapes(), f"{_SHAPES}.0.program", "git status"),
     ("shapes that do not add up to the counts", _with_rule_shapes(), f"{_SHAPES}.0.count", 38),
-    ("a server program without its include name", spec.example(1), "connections.tool_servers.value.0.program", "node"),
+    (
+        "a server program although server-programs is omitted",
+        _omitting("server-programs"),
+        "connections.tool_servers.value.0.program",
+        "node",
+    ),
 ]
 
 
@@ -804,13 +806,16 @@ VALID_ROLL_UPS = [
     (
         "an instance counting only the rule sets it names",
         _one_instance(
-            _mode("auto", "likely"), _force("runs-other-commands", "likely"), {"low": 4, "high": 7}, ["p1/project"]
+            _mode("auto", "likely"),
+            _force("auto-mode", "likely"),
+            {"low": 4, "high": 7},
+            ["project:~/work/payments-api"],
         ),
     ),
     (
         "a widest group counted exactly once",
         _with_user_set(
-            _one_instance(_mode("auto"), _force("bare-tool-name"), {"low": 0, "high": 0}, ["user"]),
+            _one_instance(_mode("auto"), _force("auto-mode"), {"low": 0, "high": 0}, ["user"]),
             1,
             {"bare-tool-name": 1},
         ),
@@ -818,14 +823,17 @@ VALID_ROLL_UPS = [
     (
         "narrow rules only",
         _with_user_set(
-            _one_instance(_mode("auto"), _force("narrow-rules-only"), {"low": 0, "high": 0}, ["user"]), 1, {"narrow": 1}
+            _one_instance(_mode("auto"), _force("auto-mode"), {"low": 0, "high": 0}, ["user"]), 1, {"narrow": 1}
         ),
     ),
-    ("no allow rules", _one_instance(_mode("auto"), _force("no-allow-rules"), {"low": 0, "high": 0}, ["user"])),
+    ("no allow rules", _one_instance(_mode("auto"), _force("auto-mode"), {"low": 0, "high": 0}, ["user"])),
     (
         "a mode that sets nothing aside",
         _one_instance(
-            _mode("plan"), _force("interpreter-or-shell"), {"low": 0, "high": 0}, ["user", "p1/project", "p1/local"]
+            _mode("plan"),
+            _force("interpreter-or-shell"),
+            {"low": 0, "high": 0},
+            ["user", "project:~/work/payments-api", "local:~/work/payments-api"],
         ),
     ),
     ("a session started in bypass mode", _one_instance(_mode("bypass"), _force("bypass-mode"), None, ["user"])),
@@ -848,7 +856,7 @@ def test_validate_line_reports_widest_in_force_stronger_than_its_starting_mode_o
         _mode("plan", "likely"),
         _force("interpreter-or-shell"),
         {"low": 0, "high": 0},
-        ["user", "p1/project", "p1/local"],
+        ["user", "project:~/work/payments-api", "local:~/work/payments-api"],
     )
     assert product.validate_line(json.dumps(line)) == [
         "run.instances.value[].widest_in_force: stronger than the instance's starting_mode"
@@ -878,13 +886,12 @@ def test_validate_line_accepts_an_unknown_widest_configured_without_coverage(pro
 
 
 @pytest.mark.happy
-def test_validate_line_accepts_other_as_a_program_and_a_server_program_when_included(product: Product) -> None:
+def test_validate_line_accepts_other_as_a_program_and_a_server_program_by_default(product: Product) -> None:
     """[other] stands in for a program that breaks the character rule; server-programs lets a program be written."""
     line = _with_rule_shapes()
     shapes = line["permissions"]["agent"]["rule_sets"]["value"][1]["rule_shapes"]
     shapes[0]["count"] = 38
     shapes.append({"list": "allow", "tool": "shell", "program": "[other]", "wide": "no", "count": 1})
-    line["disclosure"]["included"] = ["rule-shapes", "server-programs"]
     line["connections"]["tool_servers"]["value"][0]["program"] = "node"
     assert product.validate_line(json.dumps(line)) == []
 
@@ -905,11 +912,11 @@ ONE_RULE = [
         "credentials.used.value[]: a part is determined and carries its own basis",
     ),
     (
-        "an included list given as text",
+        "an omitted list given as text",
         _with_rule_shapes(),
-        "disclosure.included",
+        "disclosure.omitted",
         "rule-shapes",
-        "permissions.agent.rule_sets.value[].rule_shapes: present although rule-shapes is not included",
+        "disclosure.omitted: a sorted list of names from the vocabulary",
     ),
     (
         "a rule-set group count that is not a number",
@@ -987,9 +994,8 @@ def test_validate_line_reports_a_rule_count_below_zero_or_not_whole(
 @pytest.mark.unhappy
 @pytest.mark.parametrize("program", ["bin/node", "/usr/local/bin/node", "node --inspect", "", "n" * 41, 7])
 def test_validate_line_reports_a_server_program_that_is_not_a_base_name(product: Product, program: object) -> None:
-    """With server-programs included, a program is a base name under the character rule, or [other]."""
+    """A server program is a base name under the character rule, or [other]."""
     line = spec.example(1)
-    line["disclosure"]["included"] = ["server-programs"]
     line["connections"]["tool_servers"]["value"][0]["program"] = program
     assert "connections.tool_servers.value[].program: a base name under the character rule, or [other]" in (
         product.validate_line(json.dumps(line))
@@ -1001,18 +1007,18 @@ def test_validate_line_reports_a_server_program_that_is_not_a_base_name(product:
 def test_validate_line_accepts_a_server_program_that_is_a_base_name(product: Product, program: str) -> None:
     """node, python3, a 40-character name and [other] are what server-programs may write."""
     line = spec.example(1)
-    line["disclosure"]["included"] = ["server-programs"]
     line["connections"]["tool_servers"]["value"][0]["program"] = program
     assert product.validate_line(json.dumps(line)) == []
 
 
 def _auto_instance_over(user: tuple[int, dict[str, int]], project: tuple[int, dict[str, int]] | None, force: str):
-    """Return example 1 whose instance, started in auto mode, names the user set and maybe the p1 project set."""
-    references = ["user"] if project is None else ["user", "p1/project"]
+    """Return example 1 whose instance, started in auto mode, names the user set and maybe the project set. Its
+    widest_in_force is auto-mode (owner, 2026-12-05) whatever group force names; the dropped range is still checked."""
+    references = ["user"] if project is None else ["user", "project:~/work/payments-api"]
     line = _with_user_set(
         _one_instance(
             _mode("auto"),
-            _force(force),
+            _force("auto-mode"),
             {"low": user[1].get("interpreter-or-shell", 0), "high": user[1].get("interpreter-or-shell", 0)},
             references,
         ),
@@ -1204,7 +1210,7 @@ def test_validate_line_accepts_widest_configured_of_narrow_rules_only(product: P
 def test_validate_line_counts_bare_tool_names_in_neither_bound(product: Product) -> None:
     """Agent and Monitor rules are dropped in auto mode but share bare-tool-name with rules that stay: 0 and 0."""
     line = _with_user_set(
-        _one_instance(_mode("auto"), _force("bare-tool-name"), {"low": 0, "high": 0}, ["user"]),
+        _one_instance(_mode("auto"), _force("auto-mode"), {"low": 0, "high": 0}, ["user"]),
         2,
         {"bare-tool-name": 2},
     )
@@ -1291,28 +1297,25 @@ def test_validate_line_reports_a_known_widest_in_force_when_the_rule_sets_could_
     )
 
 
-@pytest.mark.unhappy
-@pytest.mark.parametrize("name", ["/opt/servers/notes", "My Notes Server", "notes server", "Notes", ""])
-def test_validate_line_reports_a_server_name_no_registry_could_give_under_default_disclosure(
-    product: Product, name: str
-) -> None:
-    """Without server-names, a name is user-defined-N, plugin-defined-N, or a registry name: plain lower-case."""
-    line = spec.example(1)
-    line["connections"]["tool_servers"]["value"][0]["name"] = name
-    assert _UNKNOWN_SERVER_NAME in (product.validate_line(json.dumps(line)))
-
-
 @pytest.mark.happy
 @pytest.mark.parametrize(
-    ("name", "included"),
-    [("browser-driver", []), ("user-defined-3", []), ("My Notes Server", ["server-names"])],
+    "name", ["/opt/servers/notes", "My Notes Server", "notes-server", "user-defined-3", "[omitted]"]
 )
-def test_validate_line_accepts_server_names_the_disclosure_allows(product: Product, name: str, included: list) -> None:
-    """A registry name or a replacement name by default; any short name with server-names."""
+def test_validate_line_accepts_any_server_name_by_default(product: Product, name: str) -> None:
+    """Every tool server keeps its real name (owner, 2026-12-04); no registry check applies."""
     line = spec.example(1)
-    line["disclosure"]["included"] = included
     line["connections"]["tool_servers"]["value"][0]["name"] = name
-    assert product.validate_line(json.dumps(line)) == []
+    line["connections"]["tool_servers"]["value"][1]["name"] = name
+    assert product.validate_line(json.dumps(line), known_server_names=()) == []
+
+
+@pytest.mark.unhappy
+@pytest.mark.parametrize("name", [7, None, ["x"]])
+def test_validate_line_reports_a_server_name_that_is_not_text(product: Product, name: object) -> None:
+    """A name is text."""
+    line = spec.example(1)
+    line["connections"]["tool_servers"]["value"][0]["name"] = name
+    assert "connections.tool_servers.value[].name: a name is text" in product.validate_line(json.dumps(line))
 
 
 @pytest.mark.happy
@@ -1325,27 +1328,231 @@ def test_validate_line_accepts_an_unknown_dropped_range_over_a_rule_set_that_was
     assert product.validate_line(json.dumps(line)) == []
 
 
-# --- Codex's P2 on 4ecd2f2: a real server name needs the registry, not just the right shape.
+# --- Machine identity in the scan record (owner, 2026-12-04).
+@pytest.mark.happy
+def test_validate_line_accepts_example_7_with_its_machine_identity(product: Product) -> None:
+    """Example 7 carries the hardware UUID, serial number, host name and account name, and is valid."""
+    line = spec.example(7)
+    assert line["machine"]["hardware_uuid"] and line["machine"]["serial_number"] and line["machine"]["host_name"]
+    assert line["scan"]["account_name"]
+    assert product.validate_line(json.dumps(line)) == []
+
+
 @pytest.mark.unhappy
-@pytest.mark.parametrize("name", ["notes-server", "browser-driver2", "acme-internal"])
-def test_validate_line_reports_a_plain_server_name_the_registry_does_not_know(product: Product, name: str) -> None:
-    """Under default disclosure a real name passes only when the registry knows it; the right shape is not enough."""
+@pytest.mark.parametrize(
+    ("dotted", "value"),
+    [
+        ("machine.hardware_uuid", "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d"),
+        ("machine.hardware_uuid", "not-a-uuid"),
+        ("machine.serial_number", "has space"),
+        ("machine.serial_number", "X" * 33),
+    ],
+)
+def test_validate_line_reports_machine_identity_of_the_wrong_shape(product: Product, dotted: str, value: str) -> None:
+    """The hardware UUID is upper-case as macOS prints it; a serial number is 1 to 32 letters and digits."""
+    line = spec.example(7)
+    _put(line, dotted, value)
+    assert f"{dotted}: not of the documented shape" in product.validate_line(json.dumps(line))
+
+
+@pytest.mark.unhappy
+def test_validate_line_reports_a_scan_record_without_its_hardware_uuid(product: Product) -> None:
+    """The scan record always carries the hardware UUID; the other identity fields may be left out."""
+    line = spec.example(7)
+    del line["machine"]["hardware_uuid"], line["machine"]["serial_number"], line["machine"]["host_name"]
+    del line["scan"]["account_name"]
+    assert product.validate_line(json.dumps(line)) == ["machine.hardware_uuid: missing from the scan record"]
+
+
+@pytest.mark.unhappy
+@pytest.mark.parametrize("number", [1, 2])
+def test_validate_line_reports_machine_identity_on_an_item_record(product: Product, number: int) -> None:
+    """Item records do not repeat machine identity; a reader joins them by machine.uid and scan.uid."""
+    line = spec.example(number)
+    _put(line, "machine.hardware_uuid", spec.identifier_vector()["U"])
+    _put(line, "scan.account_name", "example-user")
+    problems = product.validate_line(json.dumps(line))
+    assert "machine.hardware_uuid: only on the scan record" in problems
+    assert "scan.account_name: only on the scan record" in problems
+
+
+@pytest.mark.unhappy
+@pytest.mark.parametrize("name", ["host-name", "user-name"])
+def test_validate_line_reports_the_removed_include_names(product: Product, name: str) -> None:
+    """host-name and user-name are not omit names: both are machine identity, always written."""
+    line = spec.example(7)
+    line["disclosure"] = {"omitted": [name], "source": "command-line"}
+    problems = product.validate_line(json.dumps(line))
+    assert "disclosure.omitted[]: not a value of the disclosure.omitted vocabulary" in problems
+
+
+# --- The validator holds the writer to each --omit name it can check (owner, 2026-12-04).
+@pytest.mark.unhappy
+def test_validate_line_reports_a_server_name_written_although_server_names_are_omitted(product: Product) -> None:
+    """With server-names omitted, every tool-server name is [omitted]."""
     line = spec.example(1)
-    line["connections"]["tool_servers"]["value"][0]["name"] = name
-    assert _UNKNOWN_SERVER_NAME in (product.validate_line(json.dumps(line)))
+    line["disclosure"]["omitted"] = ["server-names"]
+    problems = product.validate_line(json.dumps(line))
+    assert "connections.tool_servers.value[].name: [omitted] when server-names is omitted" in problems
+    for server in line["connections"]["tool_servers"]["value"]:
+        server["name"] = "[omitted]"
+    assert "connections.tool_servers.value[].name: [omitted] when server-names is omitted" not in (
+        product.validate_line(json.dumps(line))
+    )
+
+
+@pytest.mark.unhappy
+@pytest.mark.parametrize(
+    "path",
+    [
+        "run.instances.value.0.project",
+        "run.instances.value.0.rule_sets.1",
+        "permissions.agent.rule_sets.value.1.project",
+        "credentials.in_settings.value.0.project",
+    ],
+)
+def test_validate_line_reports_a_project_path_written_although_project_paths_are_omitted(
+    product: Product, path: str
+) -> None:
+    """With project-paths omitted, a project field is [omitted] and a reference is scope:[omitted]."""
+    line = spec.example(1)
+    line["disclosure"]["omitted"] = ["evidence", "project-paths"]
+    for instance in line["run"]["instances"]["value"]:
+        instance["project"] = "[omitted]"
+        instance["rule_sets"] = ["user", "project:[omitted]", "local:[omitted]"]
+    for entry in line["permissions"]["agent"]["rule_sets"]["value"] + line["credentials"]["in_settings"]["value"]:
+        if "project" in entry:
+            entry["project"] = "[omitted]"
+    assert product.validate_line(json.dumps(line)) == []
+    *parents, key = path.split(".")
+    node = line
+    for part in parents:
+        node = node[int(part)] if part.isdigit() else node[part]
+    node[int(key) if key.isdigit() else key] = "local:~/work/payments-api" if "rule_sets" in path else "~/work/x"
+    assert any("when project-paths is omitted" in problem for problem in product.validate_line(json.dumps(line)))
+
+
+# --- LEGACY_FORMS: accepted only until the readers and the writer move (owner, 2026-12-04).
+@pytest.mark.happy
+@pytest.mark.parametrize("included", [[], ["profile-names", "server-names"]])
+def test_validate_line_accepts_a_former_included_list_in_place_of_omitted(product: Product, included: list) -> None:
+    """A sorted list of former include names stands in for disclosure.omitted until the writer moves."""
+    line = spec.example(2)
+    line["disclosure"] = {"included": included, "source": "command-line" if included else "default"}
+    assert product.validate_line(json.dumps(line)) == []
+
+
+@pytest.mark.unhappy
+@pytest.mark.parametrize(
+    "included", [["server-names", "profile-names"], ["evidence"], ["host-name"], [1], ["a", "a"], "profile-names"]
+)
+def test_validate_line_reports_a_former_included_list_out_of_its_form(product: Product, included: object) -> None:
+    """A former list must be sorted former include names without repeats; the problem is named once."""
+    line = spec.example(2)
+    line["disclosure"] = {"included": included, "source": "command-line"}
+    problems = product.validate_line(json.dumps(line))
+    assert "disclosure.included: a sorted list of the former include names (LEGACY_FORMS)" in problems
+
+
+@pytest.mark.unhappy
+def test_validate_line_reports_a_line_with_neither_omitted_nor_a_former_included_list(product: Product) -> None:
+    """Every line carries disclosure.omitted."""
+    line = spec.example(2)
+    line["disclosure"] = {"source": "default"}
+    assert "disclosure.omitted: missing; every line carries it" in product.validate_line(json.dumps(line))
 
 
 @pytest.mark.happy
-def test_validate_line_accepts_a_server_name_the_registry_knows(product: Product) -> None:
-    """A name the caller says the registry knows passes under default disclosure."""
+@pytest.mark.parametrize("length", [121, 1024])
+def test_validate_line_accepts_a_path_up_to_the_path_cap(product: Product, length: int) -> None:
+    """A project path, a rule-set reference and an evidence file may run to 1,024 characters."""
     line = spec.example(1)
-    line["connections"]["tool_servers"]["value"][0]["name"] = "notes-server"
-    known = frozenset({"browser-driver", "notes-server"})
-    assert product.validate_line(json.dumps(line), known_server_names=known) == []
+    project = "~/" + "p" * (length - 2)
+    for instance in line["run"]["instances"]["value"]:
+        instance["project"] = project
+    line["permissions"]["agent"]["rule_sets"]["evidence"] = [{"file": "~/" + "e" * (length - 2), "line": 1}]
+    problems = product.validate_line(json.dumps(line))
+    assert not [problem for problem in problems if "longer than its cap" in problem]
 
 
 @pytest.mark.unhappy
-def test_validate_line_reports_example_1_browser_driver_when_the_registry_knows_no_names(product: Product) -> None:
-    """With no known names given, even Example 1's browser-driver is reported: the default is to know none."""
-    problems = product.validate_line(json.dumps(spec.example(1)), known_server_names=())
-    assert [p for p in problems if p.startswith("connections.tool_servers.value[].name:")]
+def test_validate_line_reports_a_path_past_the_path_cap(product: Product) -> None:
+    """Past 1,024 characters a path is over its cap."""
+    line = spec.example(1)
+    line["run"]["instances"]["value"][0]["project"] = "~/" + "p" * 1023
+    line["permissions"]["agent"]["rule_sets"]["evidence"] = [{"file": "~/" + "e" * 1023, "line": 1}]
+    problems = product.validate_line(json.dumps(line))
+    assert "run.instances.value[].project: longer than its cap" in problems
+    assert "permissions.agent.rule_sets.evidence[].file: longer than its cap" in problems
+
+
+@pytest.mark.happy
+def test_validate_line_accepts_scope_references_when_project_paths_are_omitted(product: Product) -> None:
+    """managed, user and user-local name no project, so they stand as written when project-paths is omitted."""
+    line = spec.example(1)
+    line["disclosure"]["omitted"] = ["evidence", "project-paths"]
+    for instance in line["run"]["instances"]["value"]:
+        instance["rule_sets"] = ["managed", "user", "user-local", "local:[omitted]"]
+    problems = product.validate_line(json.dumps(line))
+    assert not [problem for problem in problems if problem.startswith("run.instances.value[].rule_sets[]: [omitted]")]
+
+
+# --- possible_tools: the unlisted-tool sweep (owner, 2026-12-04).
+@pytest.mark.unhappy
+def test_validate_line_reports_a_possible_tool_signal_outside_its_vocabulary(product: Product) -> None:
+    """A possible tool's signal is one of the three the sweep has."""
+    line = spec.example(7)
+    line["possible_tools"]["value"][0]["signal"] = "rumour"
+    assert "possible_tools.value[].signal: not a value of the possible_tools.signal vocabulary" in (
+        product.validate_line(json.dumps(line))
+    )
+
+
+@pytest.mark.unhappy
+def test_validate_line_reports_a_possible_tool_name_written_although_unrecognised_names_are_omitted(
+    product: Product,
+) -> None:
+    """With unrecognised-names omitted, a possible tool's name is [omitted]."""
+    line = spec.example(7)
+    line["disclosure"]["omitted"] = ["unrecognised-names"]
+    message = "possible_tools.value[].name: [omitted] when unrecognised-names is omitted"
+    assert message in product.validate_line(json.dumps(line))
+    line["possible_tools"]["value"][0]["name"] = "[omitted]"
+    assert message not in product.validate_line(json.dumps(line))
+
+
+@pytest.mark.unhappy
+def test_validate_line_keeps_the_machine_names_on_the_scan_record_only() -> None:
+    """The computer name and local host name are machine identity: on an item line they are a problem."""
+    from vigil.record import validate_line
+
+    line = spec.example(1)
+    line["machine"] = {"computer_name": "Example Mac", "local_host_name": "Example-Mac"}
+    problems = validate_line(json.dumps(line))
+    assert "machine.computer_name: only on the scan record" in problems
+    assert "machine.local_host_name: only on the scan record" in problems
+
+
+# --- permissions.agent.sandbox_network (reviewer, 2026-12-06): whether the agent's sandbox lets commands reach the
+# network (Codex: sandbox_workspace_write.network_access, claims X5).
+@pytest.mark.happy
+@pytest.mark.parametrize("value", ["allowed", "blocked"])
+def test_validate_line_accepts_a_sandbox_network_answer(value: str) -> None:
+    from vigil.record import validate_line
+
+    line = spec.example(1)
+    line["permissions"]["agent"]["sandbox_network"] = {"value": value, "strength": "likely", "basis": ["settings-file"]}
+    assert validate_line(json.dumps(line)) == []
+
+
+@pytest.mark.unhappy
+def test_validate_line_rejects_a_sandbox_network_value_outside_its_vocabulary() -> None:
+    from vigil.record import validate_line
+
+    line = spec.example(1)
+    line["permissions"]["agent"]["sandbox_network"] = {
+        "value": "open",
+        "strength": "likely",
+        "basis": ["settings-file"],
+    }
+    assert any(p.startswith("permissions.agent.sandbox_network.value") for p in validate_line(json.dumps(line)))

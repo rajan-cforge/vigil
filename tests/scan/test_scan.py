@@ -16,7 +16,7 @@ import pytest
 
 from vigil import runstate, scan
 from vigil.discovery import Roots
-from vigil.record import validate_line
+from vigil.record import VOCABULARIES, validate_line
 from vigil.registry import KNOWN_AGENTS, REGISTRY_VERSION
 from vigil.runstate import ProcessInfo
 
@@ -132,8 +132,11 @@ def test_write_scan_names_the_registry_version_and_the_machine_facts(tmp_path: P
         "27.1",
         "arm64",
     )
-    assert set(first["scan_coverage"]["readers"]) == {"install-identity", "processes", "agent-settings"}
-    assert all(reader == {"state": "ran"} for reader in first["scan_coverage"]["readers"].values())
+    readers = {"install-identity", "processes", "agent-settings", "transcripts", "credentials-in-reach"}
+    readers |= {"machine-identity", "unlisted-sweep", "listening-sockets"}
+    assert set(first["scan_coverage"]["readers"]) == readers
+    states = {name: reader for name, reader in first["scan_coverage"]["readers"].items() if name != "machine-identity"}
+    assert all(reader == {"state": "ran"} for reader in states.values())
 
 
 @pytest.mark.happy
@@ -181,7 +184,7 @@ def test_write_scan_writes_an_always_written_field_no_reader_supplies_as_unknown
     """A field the record always carries, and no reader yet produces, is unknown with reason no-reader."""
     machine, _program = _plant(tmp_path)
     item = _item(_scan(tmp_path, machine), "claude-code")
-    for path in ("install.state", "install.identifier", "exposure.listening", "credentials.in_reach", "run.instances"):
+    for path in ("install.state", "install.identifier", "run.instances"):
         node = item
         for key in path.split("."):
             node = node[key]
@@ -346,17 +349,34 @@ def test_write_scan_refuses_or_records_a_caller_input_of_the_wrong_type(
 def test_write_scan_repeats_no_path_name_or_rule_from_the_machine(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """The home folder's name, project folder names and rule text appear nowhere in the file or on the screen."""
-    machine, _program = _plant(tmp_path, [f"Bash({MARKER} *)", f"Read(~/{MARKER}/**)"])
+    """Project paths, evidence and rule shapes are on by default (owner, 2026-12-04), so the names are checked with
+    the --omit names that leave them out: then the home folder's name, project folder names and rule programs appear
+    nowhere. Rule text and credential values appear nowhere at any setting, the defaults included."""
+    rule_text, secret = "zq-rule-text-marker", "zq-credential-value-marker"
+    machine, _program = _plant(tmp_path, [f"Bash({MARKER} *)", f"Bash(npm run {rule_text})"])
+    home = machine["roots"].home
+    settings = json.loads((home / ".claude" / "settings.json").read_text(encoding="utf-8"))
+    settings["env"] = {"EXAMPLE_API_TOKEN": secret}
+    (home / ".claude" / "settings.json").write_text(json.dumps(settings), encoding="utf-8")
+    (home / ".aws").mkdir()
+    (home / ".aws" / "credentials").write_text(
+        f"[example]\naws_access_key_id = {'AKIA' + 'EXAMPLE0' * 2}\naws_secret_access_key = {secret}\n",
+        encoding="utf-8",
+    )
     project = tmp_path / f"project-{MARKER}"
     (project / ".claude").mkdir(parents=True)
     (project / ".claude" / "settings.json").write_text('{"permissions": {"allow": ["Bash(npm *)"]}}', encoding="utf-8")
     machine["project_dirs"] = [project]
-    out = tmp_path / "out"
-    out.mkdir()
-    path = scan.write_scan(machine, out)
-    seen = capsys.readouterr()
-    assert MARKER not in path.read_text(encoding="utf-8") + seen.out + seen.err + path.name
+    every = list(VOCABULARIES["disclosure.omitted"])
+    for index, omit in enumerate(([], ["project-paths", "rule-shapes"], every)):
+        out = tmp_path / f"out-{index}"
+        out.mkdir()
+        path = scan.write_scan(machine, out, omit=omit)
+        seen = capsys.readouterr()
+        text = path.read_text(encoding="utf-8") + seen.out + seen.err + path.name
+        assert rule_text not in text and secret not in text, omit
+        if omit:
+            assert MARKER not in text, omit
 
 
 @pytest.mark.unhappy
@@ -507,3 +527,147 @@ def test_write_scan_opens_no_managed_file_when_no_managed_path_is_supplied(tmp_p
     agent = _item(_scan(tmp_path, machine), "claude-code")["permissions"]["agent"]
     assert agent["widest_configured"]["value"] != "unrestricted-shell"
     assert all(rule_set["scope"] != "managed" for rule_set in agent["rule_sets"]["value"])
+
+
+# --- Machine identity in the scan record (owner, 2026-12-04).
+@pytest.mark.happy
+def test_write_scan_writes_machine_identity_and_its_reader_ran(tmp_path: Path) -> None:
+    """Serial number, host name and account name reach the scan record; the machine-identity reader ran."""
+    machine, _program = _plant(tmp_path)
+    machine.update(serial_number="EXAMPLE0001", host_name="example-mac", account_name="example-user")
+    machine.update(computer_name="Example Mac", local_host_name="Example-Mac")
+    first = _scan(tmp_path, machine)[0]
+    assert first["machine"]["serial_number"] == "EXAMPLE0001" and first["machine"]["host_name"] == "example-mac"
+    assert first["machine"]["computer_name"] == "Example Mac" and first["machine"]["local_host_name"] == "Example-Mac"
+    assert first["scan"]["account_name"] == "example-user"
+    assert first["scan_coverage"]["readers"]["machine-identity"] == {"state": "ran"}
+
+
+@pytest.mark.unhappy
+@pytest.mark.parametrize("missing", ["serial_number", "host_name", "account_name", "computer_name", "local_host_name"])
+def test_write_scan_records_machine_identity_it_could_not_read(tmp_path: Path, missing: str) -> None:
+    """A piece of identity that could not be read is left out and the machine-identity reader is failed."""
+    machine, _program = _plant(tmp_path)
+    machine.update(serial_number="EXAMPLE0001", host_name="example-mac", account_name="example-user")
+    machine.update(computer_name="Example Mac", local_host_name="Example-Mac")
+    machine[missing] = None
+    first = _scan(tmp_path, machine)[0]
+    assert first["scan_coverage"]["readers"]["machine-identity"] == {"state": "failed", "reason": "unreadable"}
+
+
+# --- Project folders: found by the scan from Claude Code's project store when the caller gives none (PR #66).
+def _record_project(home: Path, project: Path) -> None:
+    name = "".join(char if char.isascii() and char.isalnum() else "-" for char in str(project))
+    (home / ".claude" / "projects" / name).mkdir(parents=True)
+
+
+def _with_project(tmp_path: Path, where: Path | None = None) -> tuple[dict, Path]:
+    machine, _program = _plant(tmp_path)
+    del machine["project_dirs"]
+    home = machine["roots"].home
+    project = where or home / "work" / "payments"
+    (project / ".claude").mkdir(parents=True)
+    (project / ".claude" / "settings.json").write_text(
+        json.dumps({"permissions": {"allow": ["Bash(npm *)"]}}), encoding="utf-8"
+    )
+    _record_project(home, project)
+    return machine, project
+
+
+@pytest.mark.happy
+def test_write_scan_finds_the_project_folders_when_the_caller_gives_none(tmp_path: Path) -> None:
+    """A project in Claude Code's store is found, its rules read, and project discovery is recorded as ran."""
+    machine, _project = _with_project(tmp_path)
+    lines = _scan(tmp_path, machine)
+    agent = _item(lines, "claude-code")["permissions"]["agent"]
+    assert agent["projects"]["value"] == {"known": 1, "read": 1}
+    assert agent["projects"]["coverage"] == "complete"
+    assert {entry["scope"] for entry in agent["rule_sets"]["value"]} >= {"project"}
+    assert lines[0]["scan_coverage"]["readers"]["project-discovery"] == {"state": "ran"}
+
+
+@pytest.mark.unhappy
+def test_write_scan_keeps_the_gaps_project_discovery_found(tmp_path: Path) -> None:
+    """A recorded project outside the home folder is a gap: every answer that reads projects is partial, with it."""
+    machine, _project = _with_project(tmp_path)
+    _record_project(machine["roots"].home, tmp_path / "elsewhere")
+    lines = _scan(tmp_path, machine)
+    assert all(validate_line(json.dumps(line)) == [] for line in lines)
+    agent = _item(lines, "claude-code")["permissions"]["agent"]
+    for field in ("projects", "rule_sets", "widest_configured"):
+        assert agent[field]["coverage"] == "partial", field
+        assert "cannot-be-known-from-disk" in agent[field]["missing"], field
+    assert agent["projects"]["value"] == {"known": 1, "read": 1}
+
+
+@pytest.mark.unhappy
+def test_write_scan_records_project_discovery_that_raises_and_goes_on(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Discovery that raises is a failed reader; the projects answer says they could not be read, never none."""
+
+    def broken(*_args: object) -> None:
+        raise OSError("zq")
+
+    monkeypatch.setattr(scan, "discover_claude_projects", broken)
+    machine, _project = _with_project(tmp_path)
+    lines = _scan(tmp_path, machine)
+    assert lines[0]["scan_coverage"]["readers"]["project-discovery"] == {"state": "failed", "reason": "unreadable"}
+    projects = _item(lines, "claude-code")["permissions"]["agent"]["projects"]
+    assert projects["coverage"] == "partial" and projects["missing"] == ["unreadable"]
+
+
+# --- Owner's ruling, 2026-12-04: the install-wide widest_in_force, from defaultMode in the order of claims R2.
+@pytest.mark.happy
+def test_write_scan_writes_the_install_wide_widest_in_force(tmp_path: Path) -> None:
+    """A bypass default mode in the user's settings puts bypass in force; launch flags unread leave it likely."""
+    machine, _program = _plant(tmp_path, mode="bypassPermissions")
+    widest = _item(_scan(tmp_path, machine), "claude-code")["permissions"]["agent"]["widest_in_force"]
+    assert widest["value"] == "bypass-mode" and widest["strength"] == "likely"
+    assert widest["coverage"] == "partial" and "not-looked-at" in widest["missing"]
+
+
+@pytest.mark.unhappy
+def test_write_scan_writes_widest_in_force_unknown_when_the_settings_fail(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Settings that cannot be read leave the install-wide answer unknown, never narrow."""
+
+    def broken(**_options: object) -> None:
+        raise OSError("zq")
+
+    monkeypatch.setattr(scan, "read_claude_code_rules", broken)
+    machine, _program = _plant(tmp_path)
+    widest = _item(_scan(tmp_path, machine), "claude-code")["permissions"]["agent"]["widest_in_force"]
+    assert widest == {"value": None, "strength": "unknown", "reason": "unreadable"}
+
+
+# --- Antigravity's request: the always-written last-active field is run.last_active_at (record format, UTC).
+@pytest.mark.happy
+def test_write_scan_always_writes_the_last_active_time_not_the_date(tmp_path: Path) -> None:
+    """Every agent record carries run.last_active_at; the scan no longer adds the older date-only field itself."""
+    assert "run.last_active_at" in scan.ALWAYS_WRITTEN_AGENT
+    assert "run.last_active_on" not in scan.ALWAYS_WRITTEN_AGENT
+    machine, _program = _plant(tmp_path)
+    assert "last_active_at" in _item(_scan(tmp_path, machine), "claude-code")["run"]
+
+
+@pytest.mark.happy
+def test_write_scan_takes_claude_codes_documented_default_mode_when_none_is_set(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Claude Code from v2.1.283 starts in auto when no settings file sets a mode (claims R2, R3): the answer is
+    auto-mode (owner, 2026-12-05), whatever the rules allow, a Bash(*) rule included. Discovery supplies the version."""
+    import dataclasses
+
+    real = scan.discover
+
+    def versioned(*args: object, **kwargs: object) -> tuple:
+        found = real(*args, **kwargs)
+        return tuple(dataclasses.replace(a, version="2.1.290") if a.id == "claude-code" else a for a in found)
+
+    monkeypatch.setattr(scan, "discover", versioned)
+    machine, _program = _plant(tmp_path, ["Bash(*)", "Bash(git status)"])
+    agent = _item(_scan(tmp_path, machine), "claude-code")["permissions"]["agent"]
+    assert agent["widest_configured"]["value"] == "unrestricted-shell"
+    assert agent["widest_in_force"]["value"] == "auto-mode"

@@ -19,7 +19,6 @@ HEX16 = re.compile(r"^[0-9a-f]{16}$")
 UUID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$")
 UTC_SECOND = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$")
 DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
-TIME_OF_DAY = re.compile(r"\d{1,2}:\d{2}")
 CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f]")
 PROGRAM = re.compile(r"^[A-Za-z0-9._+-]{1,40}$")
 OTHER_PROGRAM = "[other]"
@@ -37,10 +36,10 @@ FIELD_VOCABULARY: Mapping[str, str] = {
     "machine.os": "machine.os",
     "machine.arch": "machine.arch",
     "disclosure.source": "disclosure.source",
-    "disclosure.included[]": "disclosure.included",
     "disclosure.omitted[]": "disclosure.omitted",
     "context.run_as": "context.run_as",
     "install.kind.value": "install.kind",
+    "possible_tools.value[].signal": "possible_tools.signal",
     "install.state.value": "install.state",
     "install.source.value": "install.source",
     "install.signature.value": "install.signature",
@@ -52,6 +51,7 @@ FIELD_VOCABULARY: Mapping[str, str] = {
     "permissions.agent.starting_mode.value": "starting_mode",
     "permissions.agent.starting_mode.determined_by": "determined_by",
     "permissions.agent.sandbox.value": "permissions.agent.sandbox",
+    "permissions.agent.sandbox_network.value": "permissions.agent.sandbox_network",
     "permissions.agent.widest_configured.value": "widest_configured",
     "permissions.agent.rule_sets.value[].scope": "rule scope",
     "permissions.agent.rule_sets.value[].default_mode": "rule-set default_mode",
@@ -128,14 +128,23 @@ ENVELOPE = frozenset({"format", "record_type", "observed_at", "scan", "machine",
 
 # The one answer that is not composite and still always carries coverage ("Composite answers").
 ALWAYS_COVERED = "permissions.agent.widest_configured"
-REPLACEMENT_NAME = re.compile(r"^(user|plugin)-defined-[1-9][0-9]*$")
 
 READER_REASON = re.compile(r"^scan_coverage\.readers\.[^.\[\]]+\.reason$")
 SHAPE_KEYS = frozenset({"list", "tool", "program", "wide", "count"})
 TOOL_SERVER = "tool-server"
 
-DATE_PATHS = frozenset({"run.instances.value[].started_on", "run.last_active_on.value", "run.last_opened_on.value"})
-TIME_PATHS = frozenset({"observed_at"})
+DATE_PATHS = frozenset({"run.instances.value[].started_on", "run.last_opened_on.value"})
+TIME_PATHS = frozenset(
+    {"run.last_active_at.value", "credentials.used.value[].first_used_at", "credentials.used.value[].last_used_at"}
+)
+PATH_PATHS = frozenset(
+    {
+        "run.instances.value[].project",
+        "run.instances.value[].rule_sets[]",
+        "permissions.agent.rule_sets.value[].project",
+        "credentials.in_settings.value[].project",
+    }
+)
 DERIVED_ID_PATHS = frozenset({"context.user_uid", "run.instances.value[].instance_uid"})
 NOT_GROUPS = frozenset({"narrow", "ungrouped"})
 
@@ -205,13 +214,10 @@ def vocabulary_problems(line: dict) -> list[str]:
         if value is not None and value not in lists[row]
     ]
     shapes = {row: re.compile(pattern) for row, pattern in spec.patterns().items()}
-    paths_shown = "project-paths" in (dig(line, "disclosure.included") or [])
     for path, node in walk(line):
         if node == "not-applicable":
             problems.append(f"{path}: 'not-applicable' is written; a field that does not apply is left out")
         row = PATTERN_FIELDS.get(path)
-        if row == spec.PROJECT_ROW and paths_shown:
-            continue
         if row == spec.POWERS_ROW and node == "other":
             continue
         if node is None and _is_unknown_answer_value(line, path):
@@ -305,7 +311,7 @@ def group_counts(line: dict, references: list | None) -> tuple[dict[str, int], i
     total = 0
     for rule_set in dig(line, "permissions.agent.rule_sets.value") or []:
         project = rule_set.get("project")
-        name = f"{project}/{rule_set.get('scope')}" if project else rule_set.get("scope")
+        name = f"{rule_set.get('scope')}:{project}" if project else rule_set.get("scope")
         if references is not None and name not in references:
             continue
         total += rule_set.get("allow", 0)
@@ -359,7 +365,13 @@ def _instance_problems(line: dict, instance: dict) -> list[str]:
     if dropped["low"] != dropped["high"] and force.get("strength") != "likely":
         problems.append(f"{path}.widest_in_force: must be likely when the dropped range is uncertain")
     certain = spec.dropped_groups().get(mode["value"], ((), ()))[0]
-    if force.get("value") != widest(spec.vocabularies()["widest_in_force"], counts, total, certain):
+    # Owner, 2026-12-05: in auto a vendor classifier decides, not the rules, so the value is auto-mode.
+    expected = (
+        "auto-mode"
+        if mode.get("value") == "auto"
+        else widest(spec.vocabularies()["widest_in_force"], counts, total, certain)
+    )
+    if force.get("value") != expected:
         problems.append(f"{path}.widest_in_force: not the widest group that may still be in force")
     return problems
 
@@ -393,10 +405,6 @@ def _roll_up_problems(line: dict) -> list[str]:
         highest = max(versions, key=version_key)
         if compare_versions(str(dig(line, "ai_agent.version")), highest) != 0:
             problems.append("ai_agent.version: not the highest version in install.versions_on_disk")
-    for server in dig(line, "connections.tool_servers.value") or []:
-        replaced = REPLACEMENT_NAME.match(str(server.get("name")))
-        if replaced and (replaced.group(1) == "plugin") != (server.get("source") == "plugin"):
-            problems.append("connections.tool_servers.value[].name: plugin-defined names are for plugin servers only")
     return problems
 
 
@@ -406,7 +414,7 @@ def _rule_set_problems(line: dict) -> list[str]:
     known = set()
     for rule_set in dig(line, "permissions.agent.rule_sets.value") or []:
         project = rule_set.get("project")
-        known.add(f"{project}/{rule_set.get('scope')}" if project else rule_set.get("scope"))
+        known.add(f"{rule_set.get('scope')}:{project}" if project else rule_set.get("scope"))
         if sum(rule_set.get("groups", {}).values()) != rule_set.get("allow"):
             problems.append("permissions.agent.rule_sets.value[].groups: counts do not add up to the allow count")
     for instance in dig(line, "run.instances.value") or []:
@@ -421,9 +429,9 @@ def _common_field_problems(line: dict) -> list[str]:
         problems.append("format: not the version 1.0 format string")
     if not UTC_SECOND.match(str(line.get("observed_at"))):
         problems.append("observed_at: not a UTC time to the second")
-    included = dig(line, "disclosure.included")
-    if not isinstance(included, list) or included != sorted(included):
-        problems.append("disclosure.included: must be a sorted list")
+    omitted = dig(line, "disclosure.omitted")
+    if not isinstance(omitted, list) or omitted != sorted(omitted):
+        problems.append("disclosure.omitted: must be a sorted list")
     if dig(line, "disclosure.source") is None or dig(line, "context.run_as") is None:
         problems.append("disclosure.source and context.run_as: both are required")
     if not UUID.match(str(dig(line, "scan.uid"))):
@@ -617,24 +625,26 @@ def limit_problems(line: dict) -> list[str]:
             continue
         if CONTROL.search(node):
             problems.append(f"{path}: contains a control character")
-        if len(node) > caps["tier_reason" if path == "tier_reason" else "string"]:
+        is_path = path in PATH_PATHS or path.endswith(".file")
+        cap = "tier_reason" if path == "tier_reason" else "path" if is_path else "string"
+        if len(node) > caps[cap]:
             problems.append(f"{path}: longer than its cap")
         if path in DATE_PATHS and not DATE.match(node):
             problems.append(f"{path}: not a date")
-        if path not in TIME_PATHS and TIME_OF_DAY.search(node):
-            problems.append(f"{path}: looks like a time of day; the record carries dates only")
+        if path in TIME_PATHS and not UTC_SECOND.match(node):
+            problems.append(f"{path}: not a UTC time to the second")
     return problems
 
 
 def disclosure_problems(line: dict) -> list[str]:
-    """Return a problem for each reduced-shape field present although its ``--include`` name is not in force."""
-    included = dig(line, "disclosure.included") or []
+    """Return a problem for each reduced-shape field present although its ``--omit`` name is in force."""
+    omitted = dig(line, "disclosure.omitted") or []
     problems: list[str] = []
     for path, _node in walk(line):
-        if path.endswith(".rule_shapes") and "rule-shapes" not in included:
-            problems.append(f"{path}: present although rule-shapes is not included")
-        if path == "connections.tool_servers.value[].program" and "server-programs" not in included:
-            problems.append(f"{path}: present although server-programs is not included")
+        if path.endswith(".rule_shapes") and "rule-shapes" in omitted:
+            problems.append(f"{path}: present although rule-shapes is omitted")
+        if path == "connections.tool_servers.value[].program" and "server-programs" in omitted:
+            problems.append(f"{path}: present although server-programs is omitted")
     return problems
 
 

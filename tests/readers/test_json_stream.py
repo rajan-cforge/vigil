@@ -529,7 +529,7 @@ def test_read_jsonl_file_recovering_and_skip_to_newline_enforce_cap_and_types(tm
 
 
 @pytest.mark.happy
-def test_JsonStream_match_string_prefixes_hash_string_and_read_iso_date() -> None:
+def test_JsonStream_match_string_prefixes_hash_string_and_read_iso_date_and_read_iso_timestamp() -> None:
     prefixes = ("mcp__",)
     exact = ("Bash", "mcp__exact")
     s1 = JsonStream(io.BytesIO(b'"mcp__secret_srv__secret_tool"'))
@@ -558,13 +558,28 @@ def test_JsonStream_match_string_prefixes_hash_string_and_read_iso_date() -> Non
         assert s.read_iso_date() == expected
         s.finish()
 
+    ts_cases = [
+        (b'"2026-12-04T18:10:00Z"', "2026-12-04T18:10:00Z"),
+        (b'"2026-12-04T18:10:00.123456Z"', "2026-12-04T18:10:00Z"),
+        (b'"2026-12-03t23:30:00-08:00"', "2026-12-04T07:30:00Z"),
+        (b'"2026-12-03 01:00:00+09:00"', "2026-12-02T16:00:00Z"),
+        (b'"2026-12-03T00:00:00z"', "2026-12-03T00:00:00Z"),
+        (b'"2026-12-03T00:00:00.5+00:00"', "2026-12-03T00:00:00Z"),
+    ]
+    for raw, expected in ts_cases:
+        s = JsonStream(io.BytesIO(raw))
+        assert s.read_iso_timestamp() == expected
+        s.finish()
+
 
 @pytest.mark.unhappy
-def test_JsonStream_hash_string_and_read_iso_date_errors() -> None:
+def test_JsonStream_hash_string_and_read_iso_date_and_read_iso_timestamp_errors() -> None:
     with pytest.raises(BadJson):
         JsonStream(io.BytesIO(b"123")).hash_string()
     with pytest.raises(BadJson):
         JsonStream(io.BytesIO(b"123")).read_iso_date()
+    with pytest.raises(BadJson):
+        JsonStream(io.BytesIO(b"123")).read_iso_timestamp()
     with pytest.raises(BadJson):
         JsonStream(io.BytesIO(b'"mcp__\xff"')).match_string((), prefixes=("mcp__",))
 
@@ -592,6 +607,9 @@ def test_JsonStream_hash_string_and_read_iso_date_errors() -> None:
         s = JsonStream(io.BytesIO(raw))
         assert s.read_iso_date() is None
         s.finish()
+        s2 = JsonStream(io.BytesIO(raw))
+        assert s2.read_iso_timestamp() is None
+        s2.finish()
 
 
 @pytest.mark.happy
@@ -664,3 +682,36 @@ def test_JsonStream_match_command_programs_and_match_path_markers_errors() -> No
         JsonStream(io.BytesIO(b"123")).match_path_markers((".aws",))
     with pytest.raises(BadJson):
         JsonStream(io.BytesIO(b'"/.aws/\xff"')).match_path_markers((".aws",))
+
+
+# --- Keys kept as names (Claude Code tool-server names, owner 2026-12-04): capped, never more than the limit kept.
+@pytest.mark.happy
+def test_capture_string_keeps_a_string_within_the_limit() -> None:
+    stream = JsonStream(io.BytesIO(b'"notes-1"'))
+    assert stream.capture_string(7) == "notes-1"
+
+
+@pytest.mark.unhappy
+def test_capture_string_returns_none_for_a_longer_string_and_refuses_a_non_string() -> None:
+    assert JsonStream(io.BytesIO(b'"notes-12"')).capture_string(7) is None
+    with pytest.raises(BadJson):
+        JsonStream(io.BytesIO(b"7")).capture_string(7)
+
+
+@pytest.mark.happy
+def test_scan_named_object_gives_each_key_its_name_or_none() -> None:
+    stream = JsonStream(io.BytesIO(b'{"a": 1, "too-long-name": 2}'))
+    seen: list[object] = []
+    stream.scan_named_object(5, lambda name, line: (seen.append((name, line)), stream.skip_value(1)))
+    assert seen == [("a", 1), (None, 1)]
+    empty = JsonStream(io.BytesIO(b"{}"))
+    empty.scan_named_object(5, lambda name, line: seen.append(name))
+    assert len(seen) == 2
+
+
+@pytest.mark.unhappy
+@pytest.mark.parametrize("raw", [b"[]", b'{"a" 1}', b'{"a": 1 "b": 2}'])
+def test_scan_named_object_refuses_what_is_not_an_object(raw: bytes) -> None:
+    stream = JsonStream(io.BytesIO(raw))
+    with pytest.raises(BadJson):
+        stream.scan_named_object(5, lambda name, line: stream.skip_value(1))

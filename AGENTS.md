@@ -17,11 +17,15 @@ Full text: `docs/product-definition.md`. Record: `docs/record-format.md`. Claims
 
 ## Invariants (full text: `docs/invariants.md`)
 
-- **INV-A. No credential value, ever.** Not read, stored, logged, displayed or printed, in
-  the product and in your own session output. Command lines and permission-rule text count
-  as credential-bearing: never print them, not even a first word. Inspect real files only
-  with scripts that report file, line, variable name, kind and counts. Masking is not a
-  safeguard. Fixtures use the shapes seen in evidence with invented values, never real ones.
+- **INV-A. No credential value leaves the parser** (owner, 2026-12-04). The product may parse
+  files in memory with ordinary parsers. No credential value is stored, logged, displayed,
+  written to the record or report, or put in an error message or traceback: only names,
+  kinds, counts, paths and protection states leave a reader. Command lines and
+  permission-rule text count as credential-bearing: only their reduced shape leaves. Masking
+  is not a safeguard. For agents working on Vigil the old rule stands: never read a real
+  credential value into your own session, because your session goes to your vendor. Inspect
+  real files only with scripts that report file, line, variable name, kind and counts.
+  Fixtures use the shapes seen in evidence with invented values, never real ones.
 - **INV-B. The reports cannot execute data.** Text from a machine or a record is placed as
   text only: no `innerHTML`, no `eval`, no inline handlers.
 - **INV-C. Tri-state everywhere.** Yes, no or unknown, and unknown carries its reason.
@@ -81,12 +85,23 @@ tests/<package>/   mirrors src/vigil/<package>/
 
 | Owner | Owns (code and its tests) |
 | --- | --- |
-| Claude | `src/vigil/registry/`, `src/vigil/record/` (writer and validator, with the reader), `src/vigil/scan/`, `tests/scan/`, `src/vigil/report/`, `tests/report/`, `tests/__init__.py` (empty; no other agent adds it) |
-| Codex | `src/vigil/runstate/`, `src/vigil/discovery/`, `src/vigil/readers/credentials/`, `src/vigil/readers/codex/`, `src/vigil/readers/_toml_stream.py` |
-| Antigravity | `tools/`, `.github/workflows/ci.yml`, `src/vigil/readers/` except `src/vigil/readers/credentials/`, `src/vigil/readers/codex/` and `src/vigil/readers/_toml_stream.py` |
+| Claude | `src/vigil/registry/`, `src/vigil/record/` (writer and validator, with the reader), `src/vigil/scan/` except `_readers.py`, `tests/scan/`, `src/vigil/report/`, `tests/report/`, `tests/__init__.py` (empty; no other agent adds it) |
+| Codex | `src/vigil/runstate/`, `src/vigil/discovery/` (including project discovery), `src/vigil/readers/credentials/`, `src/vigil/readers/codex/`, `src/vigil/readers/_toml_stream.py`, `src/vigil/readers/_common.py` |
+| Antigravity | `tools/`, `.github/workflows/ci.yml`, `src/vigil/scan/_readers.py` (wiring readers into the scan), `src/vigil/readers/` except `src/vigil/readers/credentials/`, `src/vigil/readers/codex/`, `src/vigil/readers/_toml_stream.py` and `src/vigil/readers/_common.py` |
 | The owner | Everything else: `AGENTS.md`, `CLAUDE.md`, `docs/`, `pyproject.toml`, `requirements-dev.*`, `CODEOWNERS`, `.github/review-gate/` |
 
 An agent edits only what it owns. A needed change elsewhere goes in its report as a request.
+
+### Shared helpers
+
+- Before writing a helper, search `src/vigil` for one that already does the job, and import
+  it where the import boundaries allow. Ownership limits who edits a file, not who imports it.
+- Helpers used by more than one reader live in `src/vigil/readers/_common.py`. Helpers that
+  `record` and `report` share live in `src/vigil/record/`.
+- If the helper you need must move or change, and you do not own its file, ask for it in your
+  report. Do not copy it.
+- A copied function is a review finding. The one intended copy is the secret test in
+  `src/vigil/record/identifiers.py`: the validator must not trust the reader.
 
 ## Tests
 
@@ -104,8 +119,10 @@ An agent edits only what it owns. A needed change elsewhere goes in its report a
   - 100% branch coverage for every module under `vigil.readers`, unless it is exempted by
     name with a reason.
 - Mutation testing with mutmut. Mutation score at least 80%, applied separately to
-  `vigil.record`, to `vigil.runstate`, and to each module under `vigil.readers`; every
-  surviving mutant is listed in the pull request with a reason.
+  `vigil.record`, to `vigil.runstate`, and to each module under `vigil.readers`. Agents do
+  not run it per branch (owner, 2026-12-04). The reviewer runs it after each merge batch; a
+  module below 80% gets a follow-up branch from its owner, and every module meets 80%
+  before a release.
 - Tests never touch the real home directory, real settings, real processes' command lines
   or the network. Machine state comes in as fixtures.
 - Report pass and fail counts as your own run, and say whether anyone reran them.
@@ -130,6 +147,11 @@ each shown by tests. The diff file lists those tests under the number of the che
    exception text contains a path, file name, key, name or value read from the machine, unless the
    record format allows that field and the disclosure setting turns it on.
 
+Review depth follows risk (owner, 2026-12-04). Code that opens files, transcripts or process
+data, or decides what leaves the machine (`vigil.readers`, `vigil.discovery`, `vigil.runstate`,
+`vigil.record`), is read line by line for INV-A. Everything else passes on green CI and on correct
+headline answers in the latest record from the owner's Mac.
+
 A review finding is P1 or P2 only when the branch breaks one of these three checks, or gets a
 headline answer wrong: a wider permission reported as narrower, a credential in reach left out, or
 a mode misread. Everything else, such as which group a narrow rule falls in or a rule-set count
@@ -138,12 +160,18 @@ when it is cheap. Group counts in `permissions.agent.rule_sets[].groups` are bes
 
 ## Pull requests and branches
 
-- At most 400 changed lines outside `tests/` and the lock file; documents count. Size
-  exceptions are not supported yet: a change over 400 lines outside tests is split.
+- At most 800 changed lines outside `tests/` and the lock file; documents count. Size
+  exceptions are not supported yet: a change over 800 lines outside tests is split. Do not
+  stack branches when one branch fits.
 - One worktree per agent, under `~/Projects/vigil-wt/<agent>`, on its own branch. Work only
   there.
-- No agent pushes, merges, opens a pull request, or edits another agent's files. No agent
-  changes git configuration, repository settings, rulesets, secrets or variables.
+- When a branch is ready for review, its author pushes that branch and opens a pull request
+  against `main` (owner, 2026-12-04). CI runs on it. No agent merges, pushes to `main`,
+  force-pushes a reviewed commit, or edits another agent's files. A fix after review is a new
+  commit on the same branch, posted on the board again. No agent changes git configuration,
+  repository settings, rulesets, secrets or variables.
+- The owner merges a pull request only when the board shows it reviewed at its current head
+  commit and CI is green. GitHub's auto-merge may be used for that.
 - Run `git branch --show-current` before every commit. Commits carry no AI attribution
   trailers.
 - Code ported from the earlier repository is read line by line, cut to what the scan

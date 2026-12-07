@@ -18,8 +18,20 @@ DROPPED: Mapping[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
 """Per starting mode that sets rules aside: the groups set aside for certain, and those perhaps set aside."""
 WITHOUT_RANGE = ("bypass",)
 """Starting modes whose row says the dropped range does not arise."""
+DOCUMENTED_DEFAULT_MODES: Mapping[str, tuple[str, tuple[int, int, int], bool]] = {
+    "claude-code": ("auto", (2, 1, 283), False),
+    "antigravity-cli": ("auto", (1, 5, 7), True),
+}
+"""Per registry id, the starting mode the vendor documents when no settings file sets one, and the first version it
+holds for: Claude Code, claims R2 step 3 and R3; Antigravity CLI, claims AG3. Before that version, or for a product
+not listed, the default is not settled (R3: it depends on the plan), so nothing is set aside. The last item says
+whether the default holds when the version is not known: for Antigravity CLI it does (owner, 2026-12-05)."""
+PRECEDENCE = ("managed", "local", "project", "user-local", "user")
+_MODE_VALUES = {"bypass": "bypass-mode", "auto": "auto-mode"}
+"""Install-wide modes whose in-force value no rule can widen."""
+_PROMPT_FREE = ("auto", "bypass")
+"""Settings scopes, highest first (claims K1): the first default mode set among them is the starting mode."""
 
-_REPLACEMENT = re.compile(r"(user|plugin)-defined-[1-9][0-9]*")
 _PROGRAM = re.compile(r"[A-Za-z0-9._+-]{1,40}")
 _SHAPE_REQUIRED = frozenset({"list", "tool", "wide", "count"})
 _SHAPE_ALLOWED = _SHAPE_REQUIRED | {"program"}
@@ -61,18 +73,22 @@ def _rank(strength: object) -> int:
     return order.index(strength) if isinstance(strength, str) and strength in order else len(order)
 
 
-def _set_name(rule_set: dict) -> str:
-    project = rule_set.get("project")
-    return f"{project}/{rule_set.get('scope')}" if project else str(rule_set.get("scope"))
+def _set_names(rule_set: dict) -> set[str]:
+    """A rule set's reference, scope:path; and, until the readers move to paths, p<N>/scope (LEGACY_FORMS)."""
+    project, scope = rule_set.get("project"), rule_set.get("scope")
+    return {f"{scope}:{project}", f"{project}/{scope}"} if project else {str(scope)}
 
 
 def _group_counts(line: dict, references: object) -> tuple[dict[str, int], int]:
+    names = {name for name in references if isinstance(name, str)} if isinstance(references, list) else None
+    sets = _maps(_dig(line, "permissions.agent.rule_sets.value"))
+    return _counts([rule_set for rule_set in sets if names is None or _set_names(rule_set) & names])
+
+
+def _counts(sets: list[dict]) -> tuple[dict[str, int], int]:
     counts: dict[str, int] = {}
     total = 0
-    names = references if isinstance(references, list) else None
-    for rule_set in _maps(_dig(line, "permissions.agent.rule_sets.value")):
-        if names is not None and _set_name(rule_set) not in names:
-            continue
+    for rule_set in sets:
         total += _count(rule_set.get("allow"))
         groups = rule_set.get("groups")
         for group, count in (groups if isinstance(groups, dict) else {}).items():
@@ -85,6 +101,129 @@ def _widest(order: tuple[str, ...], counts: Mapping[str, int], total: int, set_a
         if counts.get(group, 0) > 0 and group not in set_aside:
             return group
     return "narrow-rules-only" if total > 0 else "no-allow-rules"
+
+
+def documented_default_mode(agent_id: object, version: object) -> str | None:
+    """The vendor's documented starting mode for a product and version when no settings file sets one, or None."""
+    found = DOCUMENTED_DEFAULT_MODES.get(agent_id) if isinstance(agent_id, str) else None
+    parts = re.match(r"(\d+)\.(\d+)\.(\d+)", version) if isinstance(version, str) else None
+    if found is None:
+        return None
+    if parts is None:
+        return found[0] if found[2] and version is None else None
+    return found[0] if tuple(int(part) for part in parts.groups()) >= found[1] else None
+
+
+def _version(version: object) -> tuple[int, ...] | None:
+    parts = re.match(r"(\d+)\.(\d+)\.(\d+)", version) if isinstance(version, str) else None
+    return tuple(int(part) for part in parts.groups()) if parts else None
+
+
+def _project_modes_ignored(agent_id: object, version: object) -> bool:
+    """Claims R6: from Claude Code v2.1.257, auto and bypassPermissions in project or local settings do not take
+    effect; the entry is skipped and the next scope decides. Before that version, or with none known, they count."""
+    found = _version(version)
+    return agent_id == "claude-code" and found is not None and found >= (2, 1, 257)
+
+
+def _context_widest(sets: list[dict], default: str | None, ignored: bool = False, drops: bool = True) -> str:
+    """The widest group in force in one context: the first mode set in settings precedence decides (claims K1, R2)."""
+    modes = [
+        rule_set.get("default_mode")
+        for scope in PRECEDENCE
+        for rule_set in sets
+        if rule_set.get("scope") == scope
+        # An ignored project or local mode is skipped, so the next scope decides (claims R6: "in user or managed
+        # settings instead").
+        and not (ignored and scope in ("project", "local") and rule_set.get("default_mode") in _PROMPT_FREE)
+    ]
+    mode = next((m for m in modes if isinstance(m, str) and m != "not-set"), default)
+    if mode == "bypass":
+        return "bypass-mode"
+    if mode == "auto":
+        return "auto-mode"  # a vendor classifier or sandbox decides, not the rules (owner, 2026-12-05)
+    certain, _possible = DROPPED.get(str(mode), ((), ())) if drops else ((), ())
+    counts, total = _counts(sets)
+    low = sum(counts.get(group, 0) for group in certain)
+    return _widest(VOCABULARIES["widest_in_force"], counts, total - low, certain)
+
+
+def install_widest_in_force(
+    rule_sets: object, *, agent_id: object = None, version: object = None, starting_mode: object = None
+) -> dict[str, object]:
+    """permissions.agent.widest_in_force: the widest group in force for a session started now without a launch flag.
+
+    The widest over every context the rule sets describe: outside any project, and in each project. Launch flags are
+    not read (claims R2, step 1), so the answer is likely and partial at best; unknown when the rule sets are.
+
+    A product whose mode is one install-wide setting (Codex: approval policy and sandbox, claims X20 with FX10's
+    defaults) passes its starting_mode answer: it is every context's mode, and unknown when it is unknown, since it
+    could be bypass. When that mode is bypass or auto, it decides even if the rule sets are unknown. The modes'
+    dropped rules (claims R5) are Claude Code's; no row says another product drops any.
+    """
+    mode_gaps: list[str] = []
+    if starting_mode is not None:
+        mode = starting_mode.get("value") if isinstance(starting_mode, dict) else None
+        if not isinstance(mode, str) or starting_mode.get("strength") == "unknown":  # type: ignore[union-attr]
+            reason = starting_mode.get("reason") if isinstance(starting_mode, dict) else None
+            return {"value": None, "strength": "unknown", "reason": reason if isinstance(reason, str) else "unreadable"}
+        mode_gaps = _reasons(starting_mode)  # type: ignore[arg-type]
+    value = rule_sets.get("value") if isinstance(rule_sets, dict) else None
+    if not isinstance(rule_sets, dict) or rule_sets.get("strength") == "unknown" or not isinstance(value, list):
+        reason = rule_sets.get("reason") if isinstance(rule_sets, dict) else None
+        unknown = rule_sets.get("strength") == "unknown" if isinstance(rule_sets, dict) else False
+        reason = reason if unknown and isinstance(reason, str) else "unreadable"
+        mode = starting_mode.get("value") if isinstance(starting_mode, dict) else None
+        if mode in _MODE_VALUES:
+            # No rule group ranks above auto-mode: a known install-wide bypass or auto decides, rules unread (gate fix,
+            # 2026-12-07). The rules' gap is kept in missing.
+            return {
+                "value": _MODE_VALUES[mode],
+                "strength": "likely",
+                "basis": ["settings-file", "vendor-documentation"],
+                "coverage": "partial",
+                "missing": sorted({reason, *mode_gaps, "not-looked-at"}),
+            }
+        return {
+            "value": None,
+            "strength": "unknown",
+            "reason": reason,
+        }
+    sets = _maps(value)
+    shared = [rule_set for rule_set in sets if not rule_set.get("project")]
+    projects = {str(rule_set["project"]) for rule_set in sets if rule_set.get("project")}
+    contexts = [shared] + [shared + [s for s in sets if str(s.get("project")) == p] for p in sorted(projects)]
+    order = VOCABULARIES["widest_in_force"]
+    default = starting_mode["value"] if isinstance(starting_mode, dict) else documented_default_mode(agent_id, version)
+    ignored = _project_modes_ignored(agent_id, version)
+    drops = agent_id is None or agent_id == "claude-code"
+    widest = min((_context_widest(context, default, ignored, drops) for context in contexts), key=order.index)
+    strength = max("likely", str(rule_sets.get("strength")), key=_rank)
+    return {
+        "value": widest,
+        "strength": strength if strength in VOCABULARIES["strength"] else "likely",
+        "basis": ["settings-file", "vendor-documentation"],
+        "coverage": "partial",
+        "missing": sorted({*_reasons(rule_sets), *mode_gaps, "not-looked-at"}),
+    }
+
+
+def _install(line: dict) -> list[str]:
+    force = _dig(line, "permissions.agent.widest_in_force")
+    if not isinstance(force, dict) or force.get("strength") == "unknown":
+        return []
+    problems = []
+    found = install_widest_in_force(
+        _dig(line, "permissions.agent.rule_sets"),
+        agent_id=_dig(line, "ai_agent.uid"),
+        version=_dig(line, "ai_agent.version"),
+        starting_mode=_dig(line, "permissions.agent.starting_mode"),
+    )
+    if force.get("value") != found.get("value"):
+        problems.append("permissions.agent.widest_in_force: not the widest group in force over the rule sets")
+    if _rank(force.get("strength")) < _rank("likely"):
+        problems.append("permissions.agent.widest_in_force: never stronger than likely, as launch flags are not read")
+    return problems
 
 
 def _instance(line: dict, instance: dict) -> list[str]:
@@ -117,7 +256,12 @@ def _instance(line: dict, instance: dict) -> list[str]:
         return problems
     if dropped.get("low") != dropped.get("high") and force.get("strength") != "likely":
         problems.append(f"{_I}.widest_in_force: likely when the dropped range is uncertain")
-    if force.get("value") != _widest(VOCABULARIES["widest_in_force"], counts, total - low, certain):
+    expected = (
+        "auto-mode"
+        if mode.get("value") == "auto"
+        else _widest(VOCABULARIES["widest_in_force"], counts, total - low, certain)
+    )
+    if force.get("value") != expected:
         problems.append(f"{_I}.widest_in_force: not the widest group that may still be in force")
     return problems
 
@@ -134,7 +278,7 @@ def _rule_sets(line: dict) -> list[str]:
                 problems.append(f"permissions.agent.rule_sets.value[]: {name} is a whole number, 0 or more")
         if sum(_count(n) for n in (groups if isinstance(groups, dict) else {}).values()) != rule_set.get("allow"):
             problems.append("permissions.agent.rule_sets.value[].groups: counts do not add up to the allow count")
-    known = {_set_name(rule_set) for rule_set in sets}
+    known = {name for rule_set in sets for name in _set_names(rule_set)}
     sets_answer = _dig(line, "permissions.agent.rule_sets")
     sets_answer = sets_answer if isinstance(sets_answer, dict) else {}
     sets_partial = sets_answer.get("coverage") == "partial" or sets_answer.get("strength") == "unknown"
@@ -166,7 +310,7 @@ def _rule_sets(line: dict) -> list[str]:
     return problems
 
 
-def _shapes(line: dict, included: list) -> list[str]:
+def _shapes(line: dict, omitted: list) -> list[str]:
     problems: list[str] = []
     names = [server.get("name") for server in _maps(_dig(line, "connections.tool_servers.value"))]
     servers = {name for name in names if isinstance(name, str)}
@@ -174,8 +318,8 @@ def _shapes(line: dict, included: list) -> list[str]:
         if "rule_shapes" not in rule_set:
             continue
         shapes = rule_set["rule_shapes"]
-        if "rule-shapes" not in included:
-            problems.append(f"{_SHAPES}: present although rule-shapes is not included")
+        if "rule-shapes" in omitted:
+            problems.append(f"{_SHAPES}: present although rule-shapes is omitted")
         if not isinstance(shapes, list) or len(_maps(shapes)) != len(shapes):
             problems.append(f"{_SHAPES}: a list of maps")
             continue
@@ -198,24 +342,15 @@ def _shapes(line: dict, included: list) -> list[str]:
     return problems
 
 
-def _servers(line: dict, included: list, known: Collection[str]) -> list[str]:
+def _servers(line: dict, omitted: list) -> list[str]:
     problems: list[str] = []
     for server in _maps(_dig(line, "connections.tool_servers.value")):
-        name = server.get("name")
-        replaced = _REPLACEMENT.fullmatch(name) if isinstance(name, str) else None
-        if not isinstance(name, str):
+        if not isinstance(server.get("name"), str):
             problems.append("connections.tool_servers.value[].name: a name is text")
-        elif replaced and (replaced.group(1) == "plugin") != (server.get("source") == "plugin"):
-            problems.append("connections.tool_servers.value[].name: plugin-defined names are for plugin servers only")
-        elif not replaced and "server-names" not in included and name not in known:
-            problems.append(
-                "connections.tool_servers.value[].name: "
-                "a replacement name or a name the registry knows, unless server-names is included"
-            )
-        if "program" in server and "server-programs" not in included:
-            problems.append(
-                "connections.tool_servers.value[].program: present although server-programs is not included"
-            )
+        if "server-names" in omitted and server.get("name") != "[omitted]":
+            problems.append("connections.tool_servers.value[].name: [omitted] when server-names is omitted")
+        if "program" in server and "server-programs" in omitted:
+            problems.append("connections.tool_servers.value[].program: present although server-programs is omitted")
         program = server.get("program")
         if (
             "program" in server
@@ -231,17 +366,16 @@ def _servers(line: dict, included: list, known: Collection[str]) -> list[str]:
 def rollup_problems(line: dict, *, known_server_names: Collection[str] = ()) -> list[str]:
     """Return the problems in the fields of one parsed line that must agree with one another.
 
-    ``known_server_names`` are the real tool-server names the registry knows; under default disclosure no other real
-    name may be written.
+    Every tool server keeps its real name (owner, 2026-12-04). ``known_server_names`` is accepted and ignored until
+    the callers that still pass it drop it.
     """
     instances = _maps(_dig(line, "run.instances.value"))
     problems = [problem for instance in instances for problem in _instance(line, instance)]
     if instances and _dig(line, "permissions.agent.starting_mode") is not None:
         problems.append("permissions.agent.starting_mode: present although run.instances has entries")
-    included = _dig(line, "disclosure.included")
-    included = included if isinstance(included, list) else []
-    known = frozenset(name for name in known_server_names if isinstance(name, str))
-    problems += _rule_sets(line) + _shapes(line, included) + _servers(line, included, known)
+    omitted = _dig(line, "disclosure.omitted")
+    omitted = omitted if isinstance(omitted, list) else []
+    problems += _rule_sets(line) + _install(line) + _shapes(line, omitted) + _servers(line, omitted)
     flags = line.get("flags")
     if "flags" in line and not isinstance(flags, list):
         problems.append("flags: a list of answer objects")

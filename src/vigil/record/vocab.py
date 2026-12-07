@@ -42,11 +42,11 @@ _VOCABULARY_WORDS = {
     "machine.arch": ("arm64 x86_64"),
     "context.run_as": ("user"),
     "disclosure.source": ("default command-line managed-preferences"),
-    "disclosure.included": (
-        "host-name user-name project-paths server-names variable-names profile-names account-names "
-        "unrecognised-names rule-shapes server-programs"
+    "disclosure.omitted": (
+        "project-paths server-names variable-names profile-names account-names "
+        "unrecognised-names rule-shapes server-programs evidence credential-identifiers"
     ),
-    "disclosure.omitted": ("evidence"),
+    "possible_tools.signal": ("tool-server-config known-vendor-signature background-service"),
     "install.kind": ("app native-program package browser-extension editor-extension built-in-feature"),
     "install.state": ("ok cannot-start incomplete"),
     "install.source": ("vendor-download app-store package-manager browser-store loaded-unpacked built-in"),
@@ -57,6 +57,7 @@ _VOCABULARY_WORDS = {
     "launched_from": ("terminal-app editor another-agent background-service login-item scheduler desktop-launch other"),
     "launch_flags": ("bypass allow-bypass permission-mode resume settings plugin-dir mcp-config other"),
     "permissions.agent.sandbox": ("off on some-sessions read-only workspace-write full-access other"),
+    "permissions.agent.sandbox_network": ("allowed blocked"),
     "permissions.os.sandboxed": ("yes no partly"),
     "declared_capabilities": (
         "apple-events accessibility screen-capture camera microphone bluetooth usb location photos contacts "
@@ -78,7 +79,7 @@ _VOCABULARY_WORDS = {
     ),
     "credential loaded_in_agent": ("yes no"),
     "widest_in_force": (
-        "bypass-mode unrestricted-shell interpreter-or-shell runs-other-commands package-runner-or-installer "
+        "bypass-mode auto-mode unrestricted-shell interpreter-or-shell runs-other-commands package-runner-or-installer "
         "file-rule-on-home-or-credential-location destructive-privileged-or-network "
         "cloud-cluster-or-source-control system-control whole-tool-server bare-tool-name narrow-rules-only "
         "no-allow-rules"
@@ -106,7 +107,7 @@ _VOCABULARY_WORDS = {
     "privacy_grants[].decision": ("allowed denied limited session other"),
     "remote_control.dm_policy": ("pairing allowlist open disabled other"),
     "remote_control.channel": ("telegram slack discord whatsapp signal email web-relay other"),
-    "exposure.bound": ("every-interface this-machine-only"),
+    "exposure.bound": ("every-interface network-address this-machine-only"),
     "tool-use kind": ("shell file-read file-write file-edit web-fetch web-search tool-server-call subagent other"),
     "flags": ("serves-models reads-other-agents-credentials listens-and-reads-screen runs-agents-in-containers"),
     "scan_coverage.readers state": ("ran skipped failed"),

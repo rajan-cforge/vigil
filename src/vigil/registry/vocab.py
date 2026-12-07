@@ -61,6 +61,38 @@ FEATURES = (
     "transcripts",
 )
 """Registry feature keys: each brings fixed fields into the record ("Registry features")."""
+_A, _B, _C = "permissions.agent.", "permissions.browser.", "connections."
+FEATURE_FIELDS = {
+    "signed-program": (
+        "install.signature",
+        "install.team_id",
+        "install.certificate_name",
+        "install.publisher_confirmed",
+    ),
+    "last-opened": ("run.last_opened_on",),
+    "child-processes": ("run.descendants",),
+    "network-connections": ("run.open_connections",),
+    "macos-program": ("permissions.os.sandboxed", "permissions.os.privacy_grants"),
+    "app-declarations": ("permissions.os.declared_capabilities",),
+    "single-mode": (_A + "starting_mode",),
+    "agent-settings": (_A + "sandbox", _A + "rule_sets", _A + "widest_configured"),
+    "bypass-mode": (_A + "bypass_available", _A + "bypass_previously_accepted"),
+    "projects": (_A + "projects",),
+    "shared-settings": (_A + "shared_settings_with",),
+    "trusted-projects": (_A + "trusted_projects",),
+    "undocumented-settings": (_A + "undocumented_settings",),
+    "browser-access": (_B + "site_access", _B + "profiles"),
+    "extension-permissions": (_B + "powers", _B + "withheld"),
+    "credentials-in-settings": ("credentials.in_settings",),
+    "tool-servers": (_C + "tool_servers",),
+    "hooks": (_C + "hooks",),
+    "plugins": (_C + "plugins",),
+    "native-messaging-host": (_C + "native_hosts",),
+    "native-messaging-peer": (_C + "browser_link",),
+    "remote-control": (_C + "remote_control",),
+    "transcripts": ("activity.active_days",),
+}
+"""The fields each feature key brings into the record, as the format's "Registry features" table lists them."""
 
 PUBLISHER_VERIFIED = "verified"
 PUBLISHER_NOT_CONFIRMED = "not confirmed"
