@@ -1359,3 +1359,66 @@ def test_read_codex_synthetic_exec_custom_call_records_gaps_for_opaque_inputs(tm
     answers = read_codex(_agent(), sessions=(session,), observed_at=datetime(2026, 12, 7, 12, tzinfo=UTC))
     assert answers["activity.tool_uses"]["value"] == {"shell": 1}
     assert answers["credentials.used"]["reason"] == reason
+
+
+@pytest.mark.happy
+def test_read_codex_accepts_rule_argv_with_spaces_slashes_colons_and_dots(tmp_path):
+    rules = tmp_path / "rules"
+    rules.mkdir()
+    _file(
+        rules,
+        "fixture.rules",
+        """
+# Comment preceding a literal rule.
+prefix_rule(pattern=["git", "commit", "-m", "invented message with spaces"])
+prefix_rule(pattern=["/fixture/tools/python3.11", "-m", "pip", "https://example.invalid/simple"])
+prefix_rule(pattern=["git", "show", "main:fixture/read.me"])
+""",
+    )
+    answer = read_codex(_agent(), **_settings(tmp_path))["permissions.agent.rule_sets"]
+    assert answer["value"][0]["allow"] == 3
+    assert answer["value"][0]["groups"] == {"narrow": 3}
+    assert "invented message" not in repr(answer) and "example.invalid" not in repr(answer)
+
+
+@pytest.mark.happy
+def test_read_codex_decodes_starlark_escapes_in_shell_rule_words(tmp_path):
+    rules = tmp_path / "rules"
+    rules.mkdir()
+    _file(
+        rules,
+        "fixture.rules",
+        r"""
+prefix_rule(pattern=["/fixture/bin/z\x73h", "-l\143"])
+prefix_rule(pattern=["/fixture/bin/zsh", "-lc", "echo \"invented-private-shell-script\""])
+""",
+    )
+    answer = read_codex(_agent(), **_settings(tmp_path))["permissions.agent.rule_sets"]
+    assert answer["value"][0]["allow"] == 2
+    assert answer["value"][0]["groups"] == {"unrestricted-shell": 1, "narrow": 1}
+    assert "invented-private" not in repr(answer)
+
+
+@pytest.mark.unhappy
+def test_read_codex_recovers_at_the_next_top_level_rule_after_unsupported_construct(tmp_path):
+    rules = tmp_path / "rules"
+    rules.mkdir()
+    _file(
+        rules,
+        "fixture.rules",
+        """
+prefix_rule(pattern=["git", "log"])
+prefix_rule(
+    pattern=["git"],
+    unsupported=helper(prefix_rule(pattern=["bash"])),
+)
+prefix_rule(pattern=["curl"], unsupported=helper(), decision="forbidden")
+# Never recover to a prefix_rule name inside a comment.
+prefix_rule(pattern=["bash", "-c"])
+""",
+    )
+    answer = read_codex(_agent(), **_settings(tmp_path))["permissions.agent.rule_sets"]
+    assert answer["value"][0]["allow"] == 3
+    assert answer["value"][0]["deny"] == 1
+    assert answer["value"][0]["groups"] == {"narrow": 1, "ungrouped": 1, "unrestricted-shell": 1}
+    assert answer["missing"] == ["not-looked-at"]
