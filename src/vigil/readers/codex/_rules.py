@@ -17,11 +17,17 @@ from vigil.record.vocab import VOCABULARIES
 _MAX_BYTES = 128 * 1024
 _MAX_ENTRIES = 128
 _MAX_EXPANSIONS = 128
+_MAX_DEPTH = 32
 _OPEN = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
-_TOKEN = re.compile(
-    r"""(?P<skip>\s+|#[^\n]*)|(?P<string>"(?:[^"\\\n]|\\[^\n])*"|'(?:[^'\\\n]|\\[^\n])*')|[A-Za-z_]\w*|."""
+_STRING_TOKENS = (
+    rf"{quote}(?:\\(?:\r?\n|[^\r\n])|(?!{quote}){body})*{quote}"
+    for quote, body in (('"""', r"[^\\]"), ("'''", r"[^\\]"), ('"', r"[^\\\r\n]"), ("'", r"[^\\\r\n]"))
 )
-_WORD = re.compile(r"[A-Za-z0-9_./+=-]{1,256}")
+_TOKEN = re.compile(r"(?P<skip>\s+|#[^\n]*)|r?(?:" + "|".join(_STRING_TOKENS) + r")|[A-Za-z_]\w*|.")
+_WORD = re.compile(r"[A-Za-z0-9_./+=-]+")
+_ESCAPE = re.compile(r"\\(\r?\n|[0-7]{1,3}|x[\da-fA-F]{2}|u[\da-fA-F]{4}|U[\da-fA-F]{8}|[\s\S])", re.ASCII)
+_ESCAPES = dict(zip("abfnrtv\\\"'", "\a\b\f\n\r\t\v\\\"'", strict=True))
+_CLOSERS = {"(": ")", "[": "]", "{": "}"}
 _DECISIONS = {"allow": "allow", "prompt": "ask", "forbidden": "deny"}
 _ORDER = (*VOCABULARIES["widest_configured"], "narrow", "ungrouped")
 
@@ -34,22 +40,66 @@ class _UnsupportedRules(Exception):
     """The file uses syntax outside the static reader's scope."""
 
 
+def _decode_string(token: str) -> str:
+    raw = token.startswith("r")
+    token = token[1:] if raw else token
+    if len(token) < 2 or token[0] not in "\"'":
+        raise _InvalidRules
+    width = 3 if len(token) >= 6 and token.startswith(token[0] * 3) else 1
+
+    def unescape(match: re.Match[str]) -> str:
+        code = match[1]
+        if raw:
+            return code if code == token[0] else match[0]
+        if code in _ESCAPES:
+            return _ESCAPES[code]
+        if code.endswith("\n"):
+            return ""
+        if code[0] in "01234567":
+            point = int(code, 8)
+        elif code[0] in "xuU" and len(code) > 1:
+            point = int(code[1:], 16)
+        else:
+            raise _InvalidRules
+        if (code[0] not in "uU" and point > 127) or point > 0x10FFFF or 0xD800 <= point <= 0xDFFF:
+            raise _InvalidRules
+        return chr(point)
+
+    return _ESCAPE.sub(unescape, token[width:-width].replace("\r\n", "\n"))
+
+
+def _statements(text: str) -> Iterator[list[str]]:
+    """Split on line boundaries outside literals and balanced delimiters."""
+    expected: list[str] = []
+    words: list[str] = []
+    for match in _TOKEN.finditer(text):
+        word = match[0]
+        if match.lastgroup == "skip":
+            if not expected and words and "\n" in word:
+                yield words
+                words = []
+            continue
+        if word in _CLOSERS:
+            if len(expected) >= _MAX_DEPTH:
+                raise _InvalidRules
+            expected.append(_CLOSERS[word])
+        elif word in _CLOSERS.values() and (not expected or expected.pop() != word):
+            raise _InvalidRules
+        words.append(word)
+    if expected:
+        raise _InvalidRules
+    if words:
+        yield words
+
+
 class _Tokens:
-    def __init__(self, text: str) -> None:
-        self._tokens = _TOKEN.finditer(text)
-        self.value = ""
-        self.new_line = False
-        self.take()
+    def __init__(self, words: Sequence[str]) -> None:
+        self._tokens = iter(words)
+        self.value = next(self._tokens, "")
 
     def take(self) -> str:
         previous = self.value
-        self.value = ""
-        self.new_line = False
-        for match in self._tokens:
-            if match.lastgroup != "skip":
-                self.value = match[0]
-                break
-            self.new_line |= "\n" in match[0]
+        self.value = next(self._tokens, "")
         return previous
 
     def expect(self, value: str) -> None:
@@ -65,12 +115,7 @@ class _Tokens:
         self.expect(end)
 
     def string(self) -> str:
-        token = self.take()
-        if not token.startswith(('"', "'")) or len(token) < 2:
-            raise _InvalidRules
-        if "\\" in token:
-            raise _UnsupportedRules
-        return token[1:-1]
+        return _decode_string(self.take())
 
     def literals(self, *, nested: bool) -> list[str | list[str]]:
         self.expect("[")
@@ -83,25 +128,41 @@ class _Tokens:
                 items.append(self.string())
         return items
 
+    def skip_argument(self) -> None:
+        depth = 0
+        while self.value and (depth or self.value not in (",", ")")):
+            word = self.take()
+            depth += int(word in _CLOSERS) - int(word in _CLOSERS.values())
+
 
 def _group(pattern: list[str | list[str]]) -> str:
     options = [(item,) if isinstance(item, str) else item for item in pattern]
-    if len(options) > 32 or any(not _WORD.fullmatch(word) for option in options for word in option):
+    if len(options) > 32:
         raise _UnsupportedRules
     prefixes = list(islice(product(*options), _MAX_EXPANSIONS + 1))
     if len(prefixes) > _MAX_EXPANSIONS:
         raise _UnsupportedRules
-    # Starlark patterns match an argv prefix. The trailing wildcard is synthetic and only feeds the shared classifier.
-    groups = (classify_shell_rule_stream(iter(" ".join((*prefix, "*")))) for prefix in prefixes)
+    # Preserve argv boundaries and distinguish literal punctuation from the classifier's synthetic wildcard.
+    groups = (
+        classify_shell_rule_stream(iter(" ".join((*(_shell_word(word) for word in prefix), "*"))))
+        for prefix in prefixes
+    )
     return min(groups, key=_ORDER.index)
 
 
-def _prefix_rule(tokens: _Tokens) -> tuple[str, str | None]:
+def _shell_word(word: str) -> str:
+    if word.startswith("/") and not _WORD.fullmatch(word):
+        word = word.rsplit("/", 1)[-1]
+    return word if _WORD.fullmatch(word) else "[literal]"
+
+
+def _prefix_rule(tokens: _Tokens) -> tuple[str, str | None, bool]:
     tokens.expect("(")
     pattern: list[str | list[str]] = []
     decision = "allow"
     examples: dict[str, list[str | list[str]]] = {}
     seen: set[str] = set()
+    unsupported = False
     for _ in tokens.items(")"):
         name = tokens.take()
         if name in seen:
@@ -118,13 +179,24 @@ def _prefix_rule(tokens: _Tokens) -> tuple[str, str | None]:
         elif name in ("match", "not_match"):
             examples[name] = tokens.literals(nested=True)
         else:
-            raise _UnsupportedRules
-    if decision not in _DECISIONS or not pattern or any(not item for item in pattern):
+            unsupported = True
+            tokens.skip_argument()
+    if tokens.value or decision not in _DECISIONS or not pattern or any(item == [] for item in pattern):
         raise _InvalidRules
+    try:
+        if unsupported:
+            raise _UnsupportedRules
+        _check_examples(pattern, examples)
+        return _DECISIONS[decision], _group(pattern) if decision == "allow" else None, False
+    except _UnsupportedRules:
+        return _DECISIONS[decision], "ungrouped" if decision == "allow" else None, True
+
+
+def _check_examples(pattern: list[str | list[str]], examples: dict[str, list[str | list[str]]]) -> None:
     for name, commands in examples.items():
         for command in commands:
             words = command.split() if isinstance(command, str) else command
-            if not words or any(not _WORD.fullmatch(word) for word in words):
+            if not words or (isinstance(command, str) and any(not _WORD.fullmatch(word) for word in words)):
                 raise _UnsupportedRules
             matches = len(words) >= len(pattern) and all(
                 word == part if isinstance(part, str) else word in part
@@ -132,10 +204,9 @@ def _prefix_rule(tokens: _Tokens) -> tuple[str, str | None]:
             )
             if matches != (name == "match"):
                 raise _InvalidRules
-    return _DECISIONS[decision], _group(pattern) if decision == "allow" else None
 
 
-def _read_file(directory: int, name: str) -> tuple[Counter[str], Counter[str]]:
+def _read_file(directory: int, name: str) -> tuple[Counter[str], Counter[str], set[str]]:
     fd = os.open(name, _OPEN, dir_fd=directory)
     with os.fdopen(fd, "rb") as source:
         info = os.fstat(source.fileno())
@@ -144,19 +215,20 @@ def _read_file(directory: int, name: str) -> tuple[Counter[str], Counter[str]]:
         contents = source.read(_MAX_BYTES + 1)
     if len(contents) > _MAX_BYTES or b"\0" in contents:
         raise _InvalidRules
-    tokens = _Tokens(contents.decode("utf-8"))
     decisions: Counter[str] = Counter()
     groups: Counter[str] = Counter()
-    while tokens.value:
-        if tokens.take() != "prefix_rule":
-            raise _UnsupportedRules
-        decision, group = _prefix_rule(tokens)
-        if tokens.value and not tokens.new_line:
-            raise _InvalidRules
+    gaps: set[str] = set()
+    for words in _statements(contents.decode("utf-8")):
+        if words[0] != "prefix_rule":
+            gaps.add("not-looked-at")
+            continue
+        decision, group, unsupported = _prefix_rule(_Tokens(words[1:]))
+        if unsupported:
+            gaps.add("not-looked-at")
         decisions[decision] += 1
         if group is not None:
             groups[group] += 1
-    return decisions, groups
+    return decisions, groups, gaps
 
 
 def _read_dir(path: Path) -> tuple[Counter[str], Counter[str], set[str]]:
@@ -178,14 +250,13 @@ def _read_dir(path: Path) -> tuple[Counter[str], Counter[str], set[str]]:
             if not name.endswith(".rules"):
                 continue
             try:
-                decisions, file_groups = _read_file(fd, name)
-            except _UnsupportedRules:
-                gaps.add("not-looked-at")
+                decisions, file_groups, missing = _read_file(fd, name)
             except (OSError, UnicodeError, _InvalidRules):
                 gaps.add("unreadable")
             else:
                 totals.update(decisions)
                 groups.update(file_groups)
+                gaps.update(missing)
     except OSError:
         gaps.add("unreadable")
     finally:
