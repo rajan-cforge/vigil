@@ -644,3 +644,55 @@ def test_product_answers_declares_antigravity_clis_connections_when_the_reader_f
     unknown = {"value": None, "strength": "unknown", "reason": "unreadable"}
     for field in ("connections.tool_servers", "connections.hooks", "connections.plugins"):
         assert answers[field] == unknown, field
+
+
+# --- Claude Desktop (board 2026-12-07): the reader in the scan, its Code sessions, and the install-wide answer.
+def _desktop(tmp_path: Path, mode: str) -> dict:
+    from vigil.registry import Agent, Tri, TriValue
+    from vigil.scan._readers import product_answers
+
+    machine = _every_product(tmp_path)
+    app = machine["roots"].home / "Library" / "Application Support" / "Claude"
+    folder = app / "claude-code-sessions" / "account" / "org"
+    folder.mkdir(parents=True)
+    (app / "claude_desktop_config.json").write_text(json.dumps({"mcpServers": {"notes": {"command": "node"}}}), "utf-8")
+    (folder / "local_a.json").write_text(json.dumps({"permissionMode": mode}), "utf-8")
+    (folder / "other.json").write_text(json.dumps({"permissionMode": "bypassPermissions"}), "utf-8")
+    agent = Agent(id="claude-desktop", name="Claude Desktop", known=True, installed=TriValue(Tri.YES))
+    return product_answers(agent, machine, machine["roots"], {})
+
+
+@pytest.mark.happy
+@pytest.mark.parametrize(("mode", "in_force"), [("auto", "auto-mode"), ("bypassPermissions", "bypass-mode")])
+def test_product_answers_reads_claude_desktop_and_its_install_wide_answer(
+    tmp_path: Path, mode: str, in_force: str
+) -> None:
+    """Servers by real name; only local_*.json session files are read; auto or bypass gives the in-force mode."""
+    answers = _desktop(tmp_path, mode)
+    assert [s["name"] for s in answers["connections.tool_servers"]["value"]] == ["notes"]
+    assert answers["permissions.agent.widest_in_force"]["value"] == in_force
+
+
+@pytest.mark.unhappy
+def test_product_answers_leaves_claude_desktops_in_force_unknown_in_a_narrower_mode(tmp_path: Path) -> None:
+    """In a narrower mode the rules would decide, and Claude Desktop has none Vigil reads: unknown, never narrow."""
+    assert _desktop(tmp_path, "acceptEdits")["permissions.agent.widest_in_force"]["strength"] == "unknown"
+
+
+@pytest.mark.unhappy
+def test_product_answers_declares_claude_desktops_fields_when_the_reader_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from vigil.registry import Agent, Tri, TriValue
+    from vigil.scan import _readers
+
+    def broken(*_args: object, **_kwargs: object) -> None:
+        raise OSError("zq")
+
+    monkeypatch.setattr(_readers, "read_claude_desktop", broken)
+    machine = _every_product(tmp_path)
+    agent = Agent(id="claude-desktop", name="Claude Desktop", known=True, installed=TriValue(Tri.YES))
+    answers = _readers.product_answers(agent, machine, machine["roots"], {})
+    unknown = {"value": None, "strength": "unknown", "reason": "unreadable"}
+    for field in ("connections.tool_servers", "permissions.agent.starting_mode", "permissions.agent.widest_in_force"):
+        assert answers[field] == unknown, field
