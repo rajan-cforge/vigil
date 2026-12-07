@@ -1300,11 +1300,12 @@ await tools.exec_command({cmd: `kubectl invented-private-template`});
 
 
 @pytest.mark.happy
-def test_read_codex_reports_likely_zero_for_desktop_with_only_cli_sessions(tmp_path):
+@pytest.mark.parametrize("has_cli_session", [False, True])
+def test_read_codex_reports_likely_zero_for_desktop_without_attributed_sessions(tmp_path, has_cli_session):
     from datetime import UTC, datetime
 
-    session = _session(tmp_path, "codex-tui", "read-only")
-    args = {"sessions": (session,), "observed_at": datetime(2026, 12, 7, 12, tzinfo=UTC)}
+    sessions = (_session(tmp_path, "codex-tui", "read-only"),) if has_cli_session else ()
+    args = {"sessions": sessions, "observed_at": datetime(2026, 12, 7, 12, tzinfo=UTC)}
     answers = read_codex(_agent("chatgpt-desktop"), **args)
     for field, value in (("activity.active_days", 0), ("activity.tool_uses", {})):
         assert answers[field] == {
@@ -1315,12 +1316,17 @@ def test_read_codex_reports_likely_zero_for_desktop_with_only_cli_sessions(tmp_p
             "missing": ["not-looked-at"],
         }
     assert answers["run.last_active_at"]["reason"] == "not-looked-at"
-    assert (
-        read_codex(_agent("chatgpt-desktop"), **args, session_missing=("not-looked-at",))["activity.active_days"][
-            "strength"
-        ]
-        == "unknown"
-    )
+    assert answers["credentials.used"] == {
+        "value": [],
+        "strength": "likely",
+        "basis": ["transcript"],
+        "coverage": "partial",
+        "missing": ["not-looked-at"],
+        "window_days": 7,
+    }
+    incomplete = read_codex(_agent("chatgpt-desktop"), **args, session_missing=("not-looked-at",))
+    assert incomplete["activity.active_days"]["strength"] == "unknown"
+    assert incomplete["credentials.used"] == {"value": None, "strength": "unknown", "reason": "not-looked-at"}
 
 
 @pytest.mark.unhappy
