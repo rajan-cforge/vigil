@@ -1223,3 +1223,33 @@ def test_read_codex_session_keeps_activity_gaps_for_future_capped_and_conflictin
     assert answers["activity.tool_uses"]["missing"] == ["not-looked-at", "unreadable"]
     assert answers["run.last_active_at"]["value"] == "2026-12-05T11:00:00Z"
     assert answers["credentials.used"]["reason"] == "unreadable"
+
+
+@pytest.mark.happy
+@pytest.mark.parametrize("agent_id", ["codex-cli", "chatgpt-desktop"])
+@pytest.mark.parametrize("create_folder", [False, True])
+def test_read_codex_reports_observed_absence_of_rule_files(tmp_path, agent_id, create_folder):
+    from vigil.record import install_widest_in_force
+
+    if create_folder:
+        rules = tmp_path / "rules"
+        rules.mkdir()
+        _file(rules, "ignore.txt", "invented-private-non-rule")
+    answers = read_codex(_agent(agent_id), **_settings(tmp_path))
+    inventory = answers["permissions.agent.rule_sets"]
+    assert inventory["value"] == []
+    assert inventory["coverage"] == "partial"
+    assert inventory["missing"] == ["not-looked-at"]
+    assert answers["permissions.agent.widest_configured"]["value"] == "no-allow-rules"
+    widest = install_widest_in_force(
+        inventory, agent_id=agent_id, starting_mode=answers["permissions.agent.starting_mode"]
+    )
+    assert widest["value"] == "auto-mode"
+    assert "invented-private" not in repr(answers)
+
+
+@pytest.mark.unhappy
+def test_read_codex_keeps_rule_sets_unknown_when_no_locations_were_supplied():
+    answers = read_codex(_agent())
+    for field in ("rule_sets", "widest_configured"):
+        assert answers[f"permissions.agent.{field}"]["reason"] == "not-looked-at"
