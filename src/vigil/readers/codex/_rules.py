@@ -209,8 +209,7 @@ def _read_rules(
     ]
     seen: set[Path] = set()
     entries: list[dict[str, object]] = []
-    # Team Config and any unlisted active project layers stay outside the scan.
-    gaps = {"not-looked-at"}
+    local_gaps: set[str] = set()
     for scope, project, config in paths:
         if config is None:
             continue
@@ -219,7 +218,7 @@ def _read_rules(
             continue
         seen.add(directory)
         decisions, groups, missing = _read_dir(directory)
-        gaps.update(missing)
+        local_gaps.update(missing)
         if not decisions:
             continue
         entry = {
@@ -231,11 +230,12 @@ def _read_rules(
         if project is not None:
             entry["project"] = project
         entries.append(entry)
-    reason = "unreadable" if "unreadable" in gaps else "not-looked-at"
+    reason = "unreadable" if "unreadable" in local_gaps else "not-looked-at"
     unknown = {"value": None, "strength": "unknown", "reason": reason}
-    if not entries:
+    if not entries and (not seen or local_gaps):
         return unknown, dict(unknown)
-    missing = sorted(gaps)
+    # A clean local search can be empty even when Team Config or project layers are outside the scan.
+    missing = sorted(local_gaps | {"not-looked-at"})
     inventory = {
         "value": entries,
         "strength": "exact",
@@ -247,7 +247,7 @@ def _read_rules(
         compute_widest_configured(
             entries, strengths=("exact",), basis=("settings-file",), coverage="partial", missing=missing
         )
-        if any(entry["allow"] for entry in entries)
+        if not entries or any(entry["allow"] for entry in entries)
         else unknown
     )
     return inventory, widest
