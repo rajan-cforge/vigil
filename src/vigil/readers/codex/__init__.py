@@ -66,7 +66,7 @@ def _reason(gaps: set[str]) -> str:
     return next(reason for reason in ("unreadable", "not-looked-at", "held-in-vendor-account") if reason in gaps)
 
 
-def _activity_answers(evidence: _Evidence, strength: str) -> dict[str, dict[str, object]]:
+def _activity_answers(evidence: _Evidence, strength: str, listed: bool) -> dict[str, dict[str, object]]:
     activity = evidence.activity
     # X15: ephemeral sessions create no day or tool record even when all supplied paths were read.
     gaps = evidence.gaps | activity.gaps | {"not-looked-at"}
@@ -79,9 +79,14 @@ def _activity_answers(evidence: _Evidence, strength: str) -> dict[str, dict[str,
 
     tools, counts, bounds, credential_gaps = activity.counts(strength)
     credential_gaps.update(gaps)
+    empty = listed and not evidence.used and not (evidence.gaps or activity.gaps)
+    days_answer = _answer(0, "likely", "transcript", missing=gaps) if empty else summarize(len(activity.dates), gaps)
+    tools_answer = (
+        _answer({}, "likely", "transcript", missing=gaps) if empty else summarize(dict(sorted(tools.items())), gaps)
+    )
     return {
-        "activity.active_days": summarize(len(activity.dates), gaps),
-        "activity.tool_uses": summarize(dict(sorted(tools.items())), gaps),
+        "activity.active_days": days_answer,
+        "activity.tool_uses": tools_answer,
         "run.last_active_at": summarize(activity.latest, gaps),
         "credentials.used": (
             _build_credentials_used(counts, bounds, credential_gaps) if counts else summarize(None, credential_gaps)
@@ -157,12 +162,14 @@ def _configured_mode(layers: Sequence[_Layer], sandbox: dict[str, object], home:
 
 
 def _observed_mode(modes: set[str], gaps: set[str], strength: str, vendor_inferred_bypass: bool) -> dict[str, object]:
-    if len(modes) == 1:
+    if modes:
         if vendor_inferred_bypass:
             return _answer("bypass", "likely", "vendor-documentation", missing=gaps)
-        return _answer(next(iter(modes)), strength, "transcript", missing=gaps)
-    if modes:
-        return _unknown("cannot-be-known-from-disk")
+        # Auto explicitly permits workspace changes; dont-ask may have a read-only sandbox.
+        order = ("bypass", "auto", "dont-ask", "manual")
+        return _answer(
+            min(modes, key=order.index), "likely" if len(modes) > 1 else strength, "transcript", missing=gaps
+        )
     for reason in ("unreadable", "shared-with-another-agent", "not-looked-at"):
         if reason in gaps:
             return _unknown(reason)
@@ -324,7 +331,8 @@ def read_codex(
             missing=project_gaps,
         )
     )
-    evidence = _session_evidence(agent.id, sessions, _window(observed_at))
+    window = _window(observed_at)
+    evidence = _session_evidence(agent.id, sessions, window)
     evidence.activity.gaps.update(session_missing)
     strength = "exact" if agent.id == "codex-cli" else "likely"
     # No selected profile in the readable supplied config is different from an unscanned selected profile.
@@ -361,7 +369,7 @@ def read_codex(
         sandbox["missing"] = sorted(set(sandbox["missing"]) | evidence.gaps)
     rule_sets, widest = _read_rules(user, system, legacy_managed, profile, trusted_projects or ())
     return {
-        **_activity_answers(evidence, strength),
+        **_activity_answers(evidence, strength, sessions is not None and window is not None),
         "permissions.agent.sandbox": sandbox,
         "permissions.agent.rule_sets": rule_sets,
         "permissions.agent.widest_configured": widest,

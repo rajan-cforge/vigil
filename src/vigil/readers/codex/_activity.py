@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+import re
 from collections import Counter
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime
@@ -30,6 +32,15 @@ _PAYLOAD_TYPES = ("message", "user_message", "agent_message", *_CALLS, *_SPECIAL
 _MESSAGE_ROLES = ("user", "assistant", "developer", "system")
 _CREDENTIAL_PATH_TOOLS = {"read_file", "list_dir", "grep_files"}
 _SHELL_ARGUMENT_TOOLS = {"exec_command", "shell", "shell_command"}
+_EXEC_CALL = ["tools", ".", "exec_command", "(", "{"]
+# Code Mode exec takes raw JavaScript. Consume comments, literals and possible regexes as single tokens.
+_JS_TOKEN = re.compile(
+    r"""(?P<skip>\s+|//[^\n]*|/\*[\s\S]*?\*/)|"(?:[^"\\]|\\[\s\S])*"|'
+        (?:[^'\\]|\\[\s\S])*'|`(?:[^`\\]|\\[\s\S])*`|/(?:[^/\\\r\n]|\\[^\r\n])+/[a-z]*|
+        [A-Za-z_$][\w$]*|[0-9]+|.""",
+    re.VERBOSE,
+)
+_PROPERTY = re.compile(r"[A-Za-z_$][\w$]*")
 _Hint = tuple[str, str, str]
 
 
@@ -71,6 +82,50 @@ def _credential_hints(name: str, arguments: str | None) -> tuple[_Hint, ...]:
     return hints
 
 
+def _exec_literal(tokens: list[str], index: int) -> str | None:
+    """Find one literal cmd in a flat object; dynamic JavaScript is outside this reader."""
+    command = None
+    while index + 3 < len(tokens):
+        key, colon, value, separator = tokens[index : index + 4]
+        if colon != ":" or separator not in (",", "}"):
+            return None
+        if key in ("cmd", '"cmd"', "'cmd'"):
+            if command is not None or len(value) < 2:
+                return None
+            command = value
+        elif not _PROPERTY.fullmatch(key):
+            return None
+        if separator == "}" or tokens[index + 4 : index + 5] == ["}"]:
+            return command
+        index += 4
+    return None
+
+
+def _custom_exec_hints(source: str | None) -> tuple[_Hint, ...]:
+    """Reduce literal Code Mode shell dispatches without executing JavaScript."""
+    if source is None:
+        raise BadJson
+    tokens = [match[0] for match in _JS_TOKEN.finditer(source) if match.lastgroup != "skip"]
+    hints: list[_Hint] = []
+    for index, word in enumerate(tokens):
+        if word != "tools" or tokens[index : index + len(_EXEC_CALL)] != _EXEC_CALL:
+            continue
+        literal = _exec_literal(tokens, index + len(_EXEC_CALL))
+        if literal is None:
+            continue
+        if literal.startswith('"') and literal.endswith('"'):
+            try:
+                command = json.loads(literal)
+            except ValueError:
+                continue
+        elif literal[0] in "'`" and literal[-1] == literal[0] and "\\" not in literal and "${" not in literal:
+            command = literal[1:-1]
+        else:
+            continue
+        hints.extend(_credential_hints("exec_command", json.dumps({"cmd": command})))
+    return tuple(hints)
+
+
 @dataclass
 class _Row:
     """Only a row's safe facts; nested argument text is reduced within the parser."""
@@ -97,12 +152,14 @@ class _Row:
         return {
             "type": lambda: setattr(self, "subtype", choose(_PAYLOAD_TYPES)),
             "role": lambda: setattr(self, "role", choose(_MESSAGE_ROLES)),
-            "name": lambda: setattr(self, "name", choose(tuple(_TOOL_NAMES), prefixes=("mcp__",))),
+            "name": lambda: setattr(self, "name", choose((*_TOOL_NAMES, "exec"), prefixes=("mcp__",))),
             "call_id": lambda: digest("call_id"),
             "id": lambda: digest("item_id"),
         }
 
     def tool(self) -> str | None:
+        if self.subtype == "custom_tool_call" and self.name == "exec":
+            return "shell"
         if self.subtype in _CALLS:
             return _TOOL_NAMES.get(self.name, "other")
         return _SPECIAL_CALLS.get(self.subtype)

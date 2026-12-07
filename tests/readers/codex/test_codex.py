@@ -1321,3 +1321,35 @@ def test_read_codex_reports_likely_zero_for_desktop_with_only_cli_sessions(tmp_p
         ]
         == "unknown"
     )
+
+
+@pytest.mark.unhappy
+@pytest.mark.parametrize(
+    ("source", "reason"),
+    [
+        (None, "unreadable"),
+        ("tools.exec_command({", "not-looked-at"),
+        ('tools.exec_command({cmd: "aws" + suffix})', "not-looked-at"),
+        ("tools.exec_command({cmd: x})", "not-looked-at"),
+        ('tools.exec_command({cmd: "aws", cmd: "gh"})', "not-looked-at"),
+        ('tools.exec_command({"another-key": "foo", cmd: "aws"})', "not-looked-at"),
+        (r'tools.exec_command({cmd: "\x61ws"})', "not-looked-at"),
+        ('tools.exec_command({cmd: "aws", cache: true', "not-looked-at"),
+        ("tools.exec_command({cmd: `aws ${variable}`})", "not-looked-at"),
+    ],
+)
+def test_read_codex_synthetic_exec_custom_call_records_gaps_for_opaque_inputs(tmp_path, source, reason):
+    from datetime import UTC, datetime
+
+    rows = [
+        {"type": "session_meta", "payload": {"originator": "codex-tui"}},
+        {
+            "timestamp": "2026-12-07T10:00:00Z",
+            "type": "response_item",
+            "payload": {"type": "custom_tool_call", "name": "exec", "call_id": "fixture", "input": source},
+        },
+    ]
+    session = _file(tmp_path, "fixture.jsonl", "\n".join(map(json.dumps, rows)))
+    answers = read_codex(_agent(), sessions=(session,), observed_at=datetime(2026, 12, 7, 12, tzinfo=UTC))
+    assert answers["activity.tool_uses"]["value"] == {"shell": 1}
+    assert answers["credentials.used"]["reason"] == reason

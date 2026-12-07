@@ -15,6 +15,7 @@ from vigil.readers.codex._activity import (
     _SHELL_ARGUMENT_TOOLS,
     _Activity,
     _credential_hints,
+    _custom_exec_hints,
     _Row,
 )
 from vigil.readers.codex._modes import _APPROVALS, _starting_mode, _vendor_inferred_bypass
@@ -100,19 +101,32 @@ def _record(stream: JsonStream, row: _Row | None = None) -> dict[str, str]:
         if row is None:
             _object(stream, fields)
             return
-        arguments: str | None = None
+        inputs: dict[str, str | None] = {}
 
-        def capture_arguments() -> None:
-            nonlocal arguments
+        def capture(key: str) -> None:
             if stream.ws() == 34:
-                arguments = stream.capture_string(_MAX_ARGUMENTS)
+                inputs[key] = stream.capture_string(_MAX_ARGUMENTS)
             else:
                 stream.skip_value(0)
 
-        _object(stream, {**fields, **row.fields(stream), "arguments": capture_arguments})
-        if row.name in (_SHELL_ARGUMENT_TOOLS | _CREDENTIAL_PATH_TOOLS):
+        _object(
+            stream,
+            {
+                **fields,
+                **row.fields(stream),
+                "arguments": lambda: capture("arguments"),
+                "input": lambda: capture("input"),
+            },
+        )
+        if row.subtype == "custom_tool_call" and row.name == "exec":
             try:
-                row.hints = _credential_hints(row.name, arguments)
+                row.hints = _custom_exec_hints(inputs.get("input"))
+                row.credential_gap = "not-looked-at"
+            except BadJson:
+                row.credential_gap = "unreadable"
+        elif row.name in (_SHELL_ARGUMENT_TOOLS | _CREDENTIAL_PATH_TOOLS):
+            try:
+                row.hints = _credential_hints(row.name, inputs.get("arguments"))
             except BadJson:
                 row.credential_gap = "unreadable"
         elif row.tool() is not None:
