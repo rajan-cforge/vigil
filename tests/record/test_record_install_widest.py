@@ -386,3 +386,42 @@ def test_rollup_problems_holds_a_sessions_auto_mode_to_auto_mode(product: Produc
     line["run"]["instances"]["value"][0]["widest_in_force"]["value"] = "runs-other-commands"
     problems = product.function("rollup_problems")(line)
     assert any("widest_in_force: not the widest group that may still be in force" in p for p in problems)
+
+
+# --- Gate fix (2026-12-07): a known bypass or auto mode decides even when the rule sets are unknown.
+@pytest.mark.unhappy
+@pytest.mark.parametrize(("mode", "value"), [("auto", "auto-mode"), ("bypass", "bypass-mode")])
+def test_install_widest_in_force_takes_a_known_mode_over_unknown_rule_sets(
+    product: Product, mode: str, value: str
+) -> None:
+    """No rule group ranks above auto-mode, so with the mode known to be auto or bypass the answer is that mode,
+    likely, with the rule sets' gap in missing; the owner's Mac had Codex in auto with its rules unreadable."""
+    widest = product.function("install_widest_in_force")
+    rules = {"value": None, "strength": "unknown", "reason": "not-looked-at"}
+    answer = widest(rules, agent_id="codex-cli", version=None, starting_mode=_mode(mode))
+    assert answer["value"] == value and answer["strength"] == "likely"
+    assert "not-looked-at" in answer["missing"] and answer["coverage"] == "partial"
+
+
+@pytest.mark.unhappy
+def test_install_widest_in_force_stays_unknown_over_unknown_rule_sets_in_a_narrower_mode(product: Product) -> None:
+    """In manual the rules decide: with them unknown, the answer is unknown with their reason."""
+    widest = product.function("install_widest_in_force")
+    rules = {"value": None, "strength": "unknown", "reason": "unreadable"}
+    answer = widest(rules, agent_id="codex-cli", version=None, starting_mode=_mode("manual"))
+    assert answer == {"value": None, "strength": "unknown", "reason": "unreadable"}
+
+
+@pytest.mark.unhappy
+def test_rollup_problems_accepts_auto_mode_over_unknown_rule_sets(product: Product) -> None:
+    """The validator recomputes the same answer from the line: auto-mode over unknown rule sets is valid."""
+    line = spec.example(1)
+    line["ai_agent"].update(uid="codex-cli", version="0.50.0")
+    line["permissions"]["agent"]["rule_sets"] = {"value": None, "strength": "unknown", "reason": "not-looked-at"}
+    line["permissions"]["agent"]["starting_mode"] = _mode("auto")
+    del line["run"]["instances"]
+    right = product.function("install_widest_in_force")(
+        line["permissions"]["agent"]["rule_sets"], agent_id="codex-cli", version="0.50.0", starting_mode=_mode("auto")
+    )
+    line["permissions"]["agent"]["widest_in_force"] = right
+    assert not [p for p in product.function("rollup_problems")(line) if "widest_in_force" in p]
