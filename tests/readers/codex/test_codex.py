@@ -589,7 +589,7 @@ def test_read_codex_recovers_lines_and_records_incomplete_live_tail(tmp_path):
 
 
 @pytest.mark.unhappy
-def test_read_codex_mixed_turns_cannot_prove_one_starting_mode(tmp_path):
+def test_read_codex_mixed_turns_report_the_widest_observed_mode(tmp_path):
     path = _session(tmp_path, "codex-tui", "read-only")
     with path.open("a", encoding="utf-8") as stream:
         stream.write(
@@ -603,9 +603,9 @@ def test_read_codex_mixed_turns_cannot_prove_one_starting_mode(tmp_path):
         )
     result = read_codex(_agent(), sessions=(path,))
     assert result["permissions.agent.starting_mode"] == {
-        "value": None,
-        "strength": "unknown",
-        "reason": "cannot-be-known-from-disk",
+        "value": "auto",
+        "strength": "likely",
+        "basis": ["transcript"],
     }
 
 
@@ -1253,3 +1253,71 @@ def test_read_codex_keeps_rule_sets_unknown_when_no_locations_were_supplied():
     answers = read_codex(_agent())
     for field in ("rule_sets", "widest_configured"):
         assert answers[f"permissions.agent.{field}"]["reason"] == "not-looked-at"
+
+
+@pytest.mark.happy
+def test_read_codex_synthetic_exec_custom_call_classifies_shell_and_credential_hints(tmp_path):
+    from datetime import UTC, datetime
+
+    timestamp = "2026-12-07T10:00:00Z"
+    javascript = """
+// await tools.exec_command({cmd: "ssh invented-private-comment"});
+const message = 'tools.exec_command({cmd: "gh invented-private-string"})';
+await tools.exec_command({timeout: 100, cmd: "aws invented-private-argument"});
+await tools.exec_command({cmd: `kubectl invented-private-template`});
+"""
+    rows = [
+        {"type": "session_meta", "payload": {"originator": "codex-tui"}},
+        {
+            "timestamp": timestamp,
+            "type": "response_item",
+            "payload": {
+                "type": "custom_tool_call",
+                "name": "exec",
+                "call_id": "fixture",
+                "input": javascript,
+                "arguments": '{"cmd":"ssh invented-private-wrong-field"}',
+            },
+        },
+        {
+            "timestamp": timestamp,
+            "type": "response_item",
+            "payload": {
+                "type": "function_call",
+                "name": "wait",
+                "call_id": "fixture-wait",
+                "arguments": "{}",
+            },
+        },
+    ]
+    session = _file(tmp_path, "fixture.jsonl", "\n".join(map(json.dumps, rows)))
+    answers = read_codex(_agent(), sessions=(session,), observed_at=datetime(2026, 12, 7, 12, tzinfo=UTC))
+    assert answers["activity.tool_uses"]["value"] == {"shell": 1, "other": 1}
+    used = answers["credentials.used"]
+    assert {item["kind"] for item in used["value"]} == {"aws-long-lived-key", "kube-context"}
+    assert used["strength"] == "likely"
+    assert "invented-private" not in repr(answers)
+
+
+@pytest.mark.happy
+def test_read_codex_reports_likely_zero_for_desktop_with_only_cli_sessions(tmp_path):
+    from datetime import UTC, datetime
+
+    session = _session(tmp_path, "codex-tui", "read-only")
+    args = {"sessions": (session,), "observed_at": datetime(2026, 12, 7, 12, tzinfo=UTC)}
+    answers = read_codex(_agent("chatgpt-desktop"), **args)
+    for field, value in (("activity.active_days", 0), ("activity.tool_uses", {})):
+        assert answers[field] == {
+            "value": value,
+            "strength": "likely",
+            "basis": ["transcript"],
+            "coverage": "partial",
+            "missing": ["not-looked-at"],
+        }
+    assert answers["run.last_active_at"]["reason"] == "not-looked-at"
+    assert (
+        read_codex(_agent("chatgpt-desktop"), **args, session_missing=("not-looked-at",))["activity.active_days"][
+            "strength"
+        ]
+        == "unknown"
+    )
