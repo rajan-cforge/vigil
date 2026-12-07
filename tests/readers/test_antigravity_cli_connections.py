@@ -174,49 +174,49 @@ def test_read_antigravity_cli_connections_reads_global_workspace_plugins_and_val
     assert result["connections.tool_servers"] == {
         "value": [
             {
-                "name": "user-defined-1",
+                "name": "local-db",
                 "scope": "user",
                 "source": "user-config",
                 "transport": "stdio",
                 "enabled": "yes",
             },
             {
-                "name": "user-defined-2",
+                "name": "remote-api",
                 "scope": "user",
                 "source": "user-config",
                 "transport": "streamable-http",
                 "enabled": "yes",
             },
             {
-                "name": "user-defined-3",
+                "name": "oauth-api",
                 "scope": "user",
                 "source": "user-config",
                 "transport": "streamable-http",
                 "enabled": "yes",
             },
             {
-                "name": "user-defined-4",
+                "name": "oauth-public",
                 "scope": "user",
                 "source": "user-config",
                 "transport": "streamable-http",
                 "enabled": "yes",
             },
             {
-                "name": "user-defined-5",
+                "name": "sse-srv",
                 "scope": "user",
                 "source": "user-config",
                 "transport": "http-sse",
                 "enabled": "no",
             },
             {
-                "name": "user-defined-6",
+                "name": "mystery",
                 "scope": "user",
                 "source": "user-config",
                 "transport": "other",
                 "enabled": "no",
             },
             {
-                "name": "user-defined-7",
+                "name": "ws-srv",
                 "scope": "project",
                 "source": "project-config",
                 "transport": "streamable-http",
@@ -566,3 +566,22 @@ def test_read_antigravity_cli_connections_classifies_mcp_credentials_by_key(
     assert credentials.get("missing") == ([gap] if gap else None)
     assert "invented" not in repr(answers)
     assert "FIXTURE_FIELD" not in repr(answers)
+
+
+@pytest.mark.unhappy
+@pytest.mark.parametrize("name", ["ghp_" + "a1B2c3D4" * 5, "x" * 121, "has space", "dot.name"])
+def test_read_antigravity_cli_connections_leaves_out_a_server_name_it_cannot_carry(tmp_path: Path, name: str) -> None:
+    """Real names by the #85 rule (owner, 2026-12-04): a name that fails it is left out with an unreadable gap; a
+    good name beside it is kept, and the bad one appears nowhere."""
+    g_mcp = tmp_path / ".gemini" / "config" / "mcp_config.json"
+    _write_json(g_mcp, {"mcpServers": {name: {"command": "node"}, "notes": {"command": "node"}}})
+    result = read_antigravity_cli_connections(
+        global_mcp_path=g_mcp,
+        global_hooks_path=tmp_path / ".gemini" / "config" / "hooks.json",
+        global_plugins_dir=None,
+        project_dirs=[],
+    )
+    servers = result["connections.tool_servers"]
+    assert [server["name"] for server in servers["value"]] == ["notes"]
+    assert "unreadable" in servers["missing"]
+    assert name not in json.dumps(result)
