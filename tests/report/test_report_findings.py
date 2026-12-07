@@ -304,3 +304,41 @@ def test_machine_findings_rank_codex_auto_mode_critical_unconfirmed_when_its_san
     item["permissions"]["agent"]["sandbox_network"] = UNKNOWN
     critical = _ranked(_found(item), "critical")
     assert len(critical) == 1 and critical[0]["unconfirmed"] == "unconfirmed: could not be read"
+
+
+# --- P1 (gate scan, 2026-12-07): with no session and no install-wide answer, the starting mode decides before the
+# configured rules. An unknown mode never lowers a rank (Grok Build: its run mode is undocumented).
+def _mode_only(starting: dict, credentials: object = (KEY,)) -> dict:
+    item = _agent("no-allow-rules", credentials)
+    agent = item["permissions"]["agent"]
+    del agent["widest_in_force"]
+    agent["widest_configured"] = {
+        "value": "no-allow-rules",
+        "strength": "exact",
+        "basis": ["settings-file"],
+        "coverage": "complete",
+    }
+    agent["starting_mode"] = starting
+    return item
+
+
+@pytest.mark.unhappy
+def test_machine_findings_never_lower_a_rank_for_an_unknown_starting_mode() -> None:
+    """Grok Build's mode is unknown (undocumented-by-vendor) and its rules allow nothing: with a long-lived key in
+    reach it is Critical, unconfirmed, never Low."""
+    mode = {"value": None, "strength": "unknown", "reason": "undocumented-by-vendor"}
+    found = _found(_mode_only(mode))
+    critical = _ranked(found, "critical")
+    assert len(critical) == 1 and critical[0]["unconfirmed"] == "unconfirmed: not documented by the vendor"
+    assert not _ranked(found, "low")
+
+
+@pytest.mark.unhappy
+@pytest.mark.parametrize(("mode", "words"), [("auto", "Acts without asking"), ("bypass", "Anything, in bypass mode")])
+def test_machine_view_takes_a_whole_install_auto_or_bypass_mode_over_the_rules(mode: str, words: str) -> None:
+    """A single-mode product in auto or bypass is shown so, whatever its rules allow."""
+    item = _mode_only(
+        {"value": mode, "strength": "likely", "basis": ["settings-file"], "determined_by": "settings-file"}
+    )
+    view = model.machine_view(RecordFile(scan=spec.example(7), items=(item,)))
+    assert view["agents"][0]["without_asking"].startswith(words)
