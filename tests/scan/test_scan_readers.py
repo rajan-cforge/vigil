@@ -42,6 +42,7 @@ _CODEX = {
     "run.ever_used",
 }
 _ANTIGRAVITY = {"activity.active_days", "activity.tool_uses", "run.ever_used", "run.last_active_on", "credentials.used"}
+_ANTIGRAVITY |= {"connections.tool_servers", "connections.hooks", "connections.plugins"}
 WIRED = {"claude-code": _CLAUDE, "codex-cli": _CODEX, "chatgpt-desktop": _CODEX, "antigravity-cli": _ANTIGRAVITY}
 """Per product, the fields a reader on main produces; every agent also gets credentials.in_reach."""
 
@@ -606,4 +607,40 @@ def test_product_answers_declares_codexs_activity_fields_when_the_reader_fails(
     answers = _readers.product_answers(agent, machine, machine["roots"], {})
     unknown = {"value": None, "strength": "unknown", "reason": "unreadable"}
     for field in ("activity.active_days", "activity.tool_uses", "run.last_active_at", "credentials.used"):
+        assert answers[field] == unknown, field
+
+
+# --- Antigravity CLI connections (claims AG7; gate scan 2026-12-07): tool servers by real name, hooks, plugins.
+@pytest.mark.happy
+def test_product_answers_reads_antigravity_clis_connections(tmp_path: Path) -> None:
+    """A server in ~/.gemini/config/mcp_config.json is in the record under its real name."""
+    from vigil.registry import Agent, Tri, TriValue
+    from vigil.scan._readers import product_answers
+
+    machine = _every_product(tmp_path)
+    config = machine["roots"].home / ".gemini" / "config"
+    config.mkdir(parents=True, exist_ok=True)
+    (config / "mcp_config.json").write_text(json.dumps({"mcpServers": {"example-notes": {"command": "node"}}}), "utf-8")
+    agent = Agent(id="antigravity-cli", name="Antigravity CLI", known=True, installed=TriValue(Tri.YES))
+    answers = product_answers(agent, machine, machine["roots"], {})
+    assert [server["name"] for server in answers["connections.tool_servers"]["value"]] == ["example-notes"]
+
+
+@pytest.mark.unhappy
+def test_product_answers_declares_antigravity_clis_connections_when_the_reader_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A connections reader that raises leaves tool servers, hooks and plugins unknown, unreadable."""
+    from vigil.registry import Agent, Tri, TriValue
+    from vigil.scan import _readers
+
+    def broken(**_kwargs: object) -> None:
+        raise OSError("zq")
+
+    monkeypatch.setattr(_readers, "read_antigravity_cli_connections", broken)
+    machine = _every_product(tmp_path)
+    agent = Agent(id="antigravity-cli", name="Antigravity CLI", known=True, installed=TriValue(Tri.YES))
+    answers = _readers.product_answers(agent, machine, machine["roots"], {})
+    unknown = {"value": None, "strength": "unknown", "reason": "unreadable"}
+    for field in ("connections.tool_servers", "connections.hooks", "connections.plugins"):
         assert answers[field] == unknown, field

@@ -398,5 +398,7 @@ def test_read_antigravity_cli_permissions_scan_wiring_records_reader_failure(
     readers: dict[str, dict[str, object]] = {}
     ans = _readers.product_answers(agent, {"now": 0}, roots, readers)
     assert ans["permissions.agent.widest_configured"] == {"value": None, "strength": "unknown", "reason": "unreadable"}
-    assert ans["credentials.in_settings"] == {"value": None, "strength": "unknown", "reason": "unreadable"}
+    # The connections reader also counts credentials in settings: the failed part is an unreadable gap, never none.
+    in_settings = ans["credentials.in_settings"]
+    assert in_settings["coverage"] == "partial" and "unreadable" in in_settings["missing"]
     assert readers["agent-settings"] == {"state": "failed", "reason": "unreadable"}
