@@ -1449,3 +1449,51 @@ prefix_rule(pattern=["git"], match=[["git", "two words"]])
     assert answer["value"][0]["allow"] == 3
     assert answer["value"][0]["groups"] == {"unrestricted-shell": 2, "runs-other-commands": 1}
     assert "invented" not in repr(answer)
+
+
+@pytest.mark.happy
+@pytest.mark.parametrize("agent_id", ["codex-cli", "chatgpt-desktop"])
+@pytest.mark.parametrize(("setting", "value"), [("true", "allowed"), ("false", "blocked"), (None, "blocked")])
+def test_read_codex_reports_workspace_sandbox_network_access(tmp_path, agent_id, setting, value):
+    settings = tmp_path / ".codex"
+    settings.mkdir()
+    text = 'sandbox_mode = "workspace-write"\n[sandbox_workspace_write]\n'
+    if setting is not None:
+        text += f"network_access = {setting}\n"
+    text += 'invented_private_field = "invented-private-value"\n'
+    user = _file(settings, "config.toml", text)
+    answer = read_codex(_agent(agent_id), **_settings(tmp_path, user=user))["permissions.agent.sandbox_network"]
+    assert answer["value"] == value
+    assert answer["strength"] == "likely"
+    assert answer["basis"] == ["vendor-documentation" if setting is None else "settings-file"]
+    assert answer["coverage"] == "partial"
+    if setting is not None:
+        assert answer["evidence"] == [{"file": "~/.codex/config.toml", "line": 3}]
+    assert "invented-private" not in repr(answer)
+
+
+@pytest.mark.unhappy
+@pytest.mark.parametrize(
+    ("text", "reason"),
+    [
+        ('sandbox_workspace_write.network_access = "invented-private-value"', "unreadable"),
+        ("sandbox_workspace_write.network_access = 1", "unreadable"),
+        ("sandbox_workspace_write = false", "unreadable"),
+        ("sandbox_workspace_write = {network_access = true}", "not-looked-at"),
+        ('sandbox_mode = "read-only"\nsandbox_workspace_write.network_access = true', "cannot-be-known-from-disk"),
+    ],
+)
+def test_read_codex_records_wrong_type_uninspected_or_inapplicable_network_settings(tmp_path, text, reason):
+    user = _file(tmp_path, "config.toml", text)
+    answer = read_codex(_agent(), **_settings(tmp_path, user=user))["permissions.agent.sandbox_network"]
+    assert answer == {"value": None, "strength": "unknown", "reason": reason}
+
+
+@pytest.mark.happy
+def test_read_codex_uses_network_layer_precedence_and_marks_unreadable_overrides(tmp_path):
+    user = _file(tmp_path, "user", "sandbox_workspace_write.network_access = false")
+    project = _file(tmp_path, "project", "sandbox_workspace_write.network_access = true")
+    branches = _settings(tmp_path, user=user, trusted_projects=(project,))
+    assert read_codex(_agent(), **branches)["permissions.agent.sandbox_network"]["value"] == "allowed"
+    project.write_text("sandbox_workspace_write = [", encoding="utf-8")
+    assert read_codex(_agent(), **branches)["permissions.agent.sandbox_network"]["reason"] == "unreadable"
