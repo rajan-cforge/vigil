@@ -1,0 +1,151 @@
+"""Claude Desktop reader (claims D1, D4; OBS-D1 to D11 in research-plan-remaining.md, observed on the owner's Mac,
+names only). Fixtures are invented; no real file is read."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+from vigil.readers.claude_desktop import default_claude_desktop_dir, read_claude_desktop
+
+UNKNOWN_HELD = {"value": None, "strength": "unknown", "reason": "held-in-vendor-account"}
+
+
+def _app(tmp_path: Path, config: object | None = None) -> Path:
+    app = tmp_path / "Library" / "Application Support" / "Claude"
+    app.mkdir(parents=True)
+    if config is not None:
+        text = config if isinstance(config, str) else json.dumps(config)
+        (app / "claude_desktop_config.json").write_text(text, encoding="utf-8")
+    return app
+
+
+def _session(app: Path, name: str, mode: object) -> Path:
+    folder = app / "claude-code-sessions" / "account" / "org"
+    folder.mkdir(parents=True, exist_ok=True)
+    path = folder / f"local_{name}.json"
+    path.write_text(json.dumps({"model": "invented", "permissionMode": mode, "cwd": "~/work"}), encoding="utf-8")
+    return path
+
+
+CONFIG = {
+    "mcpServers": {
+        "notes": {"command": "node", "args": ["server.js"], "env": {"NOTES_API_KEY": "invented", "NOTES_URL": "x"}},
+        "files": {"command": "npx", "env": {"FILES_TOKEN": "invented"}},
+    },
+    "preferences": {
+        "bypassPermissionsGateByAccount": {"account-a": False, "account-b": True},
+        "ccRemoteControlDefaultEnabled": True,
+        "remoteControlStayReachable": False,
+        "coworkBrowserToolsEnabled": True,
+    },
+    "coworkUserFilesPath": "~/Documents",
+}
+
+
+@pytest.mark.happy
+def test_default_claude_desktop_dir_is_the_documented_folder(tmp_path: Path) -> None:
+    """Claims D1: ~/Library/Application Support/Claude."""
+    assert default_claude_desktop_dir(tmp_path) == tmp_path / "Library" / "Application Support" / "Claude"
+
+
+@pytest.mark.unhappy
+def test_default_claude_desktop_dir_refuses_a_home_that_is_not_a_path() -> None:
+    with pytest.raises(TypeError):
+        default_claude_desktop_dir("~")  # type: ignore[arg-type]
+
+
+@pytest.mark.happy
+def test_read_claude_desktop_reads_servers_credentials_gate_relay_and_the_widest_session_mode(tmp_path: Path) -> None:
+    """Servers by real name, partial (remote connectors are in the account, D4); credential-named env names counted;
+    the bypass gate and remote control from preferences; the widest Code-session mode."""
+    app = _app(tmp_path, CONFIG)
+    sessions = [_session(app, "a", "acceptEdits"), _session(app, "b", "bypassPermissions"), _session(app, "c", "plan")]
+    answers = read_claude_desktop(app, sessions=sessions)
+    servers = answers["connections.tool_servers"]
+    assert [s["name"] for s in servers["value"]] == ["notes", "files"]
+    assert servers["value"][0] == {
+        "name": "notes",
+        "scope": "user",
+        "source": "user-config",
+        "transport": "stdio",
+        "enabled": "yes",
+    }
+    assert servers["coverage"] == "partial" and servers["missing"] == ["held-in-vendor-account"]
+    assert answers["credentials.in_settings"]["value"] == [
+        {"kind": "token-shaped-in-settings", "count": 2, "scope": "user"}
+    ]
+    assert answers["permissions.agent.bypass_available"]["value"] == "yes"
+    assert answers["connections.remote_relay"]["value"] == "yes"
+    assert answers["connections.account_connectors"] == UNKNOWN_HELD
+    assert answers["permissions.agent.starting_mode"]["value"] == "bypass"
+    assert answers["permissions.agent.starting_mode"]["strength"] == "likely"
+    text = json.dumps(answers)
+    assert "invented" not in text and "server.js" not in text and "NOTES_URL" not in text and "~/work" not in text
+
+
+@pytest.mark.happy
+def test_read_claude_desktop_reports_no_relay_and_no_bypass_when_every_switch_is_off(tmp_path: Path) -> None:
+    config = {
+        "mcpServers": {},
+        "preferences": {
+            "bypassPermissionsGateByAccount": {"account-a": False},
+            "ccRemoteControlDefaultEnabled": False,
+            "remoteControlStayReachable": False,
+        },
+    }
+    answers = read_claude_desktop(_app(tmp_path, config), sessions=[])
+    assert answers["permissions.agent.bypass_available"]["value"] == "no"
+    assert answers["connections.remote_relay"]["value"] == "no"
+    assert answers["credentials.in_settings"]["value"] == []
+    assert answers["connections.tool_servers"]["value"] == []
+
+
+@pytest.mark.unhappy
+def test_read_claude_desktop_without_a_config_or_sessions_says_what_it_could_not_tell(tmp_path: Path) -> None:
+    """No config file: no servers configured here (still partial for the account), switches unknown; no session
+    read: the mode cannot be known from the disk."""
+    answers = read_claude_desktop(_app(tmp_path), sessions=[])
+    assert answers["connections.tool_servers"]["value"] == []
+    assert answers["permissions.agent.bypass_available"]["strength"] == "unknown"
+    assert answers["connections.remote_relay"]["strength"] == "unknown"
+    assert answers["permissions.agent.starting_mode"] == {
+        "value": None,
+        "strength": "unknown",
+        "reason": "cannot-be-known-from-disk",
+    }
+
+
+@pytest.mark.unhappy
+@pytest.mark.parametrize(
+    "raw", ["{", "[]", '{"mcpServers": 7}', '{"preferences": {"remoteControlStayReachable": "x"}}']
+)
+def test_read_claude_desktop_marks_a_config_it_cannot_read_and_never_raises(tmp_path: Path, raw: str) -> None:
+    answers = read_claude_desktop(_app(tmp_path, raw), sessions=None)
+    for field in ("connections.tool_servers", "credentials.in_settings", "connections.remote_relay"):
+        assert answers[field]["strength"] == "unknown" and answers[field]["reason"] == "unreadable", field
+    assert answers["permissions.agent.starting_mode"]["reason"] == "not-looked-at"
+
+
+@pytest.mark.unhappy
+def test_read_claude_desktop_leaves_out_a_server_name_it_cannot_carry(tmp_path: Path) -> None:
+    """The #85 name rule: a secret-shaped name is left out with an unreadable gap and appears nowhere."""
+    bad = "ghp_" + "a1B2c3D4" * 5
+    app = _app(tmp_path, {"mcpServers": {bad: {"command": "node"}, "notes": {"command": "node"}}})
+    servers = read_claude_desktop(app, sessions=[])["connections.tool_servers"]
+    assert [s["name"] for s in servers["value"]] == ["notes"] and "unreadable" in servers["missing"]
+    assert bad not in json.dumps(servers)
+
+
+@pytest.mark.unhappy
+def test_read_claude_desktop_keeps_session_gaps_and_an_unrecognised_mode_as_the_widest_case(tmp_path: Path) -> None:
+    """An unreadable session file is a gap; a mode the reader does not know is 'other', which could be wider."""
+    app = _app(tmp_path, CONFIG)
+    good = _session(app, "a", "acceptEdits")
+    broken = good.parent / "local_b.json"
+    broken.write_text("{", encoding="utf-8")
+    odd = _session(app, "c", "someNewMode")
+    answers = read_claude_desktop(app, sessions=[good, broken, odd])
+    mode = answers["permissions.agent.starting_mode"]
+    assert mode["value"] == "other" and "unreadable" in mode["missing"]
