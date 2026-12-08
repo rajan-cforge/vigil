@@ -98,3 +98,166 @@ def test_read_openclaw_keeps_malformed_config_and_rules_unknown(tmp_path):
     ):
         assert answers[field]["reason"] == "unreadable"
     assert "invented-private" not in repr(answers)
+
+
+@pytest.mark.unhappy
+@pytest.mark.parametrize(
+    "text",
+    [
+        "null",
+        "[]",
+        '{ "agents":',
+        '{"field": 1, "field": 2}',
+        '{"deep":' + "[" * 66 + "0" + "]" * 66 + "}",
+        " " * (1024 * 1024 + 1),
+    ],
+)
+def test_read_openclaw_rejects_bad_json_without_hiding_other_file(tmp_path, text):
+    from vigil.readers.openclaw import read_openclaw
+
+    _settings(tmp_path, "exec-approvals.json", {"agents": {}})
+    (tmp_path / ".openclaw" / "openclaw.json").write_text(text, encoding="utf-8")
+    answers = read_openclaw(home=tmp_path, gateway_running=True)
+    for field in (
+        "permissions.agent.sandbox",
+        "connections.remote_control",
+        "credentials.in_settings",
+        "exposure.listening",
+    ):
+        assert answers[field]["reason"] == "unreadable"
+    assert answers["permissions.agent.rule_sets"]["value"] == []
+
+
+@pytest.mark.unhappy
+def test_read_openclaw_records_uninspected_credentials_and_absent_files(tmp_path):
+    from vigil.readers.openclaw import read_openclaw
+
+    answers = read_openclaw(home=tmp_path, gateway_running=True)
+    assert all(answer["reason"] == "not-looked-at" for answer in answers.values())
+    _settings(
+        tmp_path,
+        "openclaw.json",
+        {
+            "channels": {
+                "telegram": {"enabled": False, "botToken": {"source": "env", "provider": "fixture", "id": "fixture"}}
+            },
+            "gateway": {"auth": {"token": "", "password": "invented-private-password"}},
+        },
+    )
+    _settings(tmp_path, "exec-approvals.json", {"socket": {"token": False}})
+    answers = read_openclaw(home=tmp_path, gateway_running=True)
+    assert answers["permissions.agent.sandbox"]["reason"] == "cannot-be-known-from-disk"
+    assert answers["exposure.listening"]["reason"] == "not-looked-at"
+    assert answers["connections.remote_control"]["value"] == [{"channel": "telegram", "enabled": "no"}]
+    assert answers["credentials.in_settings"]["value"] == [
+        {"kind": "password-like-in-settings", "count": 1, "scope": "user"}
+    ]
+    assert answers["credentials.in_settings"]["missing"] == ["not-looked-at", "unreadable"]
+    assert "invented-private" not in repr(answers)
+
+
+@pytest.mark.happy
+@pytest.mark.parametrize(
+    ("address", "bound"),
+    [
+        ("::", "every-interface"),
+        ("127.0.0.1", "this-machine-only"),
+        ("192.0.2.1", "network-address"),
+    ],
+)
+def test_read_openclaw_reports_custom_address_scope_without_address(tmp_path, address, bound):
+    from vigil.readers.openclaw import read_openclaw
+
+    _settings(tmp_path, "openclaw.json", {"gateway": {"port": 18789, "bind": "custom", "customBindHost": address}})
+    answer = read_openclaw(home=tmp_path, gateway_running=True)["exposure.listening"]
+    assert answer["value"] == [{"port": 18789, "bound": bound, "owner": "agent"}]
+    assert address not in repr(answer)
+
+
+@pytest.mark.unhappy
+@pytest.mark.parametrize(
+    "field",
+    [
+        {"gateway": {"port": 18789, "bind": "custom", "customBindHost": []}},
+        {"gateway": {"port": 18789, "bind": "custom", "customBindHost": "invented-private-address"}},
+        {"gateway": {"port": 18789, "bind": "loopback", "auth": {"mode": "invented-private-mode"}}},
+    ],
+)
+def test_read_openclaw_invalid_gateway_scope_is_unreadable(tmp_path, field):
+    from vigil.readers.openclaw import read_openclaw
+
+    _settings(tmp_path, "openclaw.json", field)
+    assert read_openclaw(home=tmp_path, gateway_running=True)["exposure.listening"]["reason"] == "unreadable"
+
+
+@pytest.mark.unhappy
+@pytest.mark.parametrize("value", [None, 3, True])
+def test_read_openclaw_rejects_non_array_approval_lists(tmp_path, value):
+    from vigil.readers.openclaw import read_openclaw
+
+    _settings(tmp_path, "exec-approvals.json", {"agents": {"fixture": {"allowlist": value}}})
+    answers = read_openclaw(home=tmp_path)
+    for field in ("rule_sets", "widest_configured"):
+        assert answers[f"permissions.agent.{field}"]["reason"] == "unreadable"
+
+
+@pytest.mark.unhappy
+def test_read_openclaw_rejects_bad_telegram_senders_and_preserves_other_answers(tmp_path):
+    from vigil.readers.openclaw import read_openclaw
+
+    _settings(
+        tmp_path,
+        "openclaw.json",
+        {
+            "agents": {"defaults": {"sandbox": {"mode": "all"}}},
+            "channels": {"telegram": {"enabled": True, "allowFrom": [True]}},
+        },
+    )
+    answers = read_openclaw(home=tmp_path)
+    assert answers["permissions.agent.sandbox"]["value"] == "on"
+    assert answers["connections.remote_control"]["reason"] == "unreadable"
+
+
+@pytest.mark.unhappy
+def test_read_openclaw_rejects_wrong_object_type_only_for_affected_answers(tmp_path):
+    from vigil.readers.openclaw import read_openclaw
+
+    _settings(
+        tmp_path,
+        "openclaw.json",
+        {
+            "agents": False,
+            "channels": {"telegram": {"enabled": False}},
+        },
+    )
+    answers = read_openclaw(home=tmp_path)
+    assert answers["permissions.agent.sandbox"]["reason"] == "unreadable"
+    assert answers["connections.remote_control"]["value"][0]["enabled"] == "no"
+
+
+@pytest.mark.happy
+def test_read_openclaw_answers_pass_record_writer_without_leaking_settings(tmp_path):
+    from tests.record.test_record_write import _agent, _lines, _machine, _scan_fields
+    from vigil.readers.openclaw import read_openclaw
+    from vigil.record import write_record
+
+    _settings(
+        tmp_path,
+        "openclaw.json",
+        {
+            "agents": {"defaults": {"sandbox": {"mode": "off"}}},
+            "channels": {"telegram": {"enabled": True, "dmPolicy": "pairing", "botToken": "invented-private-token"}},
+            "gateway": {"port": 18789, "bind": "loopback"},
+        },
+    )
+    _settings(
+        tmp_path, "exec-approvals.json", {"agents": {"fixture": {"allowlist": [{"pattern": "/fixture/bin/git"}]}}}
+    )
+    uid, entry, fields = _agent(1)
+    fields["run.instances"] = {"value": None, "strength": "unknown", "reason": "not-looked-at"}
+    fields.update(read_openclaw(home=tmp_path, gateway_running=True))
+    path = write_record(_machine((uid, entry, fields)), _scan_fields(), {uid: fields}, tmp_path)
+    scan, line = _lines(path)
+    assert scan["item_refused"] == []
+    assert line["connections"]["remote_control"]["value"][0]["channel"] == "telegram"
+    assert "invented-private-token" not in repr(line)
