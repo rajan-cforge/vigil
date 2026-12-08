@@ -169,3 +169,23 @@ def test_read_claude_desktop_answers_pass_the_record_validator(tmp_path: Path) -
             node = node.setdefault(key, {})
         node[last] = answer
     assert validate_line(json.dumps(line)) == []
+
+
+@pytest.mark.unhappy
+def test_read_claude_desktop_marks_a_disabled_server_and_skips_a_session_without_a_mode(tmp_path: Path) -> None:
+    """A disabled server is enabled 'no'; a session file with no permissionMode adds nothing."""
+    app = _app(tmp_path, {"mcpServers": {"notes": {"command": "node", "disabled": True}}})
+    quiet = app / "claude-code-sessions" / "account" / "org"
+    quiet.mkdir(parents=True)
+    (quiet / "local_q.json").write_text(json.dumps({"model": "invented"}), encoding="utf-8")
+    answers = read_claude_desktop(app, sessions=[quiet / "local_q.json", _session(app, "a", "plan")])
+    assert answers["connections.tool_servers"]["value"][0]["enabled"] == "no"
+    assert answers["permissions.agent.starting_mode"]["value"] == "plan"
+
+
+@pytest.mark.unhappy
+def test_read_claude_desktop_with_no_folder_looks_at_nothing() -> None:
+    """With no application folder given, every settings answer is not looked at, never none."""
+    answers = read_claude_desktop(None, sessions=None)
+    for field in ("connections.tool_servers", "credentials.in_settings", "permissions.agent.bypass_available"):
+        assert answers[field] == {"value": None, "strength": "unknown", "reason": "not-looked-at"}, field

@@ -164,9 +164,10 @@ def read_claude_desktop(
         "connections.account_connectors": _unknown("held-in-vendor-account"),
         "permissions.agent.starting_mode": _mode(sessions),
     }
-    status, config = ("unreadable", None) if app_dir is None else read_json_file(app_dir / CONFIG_NAME, _parse_config)
     if app_dir is None:
-        status = "not-looked-at"
+        status, config = "not-looked-at", None
+    else:
+        status, config = read_json_file(app_dir / CONFIG_NAME, _parse_config)
     if status in ("unreadable", "not-looked-at") or (status != "missing" and config is None):
         reason = status if status == "not-looked-at" else "unreadable"
         for field in ("connections.tool_servers", "credentials.in_settings", "connections.remote_relay"):
