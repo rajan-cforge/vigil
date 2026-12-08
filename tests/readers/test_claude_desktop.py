@@ -7,6 +7,7 @@ import json
 from pathlib import Path
 
 import pytest
+
 from vigil.readers.claude_desktop import default_claude_desktop_dir, read_claude_desktop
 
 UNKNOWN_HELD = {"value": None, "strength": "unknown", "reason": "held-in-vendor-account"}
@@ -149,3 +150,22 @@ def test_read_claude_desktop_keeps_session_gaps_and_an_unrecognised_mode_as_the_
     answers = read_claude_desktop(app, sessions=[good, broken, odd])
     mode = answers["permissions.agent.starting_mode"]
     assert mode["value"] == "other" and "unreadable" in mode["missing"]
+
+
+@pytest.mark.happy
+def test_read_claude_desktop_answers_pass_the_record_validator(tmp_path: Path) -> None:
+    """Every answer, placed on an agent line, passes validate_line (the writer would refuse the line otherwise)."""
+    from tests.record import spec
+    from vigil.record import validate_line
+
+    app = _app(tmp_path, CONFIG)
+    answers = read_claude_desktop(app, sessions=[_session(app, "a", "auto")])
+    line = spec.example(1)
+    del line["run"]["instances"]
+    for path, answer in answers.items():
+        node = line
+        *parents, last = path.split(".")
+        for key in parents:
+            node = node.setdefault(key, {})
+        node[last] = answer
+    assert validate_line(json.dumps(line)) == []

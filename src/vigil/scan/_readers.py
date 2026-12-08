@@ -30,6 +30,7 @@ from vigil.readers.antigravity_cli_transcripts import (
 from vigil.readers.claude_code_connections import default_claude_code_connection_paths, read_claude_code_connections
 from vigil.readers.claude_code_modes import default_claude_code_mode_paths, read_claude_code_modes
 from vigil.readers.claude_code_transcripts import default_claude_code_transcripts_dir, read_claude_code_transcripts
+from vigil.readers.claude_desktop import default_claude_desktop_dir, read_claude_desktop
 from vigil.readers.codex import read_codex
 from vigil.readers.credentials import read_agent_login_in_reach, read_developer_credentials_in_reach
 from vigil.readers.credentials.identifiers import read_identified_credentials_in_reach
@@ -80,6 +81,8 @@ _AG_PERM_FIELDS = (
 )
 _IN_REACH = "credentials.in_reach"
 _IN_SETTINGS = "credentials.in_settings"
+_DESKTOP_FIELDS = ("connections.tool_servers", "credentials.in_settings", "permissions.agent.bypass_available")
+_DESKTOP_FIELDS += ("connections.remote_relay", "connections.account_connectors", "permissions.agent.starting_mode")
 _AG_CONN_FIELDS = ("connections.tool_servers", "connections.hooks", "connections.plugins", _IN_SETTINGS)
 _CRED = "credentials-in-reach"
 _ORDER = ("verified", "exact", "likely", "unknown")
@@ -269,6 +272,19 @@ def product_answers(agent: Agent, machine: Mapping, roots: Roots, readers: dict)
             starting_mode=answers.get("permissions.agent.starting_mode"),
         )
         return answers
+    if agent.id == "claude-desktop":
+        app = default_claude_desktop_dir(home)
+        listed = _files(app / "claude-code-sessions", ".json")
+        sessions = None if listed is None else [path for path in listed if path.name.startswith("local_")]
+        desktop = _call(readers, "agent-settings", _DESKTOP_FIELDS, lambda: read_claude_desktop(app, sessions=sessions))
+        # Its mode is one install-wide setting (OBS-D11); no rule set is read, so only auto or bypass decides.
+        desktop["permissions.agent.widest_in_force"] = install_widest_in_force(
+            _unknown("no-reader"),
+            agent_id=agent.id,
+            version=agent.version,
+            starting_mode=desktop.get("permissions.agent.starting_mode"),
+        )
+        return desktop
     if agent.id == "antigravity-cli":
         settings = default_antigravity_cli_settings_path(home)
         perms = _call(

@@ -190,7 +190,9 @@ def read_claude_desktop(
     ]
     answers["connections.tool_servers"] = _answer(servers, missing=gaps)
     credentials = [{"kind": "token-shaped-in-settings", "count": config.secret_names, "scope": "user"}]
-    answers["credentials.in_settings"] = _answer(credentials if config.secret_names else [], "likely")
+    answers["credentials.in_settings"] = _answer(credentials if config.secret_names else [], "likely") | {
+        "coverage": "complete"  # a list answer always says how much of it was read
+    }
     answers["permissions.agent.bypass_available"] = _switch(config.gates)
     answers["connections.remote_relay"] = _switch(config.relay)
     return answers
