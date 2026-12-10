@@ -754,6 +754,36 @@ def test_product_answers_declares_openclaws_fields_when_the_reader_fails(
 
 
 @pytest.mark.unhappy
+def test_product_answers_leaves_a_denied_openclaw_agents_allowlist_out_of_force(tmp_path: Path) -> None:
+    """Codex's case on #120: a denied agent's interpreter allowlist is configured, never in force."""
+    from vigil.registry import Agent, Tri, TriValue
+    from vigil.scan._readers import product_answers
+
+    machine = _every_product(tmp_path)
+    folder = machine["roots"].home / ".openclaw"
+    folder.mkdir(parents=True)
+    approvals = {"agents": {"main": {"security": "deny", "allowlist": [{"pattern": "/fixture/bin/python3*"}]}}}
+    (folder / "exec-approvals.json").write_text(json.dumps(approvals), "utf-8")
+    agent = Agent(id="openclaw", name="OpenClaw", known=True, installed=TriValue(Tri.YES), version="2026.4.1")
+    answers = product_answers(agent, machine, machine["roots"], {})
+    assert answers["permissions.agent.widest_configured"]["value"] == "interpreter-or-shell"
+    assert answers["permissions.agent.widest_in_force"]["value"] == "no-allow-rules"
+    assert not any(key.startswith("openclaw.") for key in answers)
+
+
+@pytest.mark.happy
+def test_product_answers_passes_openclaws_version_for_its_default_policy(tmp_path: Path) -> None:
+    """R17b: from 2026.5.7 an unset policy is full on gateway and node, so the install-wide answer is bypass."""
+    from vigil.registry import Agent, Tri, TriValue
+    from vigil.scan._readers import product_answers
+
+    machine = _every_product(tmp_path)
+    agent = Agent(id="openclaw", name="OpenClaw", known=True, installed=TriValue(Tri.YES), version="2026.5.7")
+    answers = product_answers(agent, machine, machine["roots"], {})
+    assert answers["permissions.agent.widest_in_force"]["value"] == "bypass-mode"
+
+
+@pytest.mark.unhappy
 @pytest.mark.parametrize(("security", "in_force"), [("full", "bypass-mode"), (None, None)])
 def test_product_answers_takes_openclaws_exec_security_mode_over_its_allowlist(
     tmp_path: Path, security: str | None, in_force: str | None

@@ -133,6 +133,8 @@ def test_read_openclaw_records_uninspected_credentials_and_absent_files(tmp_path
     from vigil.readers.openclaw import read_openclaw
 
     answers = read_openclaw(home=tmp_path, gateway_running=True)
+    mode = answers.pop("permissions.agent.starting_mode")
+    assert mode["reason"] == "not-set"  # no file sets the policy and no version picks a default (R17b)
     assert all(answer["reason"] == "not-looked-at" for answer in answers.values())
     _settings(
         tmp_path,
@@ -266,14 +268,14 @@ def test_read_openclaw_answers_pass_record_writer_without_leaking_settings(tmp_p
 # --- P1 (Codex's review of #117 and #120; reviewer's addendum 2026-12-10): OpenClaw's effective exec policy is the
 # stricter of two layers, tools.exec.* in openclaw.json and the approvals file (defaults, then agents.<id>); an omitted
 # approvals value falls back to tools.exec. The widest agent's effective value is the starting mode.
-def _exec(tmp_path, tools=None, approvals=None):
+def _exec(tmp_path, tools=None, approvals=None, version=None):
     from vigil.readers.openclaw import read_openclaw
 
     if tools is not None:
         _settings(tmp_path, "openclaw.json", {"tools": {"exec": tools}})
     if approvals is not None:
         _settings(tmp_path, "exec-approvals.json", approvals)
-    return read_openclaw(home=tmp_path)["permissions.agent.starting_mode"]
+    return read_openclaw(home=tmp_path, version=version)["permissions.agent.starting_mode"]
 
 
 @pytest.mark.happy
@@ -305,7 +307,7 @@ def test_read_openclaw_reports_the_widest_agent_not_the_defaults(tmp_path):
 @pytest.mark.parametrize(
     ("tools", "approvals", "reason"),
     [
-        (None, {"agents": {}}, "undocumented-by-vendor"),  # neither layer set: the docs give no default
+        (None, {"agents": {}}, "not-set"),  # neither layer set and no version: no sourced default
         ({"security": "invented"}, None, "cannot-be-known-from-disk"),
         ({"security": 7}, None, "unreadable"),
         (None, {"defaults": [], "agents": {}}, "unreadable"),
@@ -325,3 +327,111 @@ def test_read_openclaw_leaves_the_exec_policy_unknown_when_a_layer_cannot_be_rea
     (tmp_path / ".openclaw" / "openclaw.json").write_text("{", encoding="utf-8")
     _settings(tmp_path, "exec-approvals.json", {"defaults": {"security": "allowlist"}})
     assert read_openclaw(home=tmp_path)["permissions.agent.starting_mode"]["reason"] == "unreadable"
+
+
+@pytest.mark.happy
+@pytest.mark.parametrize(
+    ("version", "mode"),
+    [
+        ("2026.4.1", "manual"),  # up to 2026.4.1: allowlist, ask on-miss (R17b)
+        ("2026.3.12", "manual"),
+        ("2026.5.7", "bypass"),  # from 2026.5.7: full on gateway and node (R17b)
+        ("2026.7.1-2", "bypass"),
+    ],
+)
+def test_read_openclaw_uses_the_version_default_when_no_layer_sets_security(tmp_path, version, mode):
+    answer = _exec(tmp_path, None, {"agents": {}}, version=version)
+    assert answer == {
+        "value": mode,
+        "strength": "likely",
+        "basis": ["package-metadata", "settings-file", "vendor-documentation"],
+        "determined_by": "built-in-default-for-version",
+    }
+
+
+@pytest.mark.happy
+def test_read_openclaw_uses_the_version_default_when_neither_file_exists(tmp_path):
+    from vigil.readers.openclaw import read_openclaw
+
+    answer = read_openclaw(home=tmp_path, version="2026.4.1")["permissions.agent.starting_mode"]
+    assert answer["value"] == "manual" and answer["determined_by"] == "built-in-default-for-version"
+
+
+@pytest.mark.unhappy
+@pytest.mark.parametrize("version", ["2026.5.0", "2026.4.2", None, "fixture"])
+def test_read_openclaw_leaves_an_unsourced_version_default_unknown(tmp_path, version):
+    """Between 2026.4.2 and 2026.5.6, or no usable version: not sourced, so unknown (ranked as possibly full)."""
+    assert _exec(tmp_path, None, {"agents": {}}, version=version) == {
+        "value": None,
+        "strength": "unknown",
+        "reason": "not-set",
+    }
+
+
+@pytest.mark.unhappy
+def test_read_openclaw_lets_a_known_full_agent_decide_over_an_unsourced_default(tmp_path):
+    approvals = {"agents": {"main": {"security": "full"}}}
+    assert _exec(tmp_path, None, approvals, version="2026.5.0")["value"] == "bypass"
+
+
+@pytest.mark.unhappy
+def test_read_openclaw_leaves_one_unset_context_unknown_without_a_sourced_default(tmp_path):
+    """The defaults are unset and the version unsourced: the agents without their own setting could run anything."""
+    approvals = {"agents": {"main": {"security": "allowlist"}}}
+    assert _exec(tmp_path, None, approvals, version="2026.5.0")["reason"] == "not-set"
+
+
+@pytest.mark.unhappy
+def test_read_openclaw_marks_a_setting_over_the_version_default_as_the_settings_file(tmp_path):
+    approvals = {"defaults": {"security": "full"}}
+    answer = _exec(tmp_path, None, approvals, version="2026.4.1")
+    assert answer["value"] == "bypass" and answer["determined_by"] == "settings-file"
+
+
+def _link_layer(tmp_path, name):
+    target = tmp_path / "elsewhere.json"
+    target.write_text(json.dumps({"tools": {"exec": {"security": "deny"}}}), encoding="utf-8")
+    (tmp_path / ".openclaw").mkdir(exist_ok=True)
+    (tmp_path / ".openclaw" / name).symlink_to(target)
+
+
+@pytest.mark.unhappy
+def test_read_openclaw_leaves_the_policy_unknown_when_a_layer_is_skipped(tmp_path):
+    """Codex's case: a linked openclaw.json is not followed; the full approvals could be narrowed by it."""
+    _link_layer(tmp_path, "openclaw.json")
+    answer = _exec(tmp_path, None, {"defaults": {"security": "full"}}, version="2026.4.1")
+    assert answer == {"value": None, "strength": "unknown", "reason": "not-looked-at"}
+
+
+@pytest.mark.unhappy
+@pytest.mark.parametrize(
+    ("linked", "tools", "approvals"),
+    [
+        ("exec-approvals.json", {"security": "deny"}, None),
+        ("openclaw.json", None, {"defaults": {"security": "deny"}, "agents": {"main": {"security": "deny"}}}),
+    ],
+)
+def test_read_openclaw_keeps_a_denial_that_no_skipped_layer_can_widen(tmp_path, linked, tools, approvals):
+    """The stricter layer wins, so a read layer that denies every context decides even with the other skipped."""
+    _link_layer(tmp_path, linked)
+    answer = _exec(tmp_path, tools, approvals)
+    assert answer["value"] == "manual" and answer["determined_by"] == "settings-file"
+
+
+@pytest.mark.unhappy
+def test_read_openclaw_keeps_a_denied_agents_allowlist_configured_but_not_in_force(tmp_path):
+    """Codex's case: a denied agent keeps an interpreter allowlist; it is configured evidence, never in force."""
+    from vigil.readers.openclaw import IN_FORCE_RULE_SETS, read_openclaw
+
+    approvals = {
+        "defaults": {"security": "allowlist"},
+        "agents": {
+            "main": {"security": "deny", "allowlist": [{"pattern": "/fixture/bin/python3*"}]},
+            "helper": {"allowlist": [{"pattern": "/fixture/bin/git"}]},
+        },
+    }
+    _settings(tmp_path, "exec-approvals.json", approvals)
+    answers = read_openclaw(home=tmp_path)
+    assert answers["permissions.agent.widest_configured"]["value"] == "interpreter-or-shell"
+    in_force = answers[IN_FORCE_RULE_SETS]["value"]
+    assert [shape["program"] for shape in in_force[0]["rule_shapes"]] == ["git"]
