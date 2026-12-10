@@ -218,3 +218,14 @@ def test_discover_npm_install_state_leaves_malformed_program_unknown(manifest_ro
     (result,) = discover((_entry("package", paths=("{brew}/lib/node_modules/fixture",)),), manifest_roots)
     assert result.install.identifier == "fixture"
     assert result.install.state is None and result.install.state_reason == "unreadable"
+
+
+@pytest.mark.unhappy
+def test_discover_keeps_browser_install_when_only_source_is_malformed(manifest_roots):
+    """Malformed optional provenance does not erase a confirmed extension or its version."""
+    _write(_chrome(manifest_roots), {"version": "2.0", "update_url": {"fixture-marker": False}})
+    (result,) = discover((_entry("browser-extension", ids=(_CHROME_ID,)),), manifest_roots)
+    assert result.installed.state is Tri.YES
+    assert result.install.versions == ("2.0",)
+    assert result.install.source is None and result.install.source_reason == "unreadable"
+    assert "fixture-marker" not in repr(result.install)
