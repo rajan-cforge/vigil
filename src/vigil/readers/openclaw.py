@@ -25,8 +25,7 @@ _AS_MODE = {"deny": "manual", "allowlist": "manual", "ask": "manual", "auto": "a
 """full runs anything (bypass), auto is auto mode; the rest leave the allowlist to decide (deny allows nothing, so the
 rules can only over-report)."""
 _MISSING = object()
-IN_FORCE_RULE_SETS = "openclaw.rule_sets_in_force"
-"""The rule sets of agents whose policy is not deny, for the scan's in-force rollup; never a record field."""
+_HOSTS = {"sandbox", "gateway", "node", "auto"}
 _LAST_ALLOWLIST_DEFAULT = (2026, 4, 1)
 _FIRST_FULL_DEFAULT = (2026, 5, 7)
 """Claims R17b (OBS-D16): unset, the policy is allowlist (ask on-miss) up to 2026.4.1 and full from 2026.5.7 on the
@@ -79,23 +78,42 @@ def _sandbox(document: dict) -> dict[str, object]:
 
 
 def _per_agent_patterns(approvals: dict, denied: frozenset[str]):
+    """Each allowlist entry, with whether its agent's effective policy denies everything."""
     for name, raw_agent in _section(approvals, "agents").items():
         allowlist = _object(raw_agent).get("allowlist", [])
         if not isinstance(allowlist, list):
             raise _BadSetting
-        if name not in denied:
-            yield from allowlist
+        for entry in allowlist:
+            yield name in denied, entry
+
+
+def _rule_set(groups: Counter[str], shapes: Counter[tuple[str, str]], in_force: bool) -> dict[str, object]:
+    rule_set: dict[str, object] = {
+        "scope": "user",
+        "allow": sum(groups.values()),
+        "ask": 0,
+        "deny": 0,
+        "groups": dict(groups),
+        "default_mode": "not-set",
+        "rule_shapes": [
+            {"list": "allow", "tool": "shell", "program": program, "wide": wide, "count": count}
+            for (program, wide), count in sorted(shapes.items())
+        ],
+    }
+    return rule_set if in_force else rule_set | {"in_force": "no"}
 
 
 def _rules(document: dict | None, gap: str | None, denied: frozenset[str] = frozenset()) -> tuple[dict, dict]:
+    """The approval allowlists as rule sets: the agents whose policy allows anything, then (marked not in force) those
+    whose policy denies everything, which stay configured evidence (Codex's reviews of #120)."""
     if document is None:
         unknown = _unknown(gap or "not-looked-at")
         return unknown, dict(unknown)
-    groups: Counter[str] = Counter()
-    shapes: Counter[tuple[str, str]] = Counter()
+    groups: dict[bool, Counter[str]] = {False: Counter(), True: Counter()}
+    shapes: dict[bool, Counter[tuple[str, str]]] = {False: Counter(), True: Counter()}
     gaps = {"not-looked-at"}  # Effective tool policy and elevated exec are separate from approval patterns (R17).
     try:
-        for entry in _per_agent_patterns(document, denied):
+        for is_denied, entry in _per_agent_patterns(document, denied):
             pattern = _object(entry).get("pattern")
             if not isinstance(pattern, str) or not pattern.strip():
                 raise _BadSetting
@@ -103,29 +121,12 @@ def _rules(document: dict | None, gap: str | None, denied: frozenset[str] = froz
             program = name if name in _SHELL_PROGRAMS else "[other]"
             wide = "yes" if pattern.endswith("*") else "no"
             group = "ungrouped" if program == "[other]" else classify_shell_rule_stream(iter(f"{program} *"))
-            groups[group] += 1
-            shapes[program, wide] += 1
+            groups[is_denied][group] += 1
+            shapes[is_denied][program, wide] += 1
     except _BadSetting:
         unknown = _unknown("unreadable")
         return unknown, dict(unknown)
-    sets = (
-        [
-            {
-                "scope": "user",
-                "allow": sum(groups.values()),
-                "ask": 0,
-                "deny": 0,
-                "groups": dict(groups),
-                "default_mode": "not-set",
-                "rule_shapes": [
-                    {"list": "allow", "tool": "shell", "program": program, "wide": wide, "count": count}
-                    for (program, wide), count in sorted(shapes.items())
-                ],
-            }
-        ]
-        if groups
-        else []
-    )
+    sets = [_rule_set(groups[d], shapes[d], not d) for d in (False, True) if groups[d]]
     return _evidence(sets, gaps), compute_widest_configured(
         sets, strengths=("likely",), basis=("settings-file",), coverage="partial", missing=sorted(gaps)
     )
@@ -245,15 +246,29 @@ def _stricter(*values: str | None) -> str | None:
     return min(present, key=_STRICTNESS.__getitem__) if present else None
 
 
-def _version_default(version: object) -> str | None:
-    """Claims R17b: the documented policy when no layer sets one, by installed version; None when not sourced."""
+def _version_default(version: object, host: str | None) -> str | None:
+    """Claims R17b: the documented policy when no layer sets one, by installed version and exec host; None when not
+    sourced. A sandbox host defaults to deny; gateway, node and auto (the gateway unless a sandbox runtime is active,
+    so never narrower) take the gateway's default."""
     parts = re.match(r"(\d+)\.(\d+)\.(\d+)", version) if isinstance(version, str) else None
     found = tuple(int(part) for part in parts.groups()) if parts else None
-    if found is not None and found <= _LAST_ALLOWLIST_DEFAULT:
-        return "allowlist"
-    if found is not None and found >= _FIRST_FULL_DEFAULT:
-        return "full"
-    return None
+    sourced = found is not None and (found <= _LAST_ALLOWLIST_DEFAULT or found >= _FIRST_FULL_DEFAULT)
+    if not sourced:
+        return None
+    if host == "sandbox":
+        return "deny"
+    return "allowlist" if found <= _LAST_ALLOWLIST_DEFAULT else "full"  # type: ignore[operator]
+
+
+def _host(config: dict | None) -> str | None:
+    host = _section(_section(config or {}, "tools"), "exec").get("host", _MISSING)
+    if host is _MISSING:
+        return None
+    if not isinstance(host, str):
+        raise _BadSetting
+    if host not in _HOSTS:
+        raise LookupError
+    return host
 
 
 def _contexts(config: dict | None, approvals: dict | None) -> dict[str | None, str | None]:
@@ -281,15 +296,17 @@ def _exec_policy(
     gaps = sorted({g for g in (config_gap, gap) if g}, key=lambda g: g != "unreadable")
     try:
         contexts = _contexts(config, approvals)
+        host = _host(config)
     except LookupError:
         return _unknown("cannot-be-known-from-disk"), frozenset()
     except ValueError:
         return _unknown("unreadable"), frozenset()
-    denied = frozenset(name for name, value in contexts.items() if name is not None and value == "deny")
     if gaps and set(contexts.values()) != {"deny"}:
-        return _unknown(gaps[0]), denied
-    fallback = _version_default(version)
-    values = [value or fallback for value in contexts.values()]
+        return _unknown(gaps[0]), frozenset(name for name, value in contexts.items() if name and value == "deny")
+    fallback = _version_default(version, host)
+    effective = {name: value or fallback for name, value in contexts.items()}
+    denied = frozenset(name for name, value in effective.items() if name is not None and value == "deny")
+    values = list(effective.values())
     known = [value for value in values if value is not None]
     if "full" not in known and None in values:
         return _unknown("not-set"), denied
@@ -309,15 +326,14 @@ def read_openclaw(*, home: Path, gateway_running: bool = False, version: object 
     version picks the documented exec policy when no layer sets one (R17b)."""
     config, config_gap = _load_json_object(home, _CONFIG)
     approvals, approval_gap = _load_json_object(home, _APPROVALS)
-    rule_sets, widest = _rules(approvals, approval_gap)
     starting_mode, denied = _exec_policy(config, config_gap, approvals, approval_gap, version)
+    rule_sets, widest = _rules(approvals, approval_gap, denied)
     config_unknown = _unknown(config_gap or "not-looked-at")
     result = {
         "permissions.agent.sandbox": _sandbox(config) if config is not None else dict(config_unknown),
         "permissions.agent.rule_sets": rule_sets,
         "permissions.agent.widest_configured": widest,
         "permissions.agent.starting_mode": starting_mode,
-        IN_FORCE_RULE_SETS: _rules(approvals, approval_gap, denied)[0],
         "connections.remote_control": _remote(config) if config is not None else dict(config_unknown),
         "credentials.in_settings": _credential_counts(config, approvals, {g for g in (config_gap, approval_gap) if g}),
     }

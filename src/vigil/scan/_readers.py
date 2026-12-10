@@ -35,7 +35,7 @@ from vigil.readers.codex import read_codex
 from vigil.readers.credentials import read_agent_login_in_reach, read_developer_credentials_in_reach
 from vigil.readers.credentials.identifiers import read_identified_credentials_in_reach
 from vigil.readers.grok_build_permissions import default_grok_build_permission_paths, read_grok_build_permissions
-from vigil.readers.openclaw import IN_FORCE_RULE_SETS, read_openclaw
+from vigil.readers.openclaw import read_openclaw
 from vigil.record import install_widest_in_force
 from vigil.record.identifiers import identifier_problems
 from vigil.registry import KNOWN_AGENTS, Agent
@@ -283,10 +283,9 @@ def product_answers(agent: Agent, machine: Mapping, roots: Roots, readers: dict)
             readers, "agent-settings", _OPENCLAW_FIELDS, lambda: read_openclaw(home=home, version=agent.version)
         )
         # The exec security mode (R17, R17b) is the install-wide mode: full is the widest; unknown stays unknown. A
-        # denied agent's allowlist is configured evidence only, so the rollup takes the rule sets still in force.
-        in_force = claw.pop(IN_FORCE_RULE_SETS, None)
+        # denied agent's allowlist is a rule set marked not in force, which the rollup leaves out.
         claw["permissions.agent.widest_in_force"] = install_widest_in_force(
-            in_force if in_force is not None else claw.get("permissions.agent.rule_sets"),
+            claw.get("permissions.agent.rule_sets"),
             agent_id=agent.id,
             version=agent.version,
             starting_mode=claw.get("permissions.agent.starting_mode"),

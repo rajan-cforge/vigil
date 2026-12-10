@@ -137,6 +137,7 @@ _YES_NO = frozenset(
         _A + "bypass_available.value",
         _A + "bypass_previously_accepted.value",
         _RS + "rule_shapes[].wide",
+        _RS + "in_force",
         "connections.browser_link.value",
         "connections.remote_relay.value",
         _TS + "enabled",
