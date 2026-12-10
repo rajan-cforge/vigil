@@ -125,6 +125,8 @@ _FIELDS: Mapping[str, str] = {
     "flags[].value": "flags",
 }
 """Where each closed vocabulary is used in a line; ``[]`` marks a list entry."""
+_IN_FORCE = _RS + "in_force"
+"""A rule set the product's own policy denies: present only as "no" (owner's ruling, 2026-12-10)."""
 _KEYS: Mapping[str, str] = {_RS + "groups": "rule group", "activity.tool_uses.value": "tool-use kind"}
 _YES_NO = frozenset(
     {
@@ -137,7 +139,6 @@ _YES_NO = frozenset(
         _A + "bypass_available.value",
         _A + "bypass_previously_accepted.value",
         _RS + "rule_shapes[].wide",
-        _RS + "in_force",
         "connections.browser_link.value",
         "connections.remote_relay.value",
         _TS + "enabled",
@@ -181,7 +182,7 @@ _FIELD_KEYS = frozenset(
 """Every field name the record format defines, as the worked examples show them."""
 _TABLE_KEYS = {
     part
-    for table in (_FIELDS, _SHAPES, _YES_NO, _DATES, _TIMES, _DERIVED_IDS)
+    for table in (_FIELDS, _SHAPES, _YES_NO, _DATES, _TIMES, _DERIVED_IDS, (_IN_FORCE,))
     for path in table
     for part in re.split(r"[.\[\]]+", path)
     if part
@@ -318,6 +319,8 @@ def _scalar(path: str, node: object, line: dict) -> list[str]:
         row = "scan_coverage.readers state" if reader.group(1) == "state" else "reason"
     if row and node is not None and not in_vocabulary(row, node):
         problems.append(f"{path}: not a value of the {row} vocabulary")
+    if path == _IN_FORCE and node != "no":
+        problems.append(f"{path}: when present, only no (owner, 2026-12-10)")
     shape = _SHAPES.get(path)
     omitted = _dig(line, "disclosure.omitted")
     scope = path == _I + "rule_sets[]" and (
