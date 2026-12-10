@@ -501,7 +501,7 @@ the reader knows, is a defect in the writer and is an invalid value. The four co
 | `rule_shapes[].list` | `allow`, `ask`, `deny` |
 | `rule_shapes[].tool` | `shell` for a shell-command rule; `tool-server`; `file` for a file-tool rule; `web`; `subagent`; `other` |
 | reader `reason` in `scan_coverage.readers` | The `reason` values |
-| `reason` | `not-looked-at-needs-consent`, `not-looked-at-needs-full-disk-access`, `not-looked-at`, `held-in-vendor-account`, `undocumented-by-vendor`, `unreadable`, `no-reader`, `cannot-be-known-from-disk`, `no-independent-source`, `shared-with-another-agent` |
+| `reason` | `not-looked-at-needs-consent`, `not-looked-at-needs-full-disk-access`, `not-looked-at`, `held-in-vendor-account`, `undocumented-by-vendor`, `unreadable`, `no-reader`, `cannot-be-known-from-disk`, `no-independent-source`, `shared-with-another-agent`, `not-set` |
 | `basis` | `code-signature`, `entitlements`, `app-declarations`, `file-metadata`, `settings-file`, `preferences-file`, `browser-profile`, `package-metadata`, `process-table`, `process-arguments`, `socket-table`, `transcript`, `launch-services`, `service-registration`, `registry`, `vendor-documentation` |
 | `machine.os` | `macOS` (the only value in format 1.0) |
 | `machine.arch` | `arm64`, `x86_64` |
@@ -568,6 +568,7 @@ What each `reason` value means. The list itself is the `reason` row above.
 | `cannot-be-known-from-disk` | What the machine shows cannot settle the answer |
 | `no-independent-source` | No source outside the machine confirms the claim, such as a publisher's Team ID |
 | `shared-with-another-agent` | The evidence belongs to two agents and cannot be split |
+| `not-set` | No file sets the value, and no source gives the vendor's default for the installed version |
 
 ### Rule groups
 

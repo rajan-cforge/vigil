@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ipaddress
+import re
 from collections import Counter
 from pathlib import Path
 
@@ -24,6 +25,12 @@ _AS_MODE = {"deny": "manual", "allowlist": "manual", "ask": "manual", "auto": "a
 """full runs anything (bypass), auto is auto mode; the rest leave the allowlist to decide (deny allows nothing, so the
 rules can only over-report)."""
 _MISSING = object()
+IN_FORCE_RULE_SETS = "openclaw.rule_sets_in_force"
+"""The rule sets of agents whose policy is not deny, for the scan's in-force rollup; never a record field."""
+_LAST_ALLOWLIST_DEFAULT = (2026, 4, 1)
+_FIRST_FULL_DEFAULT = (2026, 5, 7)
+"""Claims R17b (OBS-D16): unset, the policy is allowlist (ask on-miss) up to 2026.4.1 and full from 2026.5.7 on the
+gateway and node hosts; the versions between are not sourced."""
 
 
 class _BadSetting(ValueError):
@@ -71,15 +78,16 @@ def _sandbox(document: dict) -> dict[str, object]:
         return _unknown("unreadable")
 
 
-def _per_agent_patterns(approvals: dict):
-    for raw_agent in _section(approvals, "agents").values():
+def _per_agent_patterns(approvals: dict, denied: frozenset[str]):
+    for name, raw_agent in _section(approvals, "agents").items():
         allowlist = _object(raw_agent).get("allowlist", [])
         if not isinstance(allowlist, list):
             raise _BadSetting
-        yield from allowlist
+        if name not in denied:
+            yield from allowlist
 
 
-def _rules(document: dict | None, gap: str | None) -> tuple[dict, dict]:
+def _rules(document: dict | None, gap: str | None, denied: frozenset[str] = frozenset()) -> tuple[dict, dict]:
     if document is None:
         unknown = _unknown(gap or "not-looked-at")
         return unknown, dict(unknown)
@@ -87,7 +95,7 @@ def _rules(document: dict | None, gap: str | None) -> tuple[dict, dict]:
     shapes: Counter[tuple[str, str]] = Counter()
     gaps = {"not-looked-at"}  # Effective tool policy and elevated exec are separate from approval patterns (R17).
     try:
-        for entry in _per_agent_patterns(document):
+        for entry in _per_agent_patterns(document, denied):
             pattern = _object(entry).get("pattern")
             if not isinstance(pattern, str) or not pattern.strip():
                 raise _BadSetting
@@ -222,10 +230,6 @@ def _gateway(document: dict) -> dict[str, object]:
         return _unknown("unreadable")
 
 
-class _Unset(Exception):
-    """Neither exec layer sets a policy."""
-
-
 def _word(value: object) -> str | None:
     if value is _MISSING:
         return None
@@ -236,57 +240,84 @@ def _word(value: object) -> str | None:
     return value
 
 
-def _stricter(*values: str | None) -> str:
+def _stricter(*values: str | None) -> str | None:
     present = [value for value in values if value is not None]
-    if not present:
-        raise _Unset
-    return min(present, key=_STRICTNESS.__getitem__)
+    return min(present, key=_STRICTNESS.__getitem__) if present else None
 
 
-def _exec_mode(config: dict | None, config_gap: str | None, approvals: dict | None, gap: str | None) -> dict:
-    """The widest agent's effective exec policy as the starting mode: per agent, the stricter of tools.exec (mode and
-    security) and the approvals file (agents.<id>, else defaults); an omitted value falls back to the other layer.
-    Neither file: not looked at. Unset in both layers: unknown, as the docs give no default. Unreadable or an unknown
-    word in either layer: unknown, since it could be wider."""
-    if config is None and approvals is None:
-        return _unknown(gap or config_gap or "not-looked-at")
-    if "unreadable" in (config_gap, gap):
-        return _unknown("unreadable")
+def _version_default(version: object) -> str | None:
+    """Claims R17b: the documented policy when no layer sets one, by installed version; None when not sourced."""
+    parts = re.match(r"(\d+)\.(\d+)\.(\d+)", version) if isinstance(version, str) else None
+    found = tuple(int(part) for part in parts.groups()) if parts else None
+    if found is not None and found <= _LAST_ALLOWLIST_DEFAULT:
+        return "allowlist"
+    if found is not None and found >= _FIRST_FULL_DEFAULT:
+        return "full"
+    return None
+
+
+def _contexts(config: dict | None, approvals: dict | None) -> dict[str | None, str | None]:
+    """Each context's stricter layer value: the defaults (None) and each agents.<id>; None when neither sets one. An
+    omitted value falls back to the other layer, and an agent's own security takes the place of the defaults'."""
+    tools = _section(_section(config or {}, "tools"), "exec")
+    tools_value = _stricter(*(_word(tools.get(key, _MISSING)) for key in ("mode", "security")))
+    default = _word(_section(approvals or {}, "defaults").get("security", _MISSING))
+    contexts: dict[str | None, str | None] = {None: _stricter(tools_value, default)}
+    for name, agent in _section(approvals or {}, "agents").items():
+        own = _word(_object(agent).get("security", _MISSING))
+        contexts[name] = _stricter(tools_value, own if own is not None else default)
+    return contexts
+
+
+def _exec_policy(
+    config: dict | None, config_gap: str | None, approvals: dict | None, gap: str | None, version: object
+) -> tuple[dict, frozenset[str]]:
+    """The widest agent's effective exec policy as the starting mode, and the agents it denies.
+
+    A layer not read (skipped or unreadable) could only narrow the other, so only a denial in every context survives
+    it. A context neither layer sets takes the R17b version default; with none sourced it is unknown, not-set, ranked
+    as possibly full: only a known full elsewhere decides over it. An unknown word is unknown, since it could be wider.
+    """
+    gaps = sorted({g for g in (config_gap, gap) if g}, key=lambda g: g != "unreadable")
     try:
-        tools = _section(_section(config or {}, "tools"), "exec")
-        tools_words = [_word(tools.get(key, _MISSING)) for key in ("mode", "security")]
-        default = _word(_section(approvals or {}, "defaults").get("security", _MISSING))
-        agents = [
-            _word(_object(agent).get("security", _MISSING)) for agent in _section(approvals or {}, "agents").values()
-        ]
-        tools_value = _stricter(*tools_words) if any(tools_words) else None
-        values = [_stricter(tools_value, own if own is not None else default) for own in (default, *agents)]
-    except _Unset:
-        return _unknown("undocumented-by-vendor")
+        contexts = _contexts(config, approvals)
     except LookupError:
-        return _unknown("cannot-be-known-from-disk")
+        return _unknown("cannot-be-known-from-disk"), frozenset()
     except ValueError:
-        return _unknown("unreadable")
-    widest = max(values, key=_STRICTNESS.__getitem__)
-    return {
+        return _unknown("unreadable"), frozenset()
+    denied = frozenset(name for name, value in contexts.items() if name is not None and value == "deny")
+    if gaps and set(contexts.values()) != {"deny"}:
+        return _unknown(gaps[0]), denied
+    fallback = _version_default(version)
+    values = [value or fallback for value in contexts.values()]
+    known = [value for value in values if value is not None]
+    if "full" not in known and None in values:
+        return _unknown("not-set"), denied
+    widest = max(known, key=_STRICTNESS.__getitem__)
+    by_default = widest not in contexts.values()
+    answer = {
         "value": _AS_MODE[widest],
         "strength": "likely",
-        "basis": ["settings-file"],
-        "determined_by": "settings-file",
+        "basis": ["package-metadata", "settings-file", "vendor-documentation"] if by_default else ["settings-file"],
+        "determined_by": "built-in-default-for-version" if by_default else "settings-file",
     }
+    return answer, denied
 
 
-def read_openclaw(*, home: Path, gateway_running: bool = False) -> dict[str, dict[str, object]]:
-    """Return safe OpenClaw settings answers, using gateway config only for a known running gateway."""
+def read_openclaw(*, home: Path, gateway_running: bool = False, version: object = None) -> dict[str, dict[str, object]]:
+    """Return safe OpenClaw settings answers, using gateway config only for a known running gateway. The installed
+    version picks the documented exec policy when no layer sets one (R17b)."""
     config, config_gap = _load_json_object(home, _CONFIG)
     approvals, approval_gap = _load_json_object(home, _APPROVALS)
     rule_sets, widest = _rules(approvals, approval_gap)
+    starting_mode, denied = _exec_policy(config, config_gap, approvals, approval_gap, version)
     config_unknown = _unknown(config_gap or "not-looked-at")
     result = {
         "permissions.agent.sandbox": _sandbox(config) if config is not None else dict(config_unknown),
         "permissions.agent.rule_sets": rule_sets,
         "permissions.agent.widest_configured": widest,
-        "permissions.agent.starting_mode": _exec_mode(config, config_gap, approvals, approval_gap),
+        "permissions.agent.starting_mode": starting_mode,
+        IN_FORCE_RULE_SETS: _rules(approvals, approval_gap, denied)[0],
         "connections.remote_control": _remote(config) if config is not None else dict(config_unknown),
         "credentials.in_settings": _credential_counts(config, approvals, {g for g in (config_gap, approval_gap) if g}),
     }
