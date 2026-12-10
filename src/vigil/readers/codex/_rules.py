@@ -269,14 +269,15 @@ def _read_rules(
     system: Path | None,
     legacy: Path | None,
     profile: Path | None,
-    projects: Sequence[Path],
+    projects: Sequence[tuple[Path, str]],
+    project_gaps: set[str],
 ) -> tuple[dict[str, object], dict[str, object]]:
     paths = [
         ("user", None, user),
         ("user", None, profile),
         ("managed", None, system),
         ("managed", None, legacy),
-        *(("project", f"p{index}", path) for index, path in enumerate(projects, 1)),
+        *(("project", label, path) for path, label in projects),
     ]
     seen: set[Path] = set()
     entries: list[dict[str, object]] = []
@@ -301,12 +302,13 @@ def _read_rules(
         if project is not None:
             entry["project"] = project
         entries.append(entry)
-    reason = "unreadable" if "unreadable" in local_gaps else "not-looked-at"
+    gaps = local_gaps | project_gaps
+    reason = "unreadable" if "unreadable" in gaps else "not-looked-at"
     unknown = {"value": None, "strength": "unknown", "reason": reason}
     if not entries and (not seen or local_gaps):
         return unknown, dict(unknown)
     # A clean local search can be empty even when Team Config or project layers are outside the scan.
-    missing = sorted(local_gaps | {"not-looked-at"})
+    missing = sorted(gaps | {"not-looked-at"})
     inventory = {
         "value": entries,
         "strength": "exact",

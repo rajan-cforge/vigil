@@ -95,7 +95,9 @@ class RegistryEntry:
         _require(0 < len(self.name) <= 120, "name must be 1 to 120 characters")
         _require(self.install_kind in INSTALL_KINDS, f"install_kind must be one of {INSTALL_KINDS}")
         _require(all(_ID.fullmatch(a) for a in self.extra_aliases), "an extra alias must be a registry id")
-        anchors = self.bundle_ids or self.paths or self.extension_ids or self.launchd_labels
+        # Helper paths count too: an entry whose program path no claims row names may anchor on evidence of use
+        # alone, which discovery reports as installed unknown, never installed.
+        anchors = self.bundle_ids or self.paths or self.extension_ids or self.launchd_labels or self.helper_paths
         _require(bool(anchors), "an entry needs at least one anchor")
         if self.install_kind == "browser-extension":
             _require(bool(self.extension_ids), "a browser-extension entry needs an extension id")
