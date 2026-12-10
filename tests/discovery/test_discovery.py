@@ -427,3 +427,58 @@ def test_discover_leaves_native_claude_version_unknown_for_an_invalid_name(roots
     (found,) = discover((entry,), roots)
     assert found.installed == TriValue(Tri.YES)
     assert found.version is None
+
+
+@pytest.mark.happy
+def test_discover_install_facts_choose_the_highest_distinct_bundle(roots: Roots) -> None:
+    """An alias does not create a copy, and state and source come from the highest version."""
+    first = _app(roots.applications[0], "First.app", _BUNDLE, "2.9", plistlib.FMT_XML)
+    highest = _app(roots.applications[1], "Highest.app", "example.second", "2.10", plistlib.FMT_BINARY)
+    (roots.applications[0] / "Alias.app").symlink_to(highest, target_is_directory=True)
+    for app in (first, highest):
+        info = app / "Contents/Info.plist"
+        fields = plistlib.loads(info.read_bytes())
+        fields["CFBundleExecutable"] = "fixture"
+        info.write_bytes(plistlib.dumps(fields, fmt=plistlib.FMT_BINARY))
+    executable = first / "Contents/MacOS/fixture"
+    executable.parent.mkdir()
+    executable.touch()
+    executable.chmod(0o700)
+    receipt = highest / "Contents/_MASReceipt/receipt"
+    receipt.parent.mkdir()
+    receipt.touch()
+    (agent,) = discover((_entry(bundle_ids=(_BUNDLE, "example.second")),), roots)
+    facts = agent.install
+    assert facts.copies == 2 and facts.versions == ("2.9", "2.10")
+    assert facts.identifier == "example.second"
+    assert facts.state == "cannot-start" and facts.source == "app-store"
+    assert not facts.missing and not facts.versions_missing
+
+
+@pytest.mark.unhappy
+def test_discover_install_facts_do_not_repeat_malformed_metadata(roots: Roots) -> None:
+    """Unreadable metadata leaves gaps, with no traversal or raw values in the install facts."""
+    app = _app(roots.applications[0], "Example.app", _BUNDLE, {"fixture-marker": 1}, plistlib.FMT_XML)
+    info = app / "Contents/Info.plist"
+    fields = plistlib.loads(info.read_bytes())
+    fields["CFBundleExecutable"] = "../fixture-marker"
+    info.write_bytes(plistlib.dumps(fields))
+    broken = _app(roots.applications[1], "Broken.app", _BUNDLE, "1.0", plistlib.FMT_XML)
+    (broken / "Contents/Info.plist").write_bytes(b"x" * (1024 * 1024 + 1))
+
+    (agent,) = discover((_entry(bundle_ids=(_BUNDLE,)),), roots)
+    facts = agent.install
+    assert agent.installed.state is Tri.YES
+    assert facts.copies == 1 and facts.missing == ("unreadable",)
+    assert facts.state is None and facts.state_reason == "unreadable"
+    assert facts.versions == () and facts.versions_missing == ("unreadable",)
+    assert "fixture-marker" not in repr(facts) and str(app) not in repr(facts)
+
+
+@pytest.mark.unhappy
+def test_discover_install_facts_report_unsearched_locations(roots: Roots) -> None:
+    """Without application folders, zero copies and no versions would be false."""
+    (agent,) = discover((_entry(bundle_ids=(_BUNDLE,)),), Roots(roots.home, (), roots.brew))
+    assert agent.install.missing == ("not-looked-at",)
+    assert agent.install.versions_missing == ("not-looked-at",)
+    assert agent.install.identifier is None

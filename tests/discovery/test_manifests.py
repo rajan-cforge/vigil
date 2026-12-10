@@ -54,7 +54,11 @@ def _write(path: Path, fields: dict):
 def test_discover_reports_manifest_id_and_version(manifest_roots, monkeypatch, install_kind):
     if install_kind == "browser-extension":
         manifest = _chrome(manifest_roots)
-        fields = {"manifest_version": 3, "version": "2.4.1"}
+        fields = {
+            "manifest_version": 3,
+            "version": "2.4.1",
+            "update_url": "https://clients2.google.com/service/update2/crx",
+        }
         extension_id = _CHROME_ID
     else:
         manifest = manifest_roots.home / ".vscode/extensions/fixture-folder/package.json"
@@ -79,6 +83,9 @@ def test_discover_reports_manifest_id_and_version(manifest_roots, monkeypatch, i
     assert result.components[0].kind == install_kind
     assert not result.anchors
     assert "settings.json" not in opened_names
+    assert result.install.identifier == extension_id
+    assert result.install.state == "ok"
+    assert result.install.source == ("browser-store" if install_kind == "browser-extension" else None)
 
 
 @pytest.mark.unhappy
@@ -130,6 +137,9 @@ def test_discover_reads_versions_from_registry_package_locations(manifest_roots,
     assert result.installed.state is Tri.YES
     assert result.version == "4.5.6"
     assert result.anchors == (str(install.resolve()),)
+    assert result.install.source == "package-manager"
+    assert result.install.identifier == {"npm": "@example/fixture", "pipx": "fixture-tool", "brew": "fixture"}[manager]
+    assert result.install.copies == 1 and result.install.versions == ("4.5.6",)
 
 
 @pytest.mark.unhappy
