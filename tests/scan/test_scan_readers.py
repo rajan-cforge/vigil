@@ -748,3 +748,59 @@ def test_product_answers_declares_openclaws_fields_when_the_reader_fails(
         "permissions.agent.widest_in_force",
     ):
         assert answers[field] == unknown, field
+
+
+# --- Cursor CLI (#124): its settings join the Cursor app's for slug cursor; a merge never lowers a rank.
+def _cursor(tmp_path: Path, cli: dict | None) -> dict:
+    from vigil.registry import Agent, Tri, TriValue
+    from vigil.scan._readers import product_answers
+
+    machine = _every_product(tmp_path)
+    if cli is not None:
+        folder = machine["roots"].home / ".cursor"
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / "cli-config.json").write_text(json.dumps(cli), "utf-8")
+    agent = Agent(id="cursor", name="Cursor", known=True, installed=TriValue(Tri.YES))
+    return product_answers(agent, machine, machine["roots"], {})
+
+
+@pytest.mark.happy
+def test_product_answers_joins_cursor_clis_settings_to_cursors(tmp_path: Path) -> None:
+    """Run Everything in the CLI (unrestricted) is bypass for Cursor, whatever the app says; its network access and
+    its rule sets are in the answers, and the install-wide answer follows."""
+    cli = {
+        "approvalMode": "unrestricted",
+        "sandbox": {"mode": "enabled", "networkAccess": "enabled"},
+        "permissions": {"allow": ["Shell(git status)"], "deny": []},
+    }
+    answers = _cursor(tmp_path, cli)
+    assert answers["permissions.agent.starting_mode"]["value"] == "bypass"
+    assert answers["permissions.agent.sandbox_network"]["value"] == "allowed"
+    assert answers["permissions.agent.widest_in_force"]["value"] == "bypass-mode"
+    assert any(entry.get("allow") for entry in answers["permissions.agent.rule_sets"]["value"])
+
+
+@pytest.mark.unhappy
+def test_product_answers_keeps_cursors_mode_unknown_when_one_source_is_unknown(tmp_path: Path) -> None:
+    """The CLI says allowlist (manual) but the app's mode is unknown: the joined mode stays unknown, never manual."""
+    answers = _cursor(tmp_path, {"approvalMode": "allowlist"})
+    assert answers["permissions.agent.starting_mode"]["strength"] == "unknown"
+
+
+@pytest.mark.unhappy
+def test_product_answers_declares_cursor_clis_fields_when_its_reader_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from vigil.scan import _readers
+
+    def broken(**_kwargs: object) -> None:
+        raise OSError("zq")
+
+    monkeypatch.setattr(_readers, "read_cursor_cli", broken)
+    answers = _cursor(tmp_path, None)
+    assert answers["permissions.agent.sandbox_network"] == {
+        "value": None,
+        "strength": "unknown",
+        "reason": "unreadable",
+    }
+    assert answers["permissions.agent.starting_mode"]["strength"] == "unknown"
