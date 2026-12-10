@@ -254,6 +254,27 @@ def _sandbox_of(first: object, second: object) -> object:
     return {**joined, "coverage": "partial", "missing": sorted(gaps)} if gaps else joined
 
 
+_CURSOR_PROJECT_FIELDS = (
+    "permissions.agent.rule_sets",
+    "permissions.agent.widest_configured",
+    "permissions.agent.starting_mode",
+    "permissions.agent.sandbox",
+    "permissions.agent.sandbox_network",
+)
+"""Cursor answers built from project folders as well as the home (Codex's review of #126)."""
+
+
+def _absent(path: Path) -> bool:
+    """Whether a path is known not to exist; one that cannot be probed is not absent."""
+    try:
+        os.lstat(path)
+    except (FileNotFoundError, NotADirectoryError):
+        return True
+    except OSError:
+        return False
+    return False
+
+
 def _configured_of(rule_sets: object) -> dict[str, object]:
     """widest_configured over joined rule sets, with their strength, basis, coverage and gaps (Codex's review of #126:
     the writer recomputes it from the rule sets)."""
@@ -461,10 +482,12 @@ def product_answers(agent: Agent, machine: Mapping, roots: Roots, readers: dict)
         app = _call(readers, "agent-settings", _GROK_PERM_FIELDS, grok)
         cli_dirs = machine.get("project_dirs")
         cli_dirs = [path for path in cli_dirs if isinstance(path, Path)] if isinstance(cli_dirs, list) else None
+        project_gaps = machine.get("project_gaps")
         configs = [home / ".cursor" / "cli-config.json", *(path / ".cursor" / "cli.json" for path in cli_dirs or ())]
-        if cli_dirs is not None and not any(os.path.lexists(path) for path in configs):
+        if cli_dirs is not None and not project_gaps and all(_absent(path) for path in configs):
             # No CLI config in the home or any known project, no evidence the CLI is used (as for Grok Build's
-            # config, #121): the app's answers stand. With the projects unknown, the CLI reader runs and says so.
+            # config, #121): the app's answers stand. With the projects unknown or partly found, or a config that
+            # cannot be probed, the CLI reader runs and keeps the gap (Codex's reviews of #126).
             return {
                 **app,
                 "permissions.agent.widest_in_force": install_widest_in_force(
@@ -478,6 +501,7 @@ def product_answers(agent: Agent, machine: Mapping, roots: Roots, readers: dict)
             readers, "agent-settings", _CURSOR_CLI_FIELDS, lambda: read_cursor_cli(home=home, project_dirs=cli_dirs)
         )
         cursor = _joined_cursor(app, cli)
+        _project_gaps_to(cursor, _CURSOR_PROJECT_FIELDS, project_gaps)
         cursor["permissions.agent.widest_in_force"] = install_widest_in_force(
             cursor.get("permissions.agent.rule_sets"),
             agent_id=agent.id,
