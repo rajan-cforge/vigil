@@ -1506,3 +1506,55 @@ def test_read_codex_does_not_infer_blocked_network_over_an_unreadable_lower_laye
     result = read_codex(_agent(), **_settings(tmp_path, user=user, system=system))
     assert result["permissions.agent.sandbox"]["value"] == "workspace-write"
     assert result["permissions.agent.sandbox_network"]["reason"] == "unreadable"
+
+
+@pytest.mark.happy
+@pytest.mark.parametrize("agent_id", ["codex-cli", "chatgpt-desktop"])
+def test_read_codex_matches_discovered_projects_only_to_fingerprinted_trust_keys(tmp_path, agent_id):
+    home = tmp_path
+    trusted = home / "trusted-fixture"
+    untrusted = home / "untrusted-fixture"
+    unlisted = home / "unlisted-fixture"
+    for folder in (trusted, untrusted, unlisted):
+        (folder / ".codex" / "rules").mkdir(parents=True)
+        _file(folder / ".codex" / "rules", "default.rules", 'prefix_rule(pattern=["git", "show"])')
+    _file(
+        trusted / ".codex",
+        "config.toml",
+        '[mcp_servers.trusted_bridge]\ncommand = "invented-private-value"\n',
+    )
+    _file(untrusted / ".codex", "config.toml", 'sandbox_mode = "danger-full-access"')
+    _file(unlisted / ".codex", "config.toml", "bad = [")
+    user = _file(
+        home,
+        "user.toml",
+        (
+            f'[projects.{json.dumps(str(trusted))}]\ntrust_level = "trusted"\n'
+            f'[projects.{json.dumps(str(untrusted))}]\ntrust_level = "untrusted"\n'
+        ),
+    )
+    answer = read_codex(
+        _agent(agent_id),
+        **_settings(home, user=user, trusted_projects=None),
+        project_dirs=(trusted, untrusted, unlisted, trusted),
+        home=home,
+    )
+    assert answer["permissions.agent.projects"]["value"] == {"known": 1, "read": 1}
+    rules = answer["permissions.agent.rule_sets"]
+    assert [row["project"] for row in rules["value"]] == ["~/trusted-fixture"]
+    assert [item["name"] for item in answer["connections.tool_servers"]["value"]] == ["trusted_bridge"]
+    assert answer["permissions.agent.sandbox"]["value"] == "workspace-write"
+    assert "invented-private" not in repr(answer)
+    assert str(home) not in repr(answer)
+
+
+@pytest.mark.unhappy
+@pytest.mark.parametrize("trust", ["broken = [", "projects = {}", "[projects.fixture]\ntrust_level = false"])
+def test_read_codex_does_not_open_discovered_projects_when_trust_is_unreadable(tmp_path, trust):
+    project = tmp_path / "fixture"
+    (project / ".codex" / "rules").mkdir(parents=True)
+    _file(project / ".codex" / "rules", "default.rules", 'prefix_rule(pattern=["bash", "-c"])')
+    config = _file(tmp_path, "user.toml", trust)
+    answer = read_codex(_agent(), **_settings(tmp_path, user=config, trusted_projects=None), project_dirs=(project,))
+    assert answer["permissions.agent.projects"]["strength"] == "unknown"
+    assert answer["permissions.agent.rule_sets"]["value"] == []
