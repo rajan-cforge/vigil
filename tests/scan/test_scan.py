@@ -675,10 +675,13 @@ def test_write_scan_takes_claude_codes_documented_default_mode_when_none_is_set(
 
 @pytest.mark.happy
 def test_write_scan_finds_grok_build_by_its_config_file(tmp_path: Path) -> None:
-    """A ~/.grok/config.toml means xAI's grok CLI is installed (discovery only, owner 2026-12-07)."""
+    """A ~/.grok/config.toml alone is a leftover, not an installed CLI (Codex's review of #116): Grok Build is not
+    written as installed, and the not-installed list stays partial with a reason, never 'not installed'."""
     machine, _program = _plant(tmp_path)
     grok = machine["roots"].home / ".grok"
     grok.mkdir()
     (grok / "config.toml").write_text("", encoding="utf-8")
     lines = _scan(tmp_path, machine)
-    assert "grok-build" in {line["ai_agent"]["uid"] for line in lines[1:]}
+    assert "grok-build" not in {line["ai_agent"]["uid"] for line in lines[1:]}
+    absent = lines[0]["not_installed"]
+    assert "grok-build" not in absent["value"] and absent["coverage"] == "partial" and absent["missing"]

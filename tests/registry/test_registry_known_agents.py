@@ -221,7 +221,9 @@ def test_known_agents_grok_build_is_xais_grok_cli_found_by_its_config():
     """Discovery only for now: no claims row names the program's install path, so the config file claims C6 names
     stands in as the anchor; the tier is provisional and cites the ruling."""
     grok = by_slug()["grok-build"]
-    assert (grok.name, grok.install_kind, grok.paths) == ("Grok Build", "native-program", ("{home}/.grok/config.toml",))
+    assert (grok.name, grok.install_kind, grok.paths) == ("Grok Build", "native-program", ())
+    # A config file is evidence of use, not of an install (Codex's review of #116): a helper path, never an install.
+    assert grok.helper_paths == ("{home}/.grok/config.toml",)
     assert grok.extra_aliases == ("grok",) and grok.tier_provisional and grok.features == ()
 
 
