@@ -260,6 +260,25 @@ def _version_default(version: object, host: str | None) -> str | None:
     return "allowlist" if found <= _LAST_ALLOWLIST_DEFAULT else "full"  # type: ignore[operator]
 
 
+_RUNTIME = "runtime"
+"""An automatic exec host whose sandbox runtime decides: the disk cannot say which host runs."""
+
+
+def _resolved_host(config: dict | None, host: str | None) -> str:
+    """R17b: host auto (or omitted, which defaults to auto) is the gateway unless a sandbox runtime is active, and
+    sandboxing is off by default. Off, or only the non-main sessions sandboxed (the main session runs on the
+    gateway): the gateway. Every session sandboxed: the runtime decides (Codex's review of #120)."""
+    if host not in (None, "auto"):
+        return str(host)
+    sandbox = _section(_section(_section(config or {}, "agents"), "defaults"), "sandbox")
+    mode = sandbox.get("mode", "off")
+    if not isinstance(mode, str):
+        raise _BadSetting
+    if mode not in _SANDBOX:
+        raise LookupError
+    return _RUNTIME if mode == "all" else "gateway"
+
+
 def _host(config: dict | None) -> str | None:
     host = _section(_section(config or {}, "tools"), "exec").get("host", _MISSING)
     if host is _MISSING:
@@ -286,8 +305,9 @@ def _contexts(config: dict | None, approvals: dict | None) -> dict[str | None, s
 
 def _exec_policy(
     config: dict | None, config_gap: str | None, approvals: dict | None, gap: str | None, version: object
-) -> tuple[dict, frozenset[str]]:
-    """The widest agent's effective exec policy as the starting mode, and the agents it denies.
+) -> tuple[dict, frozenset[str], bool]:
+    """The widest agent's effective exec policy as the starting mode, the agents it denies, and whether it denies
+    everything.
 
     A layer not read (skipped or unreadable) could only narrow the other, so only a denial in every context survives
     it. A context neither layer sets takes the R17b version default; with none sourced it is unknown, not-set, ranked
@@ -296,20 +316,22 @@ def _exec_policy(
     gaps = sorted({g for g in (config_gap, gap) if g}, key=lambda g: g != "unreadable")
     try:
         contexts = _contexts(config, approvals)
-        host = _host(config)
+        host = _resolved_host(config, _host(config))
     except LookupError:
-        return _unknown("cannot-be-known-from-disk"), frozenset()
+        return _unknown("cannot-be-known-from-disk"), frozenset(), False
     except ValueError:
-        return _unknown("unreadable"), frozenset()
+        return _unknown("unreadable"), frozenset(), False
     if gaps and set(contexts.values()) != {"deny"}:
-        return _unknown(gaps[0]), frozenset(name for name, value in contexts.items() if name and value == "deny")
-    fallback = _version_default(version, host)
+        named = frozenset(name for name, value in contexts.items() if name and value == "deny")
+        return _unknown(gaps[0]), named, False
+    fallback = _version_default(version, host) if host != _RUNTIME else None
+    unset = "cannot-be-known-from-disk" if host == _RUNTIME and _version_default(version, "gateway") else "not-set"
     effective = {name: value or fallback for name, value in contexts.items()}
     denied = frozenset(name for name, value in effective.items() if name is not None and value == "deny")
     values = list(effective.values())
     known = [value for value in values if value is not None]
     if "full" not in known and None in values:
-        return _unknown("not-set"), denied
+        return _unknown(unset), denied, False
     widest = max(known, key=_STRICTNESS.__getitem__)
     by_default = widest not in contexts.values()
     answer = {
@@ -318,7 +340,7 @@ def _exec_policy(
         "basis": ["package-metadata", "settings-file", "vendor-documentation"] if by_default else ["settings-file"],
         "determined_by": "built-in-default-for-version" if by_default else "settings-file",
     }
-    return answer, denied
+    return answer, denied, widest == "deny"
 
 
 def read_openclaw(*, home: Path, gateway_running: bool = False, version: object = None) -> dict[str, dict[str, object]]:
@@ -326,8 +348,10 @@ def read_openclaw(*, home: Path, gateway_running: bool = False, version: object 
     version picks the documented exec policy when no layer sets one (R17b)."""
     config, config_gap = _load_json_object(home, _CONFIG)
     approvals, approval_gap = _load_json_object(home, _APPROVALS)
-    starting_mode, denied = _exec_policy(config, config_gap, approvals, approval_gap, version)
-    rule_sets, widest = _rules(approvals, approval_gap, denied)
+    starting_mode, denied, everything_denied = _exec_policy(config, config_gap, approvals, approval_gap, version)
+    # No approvals file holds no allowlist; with everything denied that decides, rules or none (Codex's review).
+    no_file = approvals is None and approval_gap is None and everything_denied
+    rule_sets, widest = _rules({} if no_file else approvals, approval_gap, denied)
     config_unknown = _unknown(config_gap or "not-looked-at")
     result = {
         "permissions.agent.sandbox": _sandbox(config) if config is not None else dict(config_unknown),
