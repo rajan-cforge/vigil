@@ -1602,3 +1602,23 @@ def test_write_scan_keeps_both_codex_modes_when_running(
                 assert instance["dropped_in_starting_mode"]["value"] == {"low": 0, "high": 0}
             if mode in ("auto", "bypass"):
                 assert instance["widest_in_force"]["value"] == widest
+
+
+@pytest.mark.happy
+def test_write_scan_keeps_openclaws_install_wide_rollup_with_a_running_instance(tmp_path: Path) -> None:
+    """A configured bypass policy remains an install-wide answer without claiming it for the matched PID."""
+    machine = _every_product(tmp_path)
+    roots = machine["roots"]
+    package = roots.brew / "lib/node_modules/openclaw"
+    package.mkdir(parents=True)
+    (package / "package.json").write_text(json.dumps({"name": "openclaw", "version": "2026.5.7"}), "utf-8")
+    config = roots.home / ".openclaw"
+    config.mkdir()
+    (config / "exec-approvals.json").write_text(json.dumps({"agents": {}, "defaults": {"security": "full"}}), "utf-8")
+    machine["processes"] = (ProcessInfo(510, 1, USER_ID, str(package / "cli"), NOW),)
+    lines = _scan(tmp_path, machine)
+    assert lines[0]["item_refused"] == []
+    item = next(item for item in lines[1:] if item["ai_agent"]["uid"] == "openclaw")
+    assert item["permissions"]["agent"]["widest_in_force"]["value"] == "bypass-mode"
+    assert "starting_mode" not in item["permissions"]["agent"]
+    assert item["run"]["instances"]["value"][0]["starting_mode"]["strength"] == "unknown"
