@@ -34,6 +34,8 @@ from vigil.readers.claude_desktop import default_claude_desktop_dir, read_claude
 from vigil.readers.codex import read_codex
 from vigil.readers.credentials import read_agent_login_in_reach, read_developer_credentials_in_reach
 from vigil.readers.credentials.identifiers import read_identified_credentials_in_reach
+from vigil.readers.gemini_cli import _login_files as _gemini_login_files
+from vigil.readers.gemini_cli import read_gemini_cli
 from vigil.readers.grok_build_permissions import default_grok_build_permission_paths, read_grok_build_permissions
 from vigil.readers.openclaw import read_openclaw
 from vigil.record import install_widest_in_force
@@ -85,6 +87,11 @@ _IN_REACH = "credentials.in_reach"
 _IN_SETTINGS = "credentials.in_settings"
 _OPENCLAW_FIELDS = ("permissions.agent.sandbox", "permissions.agent.rule_sets", "permissions.agent.widest_configured")
 _OPENCLAW_FIELDS += ("connections.remote_control", "credentials.in_settings")
+_GEMINI_FIELDS = ("activity.active_days", "activity.tool_uses", "connections.hooks", "connections.plugins")
+_GEMINI_FIELDS += ("connections.tool_servers", "credentials.in_settings", "permissions.agent.bypass_available")
+_GEMINI_FIELDS += ("permissions.agent.rule_sets", "permissions.agent.sandbox", "permissions.agent.starting_mode")
+_GEMINI_FIELDS += ("permissions.agent.widest_configured", "run.ever_used", "run.last_active_at")
+_OAUTH_EVIDENCE = "~/.gemini/oauth_creds.json"
 _DESKTOP_FIELDS = ("connections.tool_servers", "credentials.in_settings", "permissions.agent.bypass_available")
 _DESKTOP_FIELDS += ("connections.remote_relay", "connections.account_connectors", "permissions.agent.starting_mode")
 _AG_CONN_FIELDS = ("connections.tool_servers", "connections.hooks", "connections.plugins", _IN_SETTINGS)
@@ -161,8 +168,10 @@ def credentials_in_reach(roots: Roots, readers: dict) -> dict[str, object]:
     found = _checked(identified.get(_IN_REACH))
     developer = _call(readers, _CRED, (_IN_REACH,), lambda: read_developer_credentials_in_reach(home))
     located = _not_identified(developer.get(_IN_REACH), found)
+    gemini = _call(readers, _CRED, (_IN_REACH,), lambda: {_IN_REACH: _gemini_oauth(home)})
     # Web sessions and project env files have no inventory yet: the answer keeps that gap.
-    return {_IN_REACH: _merged([*answers, found, located, _unknown("no-reader")])}
+    parts = [*answers, found, located, gemini.get(_IN_REACH), _unknown("no-reader")]
+    return {_IN_REACH: _merged([part for part in parts if part is not None])}
 
 
 def _not_identified(located: object, identified: object) -> object:
@@ -208,6 +217,54 @@ def _codex_sessions(home: Path) -> tuple[list[Path] | None, list[str]]:
             missing.add("not-looked-at")
         found += files
     return (found if listed else None), sorted(missing)
+
+
+def _gemini(agent: Agent, machine: Mapping, home: Path, observed: datetime, readers: dict) -> dict[str, object]:
+    """Gemini CLI (#118): system files from the machine mapping (G1, G11); user policies, extension manifests (G14)
+    and chat files under tmp/<hash>/chats (G17) listed from the home. No trusted folder is known (G9), so trusted
+    projects are not looked at. Its login files are counted by the shared inventory, once per file."""
+    paths = {key: machine.get(f"gemini_{key}") for key in ("system_settings", "system_defaults", "admin_policies")}
+    paths = {key: path if isinstance(path, Path) else None for key, path in paths.items()}
+    gemini = home / ".gemini"
+    policies = [(path, "user") for path in _files(gemini / "policies", ".toml") or []]
+    if paths["admin_policies"] is not None:
+        policies += [(path, "managed") for path in _files(paths["admin_policies"], ".toml") or []]
+    extensions = [path for path in _files(gemini / "extensions", ".json") or [] if path.name == "gemini-extension.json"]
+    chats = _files(gemini / "tmp", ".json") or []
+    chats += _files(gemini / "tmp", ".jsonl") or []
+    sessions = sorted(path for path in chats if path.parent.name == "chats")
+    answers = _call(
+        readers,
+        "agent-settings",
+        _GEMINI_FIELDS,
+        lambda: read_gemini_cli(
+            home=home,
+            system=paths["system_settings"],
+            system_defaults=paths["system_defaults"],
+            trusted_projects=None,
+            policy_files=policies,
+            extensions=extensions,
+            sessions=sessions,
+            observed_at=observed,
+        ),
+    )
+    answers.pop(_IN_REACH, None)
+    answers["permissions.agent.widest_in_force"] = install_widest_in_force(
+        answers.get("permissions.agent.rule_sets"),
+        agent_id=agent.id,
+        version=agent.version,
+        starting_mode=answers.get("permissions.agent.starting_mode"),
+    )
+    return answers
+
+
+def _gemini_oauth(home: Path) -> object:
+    """Gemini CLI's OAuth file (G16), which the inventory does not list: in reach of every agent. The MCP token file
+    beside it is the inventory's, so only this one is taken, and counted once."""
+    found = _gemini_login_files(home)
+    kept = [entry for entry in found.get("value") or [] if _OAUTH_EVIDENCE in str(entry.get("evidence"))]
+    # Only a file found joins the answer: its absence says nothing the inventory does not already say.
+    return {"value": kept, "strength": "exact", "basis": ["file-metadata"], "coverage": "complete"} if kept else None
 
 
 def product_answers(agent: Agent, machine: Mapping, roots: Roots, readers: dict) -> dict[str, object]:
@@ -276,6 +333,8 @@ def product_answers(agent: Agent, machine: Mapping, roots: Roots, readers: dict)
             starting_mode=answers.get("permissions.agent.starting_mode"),
         )
         return answers
+    if agent.id == "gemini-cli":
+        return _gemini(agent, machine, home, observed, readers)
     if agent.id == "openclaw":
         # The socket table's listening answer comes from the run state; the reader's configured-listener fallback
         # is used only for a gateway known to be running, which the scan does not establish here (#114).
