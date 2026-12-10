@@ -58,6 +58,7 @@ _VOCABULARY_WORDS = {
     "launch_flags": ("bypass allow-bypass permission-mode resume settings plugin-dir mcp-config other"),
     "permissions.agent.sandbox": ("off on some-sessions read-only workspace-write full-access other"),
     "permissions.agent.sandbox_network": ("allowed blocked"),
+    "permissions.agent.browser_mode": ("manual auto skip-approvals other"),
     "permissions.os.sandboxed": ("yes no partly"),
     "declared_capabilities": (
         "apple-events accessibility screen-capture camera microphone bluetooth usb location photos contacts "
@@ -107,7 +108,9 @@ _VOCABULARY_WORDS = {
     "privacy_grants[].decision": ("allowed denied limited session other"),
     "remote_control.dm_policy": ("pairing allowlist open disabled other"),
     "remote_control.channel": ("telegram slack discord whatsapp signal email web-relay other"),
+    "remote_control.group_policy": ("allowlist open disabled other"),
     "exposure.bound": ("every-interface network-address this-machine-only"),
+    "exposure.gateway_auth": ("none token password trusted-proxy"),
     "tool-use kind": ("shell file-read file-write file-edit web-fetch web-search tool-server-call subagent other"),
     "flags": ("serves-models reads-other-agents-credentials listens-and-reads-screen runs-agents-in-containers"),
     "scan_coverage.readers state": ("ran skipped failed"),

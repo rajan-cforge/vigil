@@ -120,6 +120,10 @@ _FIELDS: Mapping[str, str] = {
     "connections.native_hosts.value[].signature": "native_hosts[].signature",
     "connections.remote_control.value[].channel": "remote_control.channel",
     "connections.remote_control.value[].dm_policy": "remote_control.dm_policy",
+    "connections.remote_control.value[].group_policy": "remote_control.group_policy",
+    _A + "browser_mode.value": "permissions.agent.browser_mode",
+    "exposure.gateway_auth.value": "exposure.gateway_auth",
+    "exposure.configured.value[].bound": "exposure.bound",
     "exposure.listening.value[].bound": "exposure.bound",
     "exposure.listening.value[].owner": "exposure.listening[].owner",
     "flags[].value": "flags",
@@ -141,6 +145,8 @@ _YES_NO = frozenset(
         _RS + "rule_shapes[].wide",
         "connections.browser_link.value",
         "connections.remote_relay.value",
+        "connections.browser_tools.value",
+        "connections.scheduled_tasks.value",
         _TS + "enabled",
         "connections.remote_control.value[].enabled",
         "connections.remote_control.value[].credential_present",
@@ -149,6 +155,14 @@ _YES_NO = frozenset(
     }
 )
 _COMPOSITE_MAPS = frozenset({"activity.tool_uses", "permissions.agent.projects"})
+_WHOLE_NUMBERS = frozenset(
+    {
+        _A + "network_domains.value",
+        "connections.remote_folders.value.pinned",
+        "connections.remote_folders.value.granted",
+    }
+)
+"""Owner's ruling 2026-12-09: counts only."""
 _ALWAYS_COVERED = "permissions.agent.widest_configured"
 _REQUIRED = ("format", "record_type", "observed_at", "scan.uid", "machine.uid", "disclosure.source", "context.run_as")
 _DATES = frozenset({_I + "started_on", "run.last_active_on.value", "run.last_opened_on.value"})
@@ -176,7 +190,8 @@ _FIELD_KEYS = frozenset(
         "type type_id uid unattributed_runtime_processes undocumented_settings unreadable_processes "
         "unrecognised used user_uid value version versions_on_disk widest_configured widest_in_force "
         "window_days withheld hardware_uuid serial_number host_name account_name computer_name local_host_name"
-        " sandbox_network identifiers profile access_key_id fingerprint account host cluster"
+        " sandbox_network browser_mode network_domains browser_tools scheduled_tasks remote_folders pinned granted"
+        " gateway_auth configured group_policy identifiers profile access_key_id fingerprint account host cluster"
     ).split()
 )
 """Every field name the record format defines, as the worked examples show them."""
@@ -195,6 +210,7 @@ _SHOWN_KEYS = (
 """Keys a problem may name: format fields and vocabulary words. Any other key is shown as *."""
 _SINGLE_VALUE = frozenset(
     {*_FIELDS, *_SHAPES, *_YES_NO, *_DATES, *_TIMES, *_DERIVED_IDS, "exposure.listening.value[].port"}
+    | {"exposure.configured.value[].port", *_WHOLE_NUMBERS}
     | {"credentials.in_reach.value[].count"}
 )
 """Fields that hold one value; a list or a map there is reported."""
@@ -267,7 +283,33 @@ def _answer(path: str, answer: dict) -> list[str]:
         problems.append(f"{path}: partial coverage, and only partial coverage, lists what is missing")
     if isinstance(value, list):
         problems.extend(_parts(path, answer["strength"], value))
+    if value is not None and path in _SHAPED_ANSWERS:
+        problems.extend(_shaped(path, value, *_SHAPED_ANSWERS[path]))
     return problems
+
+
+_SHAPED_ANSWERS = {
+    "connections.remote_folders": (False, frozenset({"pinned", "granted"})),
+    "exposure.configured": (True, frozenset({"port", "bound"})),
+}
+"""Answers whose value has a documented container (a list of entries or one map) and exactly these keys, each
+present (Codex's review of #125)."""
+
+
+def _shaped(path: str, value: object, listed: bool, keys: frozenset[str]) -> list[str]:
+    entries = value if listed and isinstance(value, list) else [value] if not listed else None
+    if entries is None or not all(isinstance(entry, dict) and set(entry) == keys for entry in entries):
+        return [f"{path}: not of the documented shape, {'a list of ' if listed else ''}{{{', '.join(sorted(keys))}}}"]
+    counts = [entry[key] for entry in entries for key in sorted(keys) if path in _COUNT_MAPS]
+    if not all(type(count) is int and count >= 0 for count in counts):
+        return [f"{path}: each count a whole number, 0 or more, never null"]
+    if path == "exposure.configured" and not all(in_vocabulary("exposure.bound", e["bound"]) for e in entries):
+        return [f"{path}: every listener has a documented scope, never null"]
+    return []
+
+
+_COUNT_MAPS = frozenset({"connections.remote_folders"})
+"""Shaped answers whose members are all counts (Codex's review of #125)."""
 
 
 def _parts(path: str, whole: object, entries: list) -> list[str]:
@@ -334,7 +376,9 @@ def _scalar(path: str, node: object, line: dict) -> list[str]:
     if shape and not _unknown_answer_value(line, path, node):
         if not (isinstance(node, str) and shape.fullmatch(node)):
             problems.append(f"{path}: not of the documented shape")
-    if path == "exposure.listening.value[].port":
+    if path in _WHOLE_NUMBERS and node is not None and not (type(node) is int and node >= 0):
+        problems.append(f"{path}: a whole number, 0 or more")
+    if path in ("exposure.listening.value[].port", "exposure.configured.value[].port"):
         if type(node) is not int or not PORT_RANGE[0] <= node <= PORT_RANGE[1]:
             problems.append(f"{path}: not a whole number in the port range")
     if path == "credentials.in_reach.value[].count" and not (type(node) is int and node >= 0):

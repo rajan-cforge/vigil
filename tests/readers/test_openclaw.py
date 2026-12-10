@@ -60,6 +60,7 @@ def test_read_openclaw_reports_safe_rule_shapes_sandbox_channels_and_gateway(tmp
             "channel": "telegram",
             "enabled": "yes",
             "dm_policy": "allowlist",
+            "group_policy": "disabled",
             "allowed_senders": 1,
             "credential_present": "yes",
         }
@@ -265,9 +266,43 @@ def test_read_openclaw_answers_pass_record_writer_without_leaking_settings(tmp_p
     assert "invented-private-token" not in repr(line)
 
 
-# --- P1 (Codex's review of #117 and #120; reviewer's addendum 2026-12-10): OpenClaw's effective exec policy is the
-# stricter of two layers, tools.exec.* in openclaw.json and the approvals file (defaults, then agents.<id>); an omitted
-# approvals value falls back to tools.exec. The widest agent's effective value is the starting mode.
+# --- Owner's ruling (2026-12-09): gateway auth mode, configured listeners and Telegram group policy.
+@pytest.mark.happy
+def test_read_openclaw_reads_the_gateway_auth_configured_listener_and_group_policy(tmp_path):
+    from vigil.readers.openclaw import read_openclaw
+
+    config = {
+        "gateway": {"port": 18791, "bind": "lan", "auth": {"mode": "none"}},
+        "channels": {"telegram": {"enabled": True, "dmPolicy": "pairing", "groupPolicy": "open"}},
+    }
+    _settings(tmp_path, "openclaw.json", config)
+    answers = read_openclaw(home=tmp_path)
+    assert answers["exposure.gateway_auth"]["value"] == "none"
+    assert answers["exposure.configured"]["value"] == [{"port": 18791, "bound": "every-interface"}]
+    assert answers["connections.remote_control"]["value"][0]["group_policy"] == "open"
+
+
+@pytest.mark.unhappy
+@pytest.mark.parametrize(
+    ("gateway", "auth", "configured"),
+    [
+        ({}, "cannot-be-known-from-disk", "not-looked-at"),
+        ({"port": 18791, "bind": "lan", "auth": {"mode": "secret-handshake"}}, "unreadable", None),
+        ({"port": "x", "bind": "lan", "auth": {"mode": "token"}}, None, "unreadable"),
+    ],
+)
+def test_read_openclaw_leaves_gateway_facts_unknown_when_absent_or_malformed(tmp_path, gateway, auth, configured):
+    from vigil.readers.openclaw import read_openclaw
+
+    _settings(tmp_path, "openclaw.json", {"gateway": gateway})
+    answers = read_openclaw(home=tmp_path)
+    if auth is not None:
+        assert answers["exposure.gateway_auth"]["reason"] == auth
+    if configured is not None:
+        assert answers["exposure.configured"]["reason"] == configured
+
+
+# --- #120: OpenClaw's exec policy: two layers, the widest agent, R17b version and host defaults, denied agents.
 def _exec(tmp_path, tools=None, approvals=None, version=None):
     from vigil.readers.openclaw import read_openclaw
 
@@ -466,7 +501,6 @@ def test_read_openclaw_leaves_an_unknown_exec_host_unknown(tmp_path, host, reaso
     assert _exec(tmp_path, {"host": host}, None, version="2026.4.1")["reason"] == reason
 
 
-# --- Codex's review of #120 at eae176b: an automatic host follows the sandbox setting; a definite deny decides alone.
 def _sandboxed(tmp_path, host, mode, version):
     from vigil.readers.openclaw import read_openclaw
 

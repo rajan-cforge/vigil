@@ -11,28 +11,31 @@ Environment variable values, commands, arguments, paths and account ids are skip
 from __future__ import annotations
 
 import re
-from collections.abc import Sequence
+from collections.abc import Collection, Mapping, Sequence
 from pathlib import Path
 
 from vigil.readers._json_stream import BadJson, JsonStream, read_json_file
 from vigil.readers._toml_stream import _SERVER_NAME_LIMIT
+from vigil.readers.claude_code import _DEFAULT_MODE_MAP
 from vigil.readers.claude_code_plugins import server_name
 
 APP_RELPATH = Path("Library/Application Support/Claude")
 CONFIG_NAME = "claude_desktop_config.json"
-_MODES = {
-    "default": "manual",
-    "manual": "manual",
-    "acceptEdits": "accept-edits",
-    "plan": "plan",
-    "auto": "auto",
-    "dontAsk": "dont-ask",
-    "bypassPermissions": "bypass",
-}
+_MODES = _DEFAULT_MODE_MAP
+"""OBS-D13: the session permissionMode words are Claude Code's own, so its reader's mapping is used."""
+_BROWSER_MODES = {"follow_a_plan": "manual", "skip_all_permission_checks": "skip-approvals"}
+"""OBS-D12: the only chromePermissionMode words observed; any other word is other, never a substring guess."""
+_BAD = object()
+"""A selected session value of the wrong type: unreadable, never a count or an absence."""
 _WIDEST_FIRST = ("bypass", "other", "auto", "dont-ask", "accept-edits", "manual", "plan")
 """A mode the reader does not know ranks just below bypass: it could be wider than any it knows."""
 _CREDENTIAL_NAME = re.compile(r"(?i)key|token|secret|passw|auth|credential")
 _PREFERENCE_KEYS = ("bypassPermissionsGateByAccount", "ccRemoteControlDefaultEnabled", "remoteControlStayReachable")
+_PREFERENCE_KEYS += ("coworkBrowserToolsEnabled", "coworkScheduledTasksEnabled", "ccdScheduledTasksEnabled")
+_PREFERENCE_KEYS += ("remoteControlPinnedFolders", "remoteChatFolderGrants")
+_SWITCHES = ("connections.browser_tools", "connections.scheduled_tasks", "connections.remote_folders")
+_BROWSER_WIDEST_FIRST = ("skip-approvals", "other", "auto", "manual")
+"""Claims D5 names the browser modes Manual, Auto and Skip; a word the reader does not know ranks just below Skip."""
 
 
 def default_claude_desktop_dir(home: Path) -> Path:
@@ -64,6 +67,11 @@ class _Config:
         self.secret_names = 0
         self.gates: list[bool] = []
         self.relay: list[bool] = []
+        self.browser_tools: list[bool] = []
+        self.scheduled: list[bool] = []
+        self.pinned: int | None = None
+        self.granted: int | None = None
+        self.folders_bad = False
 
 
 def _bool(stream: JsonStream) -> bool:
@@ -110,44 +118,111 @@ def _parse_config(stream: JsonStream) -> _Config:
             stream.scan_object((), lambda _account, _ln: config.gates.append(_bool(stream)))
         elif key in ("ccRemoteControlDefaultEnabled", "remoteControlStayReachable"):
             config.relay.append(_bool(stream))
+        elif key == "coworkBrowserToolsEnabled":
+            config.browser_tools.append(_bool(stream))
+        elif key in ("coworkScheduledTasksEnabled", "ccdScheduledTasksEnabled"):
+            config.scheduled.append(_bool(stream))
+        elif key == "remoteControlPinnedFolders":
+            config.pinned = _count(stream, 2)  # folder names are skipped: counts only (owner, 2026-12-09)
+            config.folders_bad |= config.pinned is None
+        elif key == "remoteChatFolderGrants":
+            config.granted = 0
+            stream.scan_object((), lambda _org, _ln: stream.scan_object(("folders",), on_grant))
         else:
             stream.skip_value(2)
+
+    def on_grant(key: str | object, _line: int) -> None:
+        if key == "folders":
+            folders = _count(stream, 4)
+            config.folders_bad |= folders is None
+            config.granted = (config.granted or 0) + (folders or 0)
+        else:
+            stream.skip_value(4)
 
     stream.scan_object(("mcpServers", "preferences"), on_root)
     return config
 
 
-def _parse_session(stream: JsonStream) -> str | None:
-    found: list[str] = []
+def _count(stream: JsonStream, depth: int) -> int | None:
+    """The number of entries in a JSON array of text, each skipped unread; None when an entry is not text."""
+    seen = [0]
+    text = [True]
+
+    def on_item() -> None:
+        seen[0] += 1
+        text[0] = text[0] and stream.ws() == 34
+        stream.skip_value(depth + 1)
+
+    stream.scan_array(on_item)
+    return seen[0] if text[0] else None
+
+
+def _word(stream: JsonStream, words: Mapping[str, str]) -> object:
+    """A mode word mapped exactly; another word is other; a value that is not text is _BAD."""
+    if stream.ws() != 34:
+        stream.skip_value(1)
+        return _BAD
+    raw = stream.match_string(tuple(words))
+    return words.get(raw, "other") if isinstance(raw, str) else "other"
+
+
+def _parse_session(stream: JsonStream) -> dict[str, object]:
+    found: dict[str, object] = {}
 
     def on_root(key: str | object, _line: int) -> None:
-        if key == "permissionMode" and stream.ws() == 34:
-            raw = stream.match_string(tuple(_MODES))
-            found.append(_MODES.get(raw, "other") if isinstance(raw, str) else "other")
+        if key == "permissionMode":
+            found["mode"] = _word(stream, _MODES)
+        elif key == "chromePermissionMode":
+            found["browser"] = _word(stream, _BROWSER_MODES)
+        elif key == "egressAllowedDomains" and stream.ws() == 91:
+            counted = _count(stream, 1)  # domain names are skipped: a count only (owner, 2026-12-09)
+            found["domains"] = _BAD if counted is None else counted
+        elif key == "egressAllowedDomains":
+            stream.skip_value(1)
+            found["domains"] = _BAD
         else:
             stream.skip_value(1)
 
-    stream.scan_object(("permissionMode",), on_root)
-    return found[-1] if found else None
+    stream.scan_object(("permissionMode", "chromePermissionMode", "egressAllowedDomains"), on_root)
+    return found
 
 
-def _mode(sessions: Sequence[Path] | None) -> dict[str, object]:
-    """The widest permissionMode over the Code sessions (OBS-D11), as Codex reports its widest observed mode."""
+def _sessions(sessions: Sequence[Path] | None, listing_gaps: Collection[str] = ()) -> dict[str, dict[str, object]]:
+    """Over the session files (OBS-D11, OBS-D12): the widest permissionMode, as Codex reports its widest observed mode;
+    the widest browser mode; and the most network domains one session allows (owner, 2026-12-09). What the caller
+    could not list, and a value of the wrong type, are gaps on the answers they touch."""
+    fields = {
+        "mode": "permissions.agent.starting_mode",
+        "browser": "permissions.agent.browser_mode",
+        "domains": "permissions.agent.network_domains",
+    }
     if sessions is None:
-        return _unknown("not-looked-at")
-    modes: set[str] = set()
-    gaps: set[str] = set()
+        return {field: _unknown("not-looked-at") for field in fields.values()}
+    seen: dict[str, list] = {key: [] for key in fields}
+    gaps: dict[str, set[str]] = {key: set(listing_gaps) for key in fields}
     for path in sessions:
-        status, mode = read_json_file(path, _parse_session)
-        if status == "unreadable":
-            gaps.add("unreadable")
-        elif mode is not None:
-            modes.add(mode)
-    if not modes:
-        return _unknown("unreadable" if gaps else "cannot-be-known-from-disk")
-    answer = _answer(min(modes, key=_WIDEST_FIRST.index), "likely", missing=gaps)
-    answer["determined_by"] = "settings-file"
-    return answer
+        status, found = read_json_file(path, _parse_session)
+        for key in fields if status in ("unreadable", "not-looked-at") else ():
+            gaps[key].add(status)
+        for key, value in (found or {}).items():
+            if value is _BAD:
+                gaps[key].add("unreadable")
+            else:
+                seen[key].append(value)
+    answers: dict[str, dict[str, object]] = {}
+    for key, field in fields.items():
+        missing = gaps[key]
+        if not seen[key]:
+            reason = "unreadable" if "unreadable" in missing else min(missing, default="cannot-be-known-from-disk")
+            answers[field] = _unknown(reason)
+        elif key == "mode":
+            answers[field] = _answer(min(seen[key], key=_WIDEST_FIRST.index), "likely", missing=missing)
+            answers[field]["determined_by"] = "settings-file"
+        elif key == "browser":
+            answers[field] = _answer(min(seen[key], key=_BROWSER_WIDEST_FIRST.index), "likely", missing=missing)
+        else:
+            answers[field] = _answer(max(seen[key]), "likely", missing=missing)
+    return answers
 
 
 def _switch(values: list[bool]) -> dict[str, object]:
@@ -157,12 +232,13 @@ def _switch(values: list[bool]) -> dict[str, object]:
 
 
 def read_claude_desktop(
-    app_dir: Path | None, *, sessions: Sequence[Path] | None = None
+    app_dir: Path | None, *, sessions: Sequence[Path] | None = None, session_gaps: Collection[str] = ()
 ) -> dict[str, dict[str, object]]:
-    """Return Claude Desktop's answers from its application folder and the Code-session files the caller lists."""
+    """Return Claude Desktop's answers from its application folder and the session files the caller lists, with what
+    the caller's listing could not cover."""
     answers: dict[str, dict[str, object]] = {
         "connections.account_connectors": _unknown("held-in-vendor-account"),
-        "permissions.agent.starting_mode": _mode(sessions),
+        **_sessions(sessions, session_gaps),
     }
     if app_dir is None:
         status, config = "not-looked-at", None
@@ -170,7 +246,7 @@ def read_claude_desktop(
         status, config = read_json_file(app_dir / CONFIG_NAME, _parse_config)
     if status in ("unreadable", "not-looked-at") or (status != "missing" and config is None):
         reason = status if status == "not-looked-at" else "unreadable"
-        for field in ("connections.tool_servers", "credentials.in_settings", "connections.remote_relay"):
+        for field in ("connections.tool_servers", "credentials.in_settings", "connections.remote_relay", *_SWITCHES):
             answers[field] = _unknown(reason)
         answers["permissions.agent.bypass_available"] = _unknown(reason)
         return answers
@@ -196,4 +272,13 @@ def read_claude_desktop(
     }
     answers["permissions.agent.bypass_available"] = _switch(config.gates)
     answers["connections.remote_relay"] = _switch(config.relay)
+    answers["connections.browser_tools"] = _switch(config.browser_tools)
+    answers["connections.scheduled_tasks"] = _switch(config.scheduled)
+    if config.folders_bad:
+        answers["connections.remote_folders"] = _unknown("unreadable")
+    elif config.pinned is None or config.granted is None:
+        answers["connections.remote_folders"] = _unknown("cannot-be-known-from-disk")
+    else:
+        folders = {"pinned": config.pinned, "granted": config.granted}
+        answers["connections.remote_folders"] = _answer(folders, "likely", "preferences-file")
     return answers

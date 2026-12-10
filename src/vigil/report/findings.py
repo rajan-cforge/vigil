@@ -229,6 +229,31 @@ def _ports(item: Mapping, agent: str) -> list[dict]:
     return rows
 
 
+def _gateway_and_channels(item: Mapping, agent: str) -> list[dict]:
+    """Owner's ruling 2026-12-09: a gateway with no authentication on a listener other machines can reach is
+    Critical; a remote-control channel whose group policy is open is High. The gateway's own configured listener
+    decides, never an unrelated live socket, and the finding says it is configured; an open policy on a channel that
+    is not on is stated as what happens if it is turned on (Codex's note on #125)."""
+    rows: list[dict] = []
+    auth = model._dig(item, "exposure.gateway_auth")
+    configured = model._dig(item, "exposure.configured")
+    listeners = _entries(model._dig(configured, "value"))
+    if model._dig(auth, "value") == "none" and any(_is(entry.get("bound"), _OPEN) for entry in listeners):
+        so_what = "Whenever the gateway runs, anyone who can reach this machine can drive the agent: it asks for no "
+        so_what += "credential."
+        title = "Its gateway is configured to accept connections from the network without authentication"
+        rows.append(_finding("critical", agent, title, so_what, auth, configured))
+    channels = model._dig(item, "connections.remote_control")
+    open_channels = [e for e in _entries(model._dig(channels, "value")) if e.get("group_policy") == "open"]
+    if open_channels:
+        so_what = "Anyone in a group the bot is in can message the agent and give it instructions."
+        if not any(entry.get("enabled") == "yes" for entry in open_channels):
+            so_what = "If the channel is turned on, anyone in a group the bot is in can message the agent and give it "
+            so_what += "instructions."
+        rows.append(_finding("high", agent, "A remote-control channel's group policy is open", so_what, channels))
+    return rows
+
+
 def machine_findings(items: Sequence[Mapping]) -> list[dict]:
     """Return the findings for one machine's item records, in rank order, every value text."""
     found: list[dict] = []
@@ -236,7 +261,7 @@ def machine_findings(items: Sequence[Mapping]) -> list[dict]:
         if not isinstance(item, Mapping):
             continue
         agent = model._text(model._dig(item, "ai_agent.name"))
-        found += _ports(item, agent)
+        found += _ports(item, agent) + _gateway_and_channels(item, agent)
         if item.get("record_type") == "ai_app":
             continue
         in_force = model._in_force(item)

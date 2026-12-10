@@ -342,3 +342,72 @@ def test_machine_view_takes_a_whole_install_auto_or_bypass_mode_over_the_rules(m
     )
     view = model.machine_view(RecordFile(scan=spec.example(7), items=(item,)))
     assert view["agents"][0]["without_asking"].startswith(words)
+
+
+# --- Owner's ruling (2026-12-09): an OpenClaw gateway with no authentication on a non-local listener is Critical; a
+# Telegram channel whose group policy is open is High.
+def _claw(auth: str, bound: str, group: str | None = None) -> dict:
+    item = _agent("narrow-rules-only", ())
+    item["exposure"]["gateway_auth"] = {"value": auth, "strength": "likely", "basis": ["settings-file"]}
+    item["exposure"]["configured"] = {
+        "value": [{"port": 18791, "bound": bound}],
+        "strength": "likely",
+        "basis": ["settings-file"],
+        "coverage": "complete",
+    }
+    entry = {"channel": "telegram", "enabled": "yes"} | ({"group_policy": group} if group else {})
+    item["connections"]["remote_control"] = {
+        "value": [entry],
+        "strength": "likely",
+        "basis": ["settings-file"],
+        "coverage": "complete",
+    }
+    return item
+
+
+@pytest.mark.happy
+@pytest.mark.parametrize("bound", ["every-interface", "network-address"])
+def test_machine_findings_rank_an_unauthenticated_gateway_on_the_network_critical(bound: str) -> None:
+    critical = [f for f in _ranked(_found(_claw("none", bound)), "critical") if "gateway" in f["title"]]
+    assert len(critical) == 1 and critical[0]["unconfirmed"] == ""
+
+
+@pytest.mark.unhappy
+@pytest.mark.parametrize(("auth", "bound"), [("token", "every-interface"), ("none", "this-machine-only")])
+def test_machine_findings_do_not_rank_a_gateway_with_auth_or_on_this_mac_only(auth: str, bound: str) -> None:
+    assert not [f for f in _found(_claw(auth, bound)) if "gateway" in f["title"]]
+
+
+@pytest.mark.happy
+def test_machine_findings_rank_an_open_telegram_group_policy_high() -> None:
+    high = [f for f in _ranked(_found(_claw("token", "this-machine-only", "open")), "high") if "group" in f["title"]]
+    assert len(high) == 1
+    assert not [f for f in _found(_claw("token", "this-machine-only", "allowlist")) if "group" in f["title"]]
+
+
+# --- Codex's note on #125: the configured listener, not an unrelated live socket; an open policy on a disabled channel
+# is stated as conditional.
+@pytest.mark.unhappy
+def test_machine_findings_do_not_match_gateway_auth_to_an_unrelated_live_socket() -> None:
+    item = _claw("none", "this-machine-only")
+    item["exposure"]["listening"] = {
+        "value": [{"port": 5432, "bound": "every-interface"}],
+        "strength": "exact",
+        "basis": ["socket-table"],
+        "coverage": "complete",
+    }
+    assert not [f for f in _found(item) if "gateway" in f["title"]]
+
+
+@pytest.mark.happy
+def test_machine_findings_say_the_unauthenticated_gateway_is_configured_not_running() -> None:
+    (finding,) = [f for f in _found(_claw("none", "every-interface")) if "gateway" in f["title"]]
+    assert "configured" in finding["title"] and "runs" in finding["so_what"]
+
+
+@pytest.mark.unhappy
+def test_machine_findings_state_an_open_policy_on_a_disabled_channel_conditionally() -> None:
+    item = _claw("token", "this-machine-only", "open")
+    item["connections"]["remote_control"]["value"][0]["enabled"] = "no"
+    (finding,) = [f for f in _found(item) if "group" in f["title"]]
+    assert finding["so_what"].startswith("If the channel is turned on")
