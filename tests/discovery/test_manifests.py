@@ -188,3 +188,31 @@ def test_discover_selects_highest_version_from_multiple_chromium_profiles(manife
     assert result.installed.state is Tri.YES
     assert result.version == "12.0.0"
     assert len(result.components) == 2
+
+
+@pytest.mark.happy
+@pytest.mark.parametrize("bin_field", ["bin/fixture", {"fixture": "./bin/fixture", "unrelated": "another"}])
+def test_discover_npm_install_state_checks_declared_program(manifest_roots, bin_field):
+    """A declared command can be checked through executable metadata without running the command."""
+    install = manifest_roots.brew / "lib/node_modules/fixture"
+    _write(install / "package.json", {"name": "fixture", "version": "1.0", "bin": bin_field})
+    program = install / "bin/fixture"
+    program.parent.mkdir()
+    program.touch()
+    program.chmod(0o700)
+    (result,) = discover((_entry("package", paths=("{brew}/lib/node_modules/fixture",)),), manifest_roots)
+    assert result.install.state == "ok"
+    program.unlink()
+    (result,) = discover((_entry("package", paths=("{brew}/lib/node_modules/fixture",)),), manifest_roots)
+    assert result.install.state == "cannot-start"
+
+
+@pytest.mark.unhappy
+@pytest.mark.parametrize("bin_field", ["../not-a-program", {"fixture": False}, {"fixture": "\x00"}])
+def test_discover_npm_install_state_leaves_malformed_program_unknown(manifest_roots, bin_field):
+    """An otherwise attributable copy can have unreadable or unsafe command metadata."""
+    install = manifest_roots.brew / "lib/node_modules/fixture"
+    _write(install / "package.json", {"name": "fixture", "version": "1.0", "bin": bin_field})
+    (result,) = discover((_entry("package", paths=("{brew}/lib/node_modules/fixture",)),), manifest_roots)
+    assert result.install.identifier == "fixture"
+    assert result.install.state is None and result.install.state_reason == "unreadable"
