@@ -529,7 +529,7 @@ def test_product_answers_declares_codexs_new_fields_when_the_reader_fails(
     agent = Agent(id="chatgpt-desktop", name="ChatGPT", known=True, installed=TriValue(Tri.YES))
     answers = _readers.product_answers(agent, machine, machine["roots"], {})
     unknown = {"value": None, "strength": "unknown", "reason": "unreadable"}
-    for field in ("rule_sets", "widest_configured", "widest_in_force", "starting_mode"):
+    for field in ("rule_sets", "widest_configured", "widest_in_force", "starting_mode", "sandbox_network"):
         assert answers[f"permissions.agent.{field}"] == unknown, field
 
 
