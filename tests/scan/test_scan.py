@@ -740,11 +740,10 @@ def test_write_scan_gives_every_agent_a_relay_answer_from_a_reader_or_the_regist
 
 @pytest.mark.unhappy
 def test_write_scan_keeps_the_relay_answer_its_reader_gave(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Claude Desktop's reader answers from the preferences file; with no application folder that answer is
-    not-looked-at, and the registry does not overwrite it."""
+    """Claude Desktop's reader answers from the preferences file; with no configuration file there the reader says
+    the switch cannot be known from disk, and the registry's undocumented-by-vendor does not overwrite it."""
     relay = _every_agent(tmp_path, monkeypatch)["claude-desktop"]["connections"]["remote_relay"]
-    assert relay["strength"] == "unknown" and relay["reason"] != "no-reader"
-    assert "registry" not in relay.get("basis", [])
+    assert relay == {"value": None, "strength": "unknown", "reason": "cannot-be-known-from-disk"}
 
 
 @pytest.mark.happy
