@@ -14,6 +14,7 @@ import re
 from collections.abc import Collection, Mapping, Sequence
 from pathlib import Path
 
+from vigil.readers._common import _unknown
 from vigil.readers._json_stream import BadJson, JsonStream, read_json_file
 from vigil.readers._toml_stream import _SERVER_NAME_LIMIT
 from vigil.readers.claude_code import _DEFAULT_MODE_MAP
@@ -43,10 +44,6 @@ def default_claude_desktop_dir(home: Path) -> Path:
     if not isinstance(home, Path):
         raise TypeError("home must be a Path")
     return home / APP_RELPATH
-
-
-def _unknown(reason: str) -> dict[str, object]:
-    return {"value": None, "strength": "unknown", "reason": reason}
 
 
 def _answer(

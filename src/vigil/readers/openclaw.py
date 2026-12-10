@@ -7,7 +7,7 @@ import re
 from collections import Counter
 from pathlib import Path
 
-from vigil.readers._common import _SHELL_PROGRAMS, _load_json_object
+from vigil.readers._common import _SHELL_PROGRAMS, _load_json_object, _unknown
 from vigil.readers._rule_stream import classify_shell_rule_stream
 from vigil.readers.rules import compute_widest_configured
 
@@ -50,10 +50,6 @@ def _choice(value: object, options: set[str]) -> str:
     if not isinstance(value, str) or value not in options:
         raise _BadSetting
     return value
-
-
-def _unknown(reason: str) -> dict[str, object]:
-    return {"value": None, "strength": "unknown", "reason": reason}
 
 
 def _evidence(value: object, gaps: set[str]) -> dict[str, object]:

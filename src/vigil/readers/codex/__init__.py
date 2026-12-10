@@ -9,9 +9,15 @@ from datetime import datetime
 from pathlib import Path
 from typing import Literal
 
-from vigil.readers._common import _add_evidence, _evidence_file, _settings_home
+from vigil.readers._common import (
+    WINDOW_DAYS,
+    _add_evidence,
+    _build_credentials_used,
+    _evidence_file,
+    _settings_home,
+    _unknown,
+)
 from vigil.readers._toml_stream import _Fact, scan_toml
-from vigil.readers.claude_code_transcripts import WINDOW_DAYS, _build_credentials_used
 from vigil.readers.codex._activity import _window
 from vigil.readers.codex._modes import _APPROVALS, _starting_mode, _vendor_inferred_bypass
 from vigil.readers.codex._rules import _read_rules
@@ -50,10 +56,6 @@ _FIELDS = {
 _Layer = tuple[Path | None, tuple[str | None, tuple[_Fact, ...]]]
 _TRANSPORTS = (("command", "stdio"), ("url", "streamable-http"))
 _CREDENTIAL_PARTS = frozenset({"key", "token", "secret", "password", "pass", "auth", "authorization", "credential"})
-
-
-def _unknown(reason: str) -> dict[str, object]:
-    return {"value": None, "strength": "unknown", "reason": reason}
 
 
 def _answer(

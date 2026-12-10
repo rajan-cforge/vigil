@@ -10,11 +10,11 @@ from collections.abc import Iterator, Sequence
 from itertools import islice, product
 from pathlib import Path
 
+from vigil.readers._common import _MAX_RULE_BYTES as _MAX_BYTES
 from vigil.readers._rule_stream import classify_shell_rule_stream
 from vigil.readers.rules import compute_widest_configured
 from vigil.record.vocab import VOCABULARIES
 
-_MAX_BYTES = 128 * 1024
 _MAX_ENTRIES = 128
 _MAX_EXPANSIONS = 128
 _MAX_DEPTH = 32

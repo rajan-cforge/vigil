@@ -9,8 +9,8 @@ from dataclasses import dataclass, field
 from datetime import UTC, date, datetime
 from io import BytesIO
 
+from vigil.readers._common import _PATH_CRED_KINDS, _SHELL_CRED_KINDS, WINDOW_DAYS
 from vigil.readers._json_stream import BadJson, JsonStream
-from vigil.readers.claude_code_transcripts import _PATH_CRED_KINDS, _SHELL_CRED_KINDS, WINDOW_DAYS
 
 _MAX_ARGUMENTS = 64 * 1024
 _MAX_CALLS = 20_000

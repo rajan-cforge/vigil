@@ -8,6 +8,8 @@ from collections.abc import Iterator
 from os import stat_result
 from pathlib import Path
 
+from vigil.readers._common import _unknown
+
 # Claims X14 and G16 name these complete login-file locations.
 _AGENT_LOGIN_FILES = {
     "codex-cli": (".codex", "auth.json"),
@@ -59,10 +61,6 @@ def _login_evidence(home: Path) -> Iterator[_Observation]:
         return
     for folder, filename in _AGENT_LOGIN_FILES.values():
         yield _file_metadata(home / folder / filename)
-
-
-def _unknown(reason: str) -> dict[str, object]:
-    return {"value": None, "strength": "unknown", "reason": reason}
 
 
 def read_credentials_in_reach(home: Path | None) -> dict[str, dict[str, object]]:

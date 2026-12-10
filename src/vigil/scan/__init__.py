@@ -15,6 +15,7 @@ from pathlib import Path
 
 from vigil.discovery import Roots, discover, sweep_unlisted
 from vigil.discovery.projects import discover_claude_projects
+from vigil.readers._common import _unknown
 from vigil.readers.claude_code import USER_SETTINGS_RELPATH, read_claude_code_rules
 from vigil.readers.claude_code_transcripts import default_claude_code_transcripts_dir
 from vigil.record import RecordError, install_widest_in_force, write_record
@@ -56,10 +57,6 @@ ACTIVITY_WINDOW_DAYS = 7
 
 class ScanError(Exception):
     """The scan cannot run or its file cannot be written. The message never repeats a value it was given."""
-
-
-def _unknown(reason: str) -> dict[str, object]:
-    return {"value": None, "strength": "unknown", "reason": reason}
 
 
 def _registry_mapping() -> dict[str, object]:

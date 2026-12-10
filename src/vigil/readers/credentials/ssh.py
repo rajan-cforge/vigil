@@ -11,6 +11,8 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import BinaryIO
 
+from vigil.readers._common import _unknown
+
 _BEGIN = b"-----BEGIN OPENSSH PRIVATE KEY-----\n"
 _MAGIC = b"openssh-key-v1\0"
 _MAX_ARMORED_HEADER_BYTES = 256
@@ -87,10 +89,6 @@ def _observe(path: Path) -> tuple[tuple[int, int, str] | None, str | None]:
         return None, "not-looked-at" if error.errno == errno.ELOOP else "unreadable"
     except ValueError:
         return None, "unreadable"
-
-
-def _unknown(reason: str) -> dict[str, object]:
-    return {"value": None, "strength": "unknown", "reason": reason}
 
 
 def read_ssh_credentials_in_reach(paths: Sequence[Path] | None) -> dict[str, dict[str, object]]:

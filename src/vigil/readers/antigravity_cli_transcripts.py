@@ -12,14 +12,20 @@ Documented layout (docs/claims.md AG9, docs/record-format.md):
 from __future__ import annotations
 
 import stat
-from collections import Counter
-from datetime import UTC, datetime, timedelta
+from datetime import datetime
 from pathlib import Path
 
-from vigil.readers._json_stream import MAX_TRANSCRIPT_BYTES, JsonStream, read_jsonl_file_recovering
+from vigil.readers._common import (
+    _FILE_TOOL_KINDS,
+    _PATH_CRED_KINDS,
+    _SHELL_CRED_KINDS,
+    _read_transcript_activity,
+    _ToolHit,
+)
+from vigil.readers._common import WINDOW_DAYS as WINDOW_DAYS
+from vigil.readers._json_stream import MAX_TRANSCRIPT_BYTES, JsonStream
 
 TRANSCRIPTS_DIR_RELPATH = Path(".gemini/antigravity-cli/brain")
-WINDOW_DAYS = 7
 _TRANSCRIPT_SUBPATH = Path(".system_generated/logs/transcript.jsonl")
 
 _TOOL_KINDS = {
@@ -44,35 +50,9 @@ _TOOL_KINDS = {
 }
 _EXACT_TOOLS = tuple(k for k in _TOOL_KINDS if not k.startswith("mcp_"))
 _TOOL_PREFIXES = ("mcp__", "mcp_")
-_FILE_TOOL_KINDS = frozenset({"file-read", "file-write", "file-edit"})
 _CMD_KEYS = ("CommandLine", "command")
 _PATH_KEYS = ("Path", "TargetFile", "AbsolutePath", "SearchPath", "path", "file_path")
 _ARG_KEYS = (*_CMD_KEYS, *_PATH_KEYS)
-_SHELL_CRED_KINDS = {
-    "aws": "aws-long-lived-key",
-    "gh": "github-cli-login",
-    "ssh": "ssh-private-key",
-    "security": "other",
-    "gcloud": "gcloud-config",
-    "az": "other",
-    "op": "other",
-    "kubectl": "kube-context",
-}
-_PATH_CRED_KINDS = {
-    ".ssh": "ssh-private-key",
-    ".aws": "aws-long-lived-key",
-    ".gnupg": "other",
-    ".kube": "kube-context",
-    ".docker": "docker-login",
-    ".netrc": "netrc-entry",
-    ".npmrc": "package-registry-token",
-    ".pypirc": "package-registry-token",
-    ".config/gh": "github-cli-login",
-    ".config/gcloud": "gcloud-config",
-    ".env": "project-env-file",
-    "keychains": "other",
-}
-_ToolHit = tuple[bytes | None, str, tuple[tuple[str, str, str], ...]]
 
 
 def default_antigravity_cli_transcripts_dir(home: Path) -> Path:
@@ -213,47 +193,6 @@ def _collect_transcripts(brain_dir: Path) -> tuple[list[Path], set[str], bool]:
     return (files, missing, False)
 
 
-def _primary_reason(missing: set[str]) -> str:
-    return "unreadable" if "unreadable" in missing else "not-looked-at"
-
-
-def _unknown(reason: str) -> dict[str, object]:
-    return {"value": None, "strength": "unknown", "reason": reason}
-
-
-def _build_credentials_used(
-    cred_counts: Counter[tuple[str, str, str]],
-    cred_bounds: dict[tuple[str, str, str], tuple[str, str]],
-    missing: set[str],
-) -> dict[str, object]:
-    strengths = {strength for _kind, _how, strength in cred_counts}
-    mixed = len(strengths) > 1
-    entries: list[dict[str, object]] = []
-    for (kind, how, strength), count in sorted(cred_counts.items()):
-        first_at, last_at = cred_bounds[(kind, how, strength)]
-        entry: dict[str, object] = {
-            "kind": kind,
-            "count": count,
-            "how": how,
-            "first_used_at": first_at,
-            "last_used_at": last_at,
-        }
-        if mixed:
-            entry["strength"] = strength
-            entry["basis"] = ["transcript"]
-        entries.append(entry)
-    ans: dict[str, object] = {
-        "value": entries,
-        "strength": "likely" if "likely" in strengths else "exact",
-        "basis": ["transcript"],
-        "coverage": "partial" if missing else "complete",
-        "window_days": WINDOW_DAYS,
-    }
-    if missing:
-        ans["missing"] = sorted(missing)
-    return ans
-
-
 def read_antigravity_cli_transcripts(
     *,
     transcripts_dir: Path,
@@ -261,114 +200,13 @@ def read_antigravity_cli_transcripts(
     max_file_bytes: int = MAX_TRANSCRIPT_BYTES,
 ) -> dict[str, object]:
     """Stream Antigravity CLI transcripts to count activity, tool uses, and credentials used."""
-    if not isinstance(transcripts_dir, Path):
-        raise TypeError("transcripts_dir must be a Path")
-    if not isinstance(observed_at, datetime):
-        raise TypeError("observed_at must be a datetime")
-    if observed_at.tzinfo is None:
-        raise ValueError("observed_at must be timezone-aware")
-    if isinstance(max_file_bytes, bool) or not isinstance(max_file_bytes, int) or max_file_bytes <= 0:
-        raise ValueError("max_file_bytes must be a positive int")
-
-    end_date = observed_at.astimezone(UTC).date()
-    start_iso = (end_date - timedelta(days=WINDOW_DAYS - 1)).isoformat()
-    end_iso = end_date.isoformat()
-
-    files, missing, absent = _collect_transcripts(transcripts_dir)
-    active_dates: set[str] = set()
-    tool_uses: Counter[str] = Counter()
-    cred_counts: Counter[tuple[str, str, str]] = Counter()
-    cred_bounds: dict[tuple[str, str, str], tuple[str, str]] = {}
-    seen_ids: set[bytes] = set()
-    ever_used = False
-    last_active: str | None = None
-    read_ok = absent or (not files and not missing)
-
-    def on_record(stream: JsonStream) -> None:
-        nonlocal ever_used, last_active
-        rec_type, rec_ts, uses = _scan_record(stream)
-        if rec_type not in ("USER_INPUT", "PLANNER_RESPONSE"):
-            return
-        ever_used = True
-        if rec_ts is None:
-            missing.add("unreadable")
-            return
-        if last_active is None or rec_ts > last_active:
-            last_active = rec_ts
-        rec_date = rec_ts[:10]
-        if start_iso <= rec_date <= end_iso:
-            active_dates.add(rec_date)
-            if rec_type == "PLANNER_RESPONSE":
-                for tid, kind, creds in uses:
-                    if tid is not None:
-                        if tid in seen_ids:
-                            continue
-                        seen_ids.add(tid)
-                    tool_uses[kind] += 1
-                    for cred in creds:
-                        cred_counts[cred] += 1
-                        prev = cred_bounds.get(cred)
-                        cred_bounds[cred] = (
-                            (rec_ts, rec_ts) if prev is None else (min(prev[0], rec_ts), max(prev[1], rec_ts))
-                        )
-
-    for path in files:
-        status, skipped = read_jsonl_file_recovering(
-            path, on_record, max_bytes=max_file_bytes, ignore_trailing_eof=True
-        )
-        if status == "ok":
-            read_ok = True
-            if skipped > 0:
-                missing.add("unreadable")
-        else:
-            missing.add("unreadable")
-
-    if not read_ok:
-        reason = _primary_reason(missing)
-        return {
-            "activity.window_days": WINDOW_DAYS,
-            "activity.active_days": _unknown(reason),
-            "activity.tool_uses": _unknown(reason),
-            "run.ever_used": _unknown(reason),
-            "run.last_active_at": _unknown(reason),
-            "credentials.used": _unknown(reason),
-        }
-
-    active_ans: dict[str, object] = {"value": len(active_dates), "strength": "exact", "basis": ["transcript"]}
-    tools_ans: dict[str, object] = {
-        "value": dict(sorted(tool_uses.items())),
-        "strength": "exact",
-        "basis": ["transcript"],
-        "coverage": "partial" if missing else "complete",
-    }
-    if missing:
-        sorted_missing = sorted(missing)
-        active_ans["coverage"] = "partial"
-        active_ans["missing"] = sorted_missing
-        tools_ans["missing"] = sorted_missing
-
-    out: dict[str, object] = {
-        "activity.window_days": WINDOW_DAYS,
-        "activity.active_days": active_ans,
-        "activity.tool_uses": tools_ans,
-    }
-    if ever_used:
-        out["run.ever_used"] = {"value": "yes", "strength": "exact", "basis": ["transcript"]}
-        if last_active is not None:
-            last_ans: dict[str, object] = {"value": last_active, "strength": "exact", "basis": ["transcript"]}
-            if missing:
-                last_ans["coverage"] = "partial"
-                last_ans["missing"] = sorted(missing)
-            out["run.last_active_at"] = last_ans
-        else:
-            out["run.last_active_at"] = _unknown(_primary_reason(missing))
-    elif missing:
-        reason = _primary_reason(missing)
-        out["run.ever_used"] = _unknown(reason)
-        out["run.last_active_at"] = _unknown(reason)
-    else:
-        # Absence of transcripts is not proof of non-use (conversation folders can be deleted).
-        out["run.ever_used"] = {"value": "no", "strength": "likely", "basis": ["transcript"]}
-
-    out["credentials.used"] = _build_credentials_used(cred_counts, cred_bounds, missing)
-    return out
+    return _read_transcript_activity(
+        transcripts_dir=transcripts_dir,
+        observed_at=observed_at,
+        max_file_bytes=max_file_bytes,
+        collect=_collect_transcripts,
+        parse=_scan_record,
+        user_type="USER_INPUT",
+        tool_type="PLANNER_RESPONSE",
+        absence_basis=("transcript",),
+    )
