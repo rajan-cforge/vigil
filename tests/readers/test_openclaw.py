@@ -261,3 +261,38 @@ def test_read_openclaw_answers_pass_record_writer_without_leaking_settings(tmp_p
     assert scan["item_refused"] == []
     assert line["connections"]["remote_control"]["value"][0]["channel"] == "telegram"
     assert "invented-private-token" not in repr(line)
+
+
+# --- Owner's ruling (2026-12-09): gateway auth mode, configured listeners and Telegram group policy.
+@pytest.mark.happy
+def test_read_openclaw_reads_the_gateway_auth_configured_listener_and_group_policy(tmp_path):
+    from vigil.readers.openclaw import read_openclaw
+
+    config = {
+        "gateway": {"port": 18791, "bind": "lan", "auth": {"mode": "none"}},
+        "channels": {"telegram": {"enabled": True, "dmPolicy": "pairing", "groupPolicy": "open"}},
+    }
+    _settings(tmp_path, "openclaw.json", config)
+    answers = read_openclaw(home=tmp_path)
+    assert answers["exposure.gateway_auth"]["value"] == "none"
+    assert answers["exposure.configured"]["value"] == [{"port": 18791, "bound": "every-interface"}]
+    assert answers["connections.remote_control"]["value"][0]["group_policy"] == "open"
+
+
+@pytest.mark.unhappy
+@pytest.mark.parametrize(
+    ("gateway", "auth", "configured"),
+    [
+        ({}, "cannot-be-known-from-disk", "not-looked-at"),
+        ({"port": 18791, "bind": "lan", "auth": {"mode": "secret-handshake"}}, "unreadable", "unreadable"),
+        ({"port": "x", "bind": "lan", "auth": {"mode": "token"}}, None, "unreadable"),
+    ],
+)
+def test_read_openclaw_leaves_gateway_facts_unknown_when_absent_or_malformed(tmp_path, gateway, auth, configured):
+    from vigil.readers.openclaw import read_openclaw
+
+    _settings(tmp_path, "openclaw.json", {"gateway": gateway})
+    answers = read_openclaw(home=tmp_path)
+    if auth is not None:
+        assert answers["exposure.gateway_auth"]["reason"] == auth
+    assert answers["exposure.configured"]["reason"] == configured
