@@ -236,3 +236,18 @@ def test_read_claude_desktop_leaves_the_ruled_facts_unknown_when_absent(tmp_path
         "permissions.agent.network_domains",
     ):
         assert answers[field]["strength"] == "unknown", field
+
+
+@pytest.mark.unhappy
+def test_read_claude_desktop_skips_preferences_and_grant_keys_it_does_not_read(tmp_path: Path) -> None:
+    """Other preference keys and other keys inside a folder grant are skipped unread; the counts stand."""
+    config = {
+        "preferences": {
+            "someOtherPreference": {"nested": ["invented"]},
+            "remoteControlPinnedFolders": [],
+            "remoteChatFolderGrants": {"org-a": {"label": "invented", "folders": ["~/x"]}},
+        }
+    }
+    answers = read_claude_desktop(_app(tmp_path, config), sessions=[])
+    assert answers["connections.remote_folders"]["value"] == {"pinned": 0, "granted": 1}
+    assert "invented" not in json.dumps(answers)
