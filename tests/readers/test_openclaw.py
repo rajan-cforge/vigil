@@ -464,3 +464,38 @@ def test_read_openclaw_takes_the_hosts_default_when_no_layer_sets_security(tmp_p
 @pytest.mark.parametrize(("host", "reason"), [("invented", "cannot-be-known-from-disk"), (7, "unreadable")])
 def test_read_openclaw_leaves_an_unknown_exec_host_unknown(tmp_path, host, reason):
     assert _exec(tmp_path, {"host": host}, None, version="2026.4.1")["reason"] == reason
+
+
+# --- Codex's review of #120 at eae176b: an automatic host follows the sandbox setting; a definite deny decides alone.
+def _sandboxed(tmp_path, host, mode, version):
+    from vigil.readers.openclaw import read_openclaw
+
+    exec_settings = {} if host is None else {"host": host}
+    config = {"tools": {"exec": exec_settings}, "agents": {"defaults": {"sandbox": {"mode": mode}}}}
+    _settings(tmp_path, "openclaw.json", config)
+    return read_openclaw(home=tmp_path, version=version)["permissions.agent.starting_mode"]
+
+
+@pytest.mark.unhappy
+@pytest.mark.parametrize("host", ["auto", None])
+def test_read_openclaw_leaves_an_automatic_host_unknown_when_every_session_is_sandboxed(tmp_path, host):
+    """Sandboxing on for all: the automatic host is the sandbox whenever its runtime is active, which the disk cannot
+    tell, so the default could be deny or full: unknown, never bypass by assumption."""
+    answer = _sandboxed(tmp_path, host, "all", "2026.5.7")
+    assert answer == {"value": None, "strength": "unknown", "reason": "cannot-be-known-from-disk"}
+
+
+@pytest.mark.happy
+@pytest.mark.parametrize(("mode", "expected"), [("off", "bypass"), ("non-main", "bypass")])
+def test_read_openclaw_takes_the_gateway_default_when_the_main_session_is_not_sandboxed(tmp_path, mode, expected):
+    assert _sandboxed(tmp_path, "auto", mode, "2026.5.7")["value"] == expected
+
+
+@pytest.mark.unhappy
+def test_read_openclaw_lets_a_definite_deny_decide_without_an_approvals_file(tmp_path):
+    from vigil.readers.openclaw import read_openclaw
+
+    _settings(tmp_path, "openclaw.json", {"tools": {"exec": {"security": "deny"}}})
+    answers = read_openclaw(home=tmp_path)
+    assert answers["permissions.agent.starting_mode"]["value"] == "manual"
+    assert answers["permissions.agent.rule_sets"]["value"] == []

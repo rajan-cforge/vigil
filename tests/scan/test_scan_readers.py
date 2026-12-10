@@ -901,3 +901,19 @@ def test_write_scan_carries_a_failed_discovery_to_every_codex_project_answer(
     ):
         answer = line[path[0]][path[1]] if len(path) == 2 else line[path[0]][path[1]][path[2]]
         assert "unreadable" in (answer.get("missing") or [answer.get("reason")]), path
+
+
+@pytest.mark.unhappy
+def test_write_scan_writes_openclaws_definite_deny_without_an_approvals_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Codex's review of #120 at eae176b: deny decides, so the headline is known, never unknown for want of rules."""
+    _discovery_settled(monkeypatch, {"openclaw"})
+    machine = _every_product(tmp_path)
+    folder = machine["roots"].home / ".openclaw"
+    folder.mkdir(parents=True)
+    (folder / "openclaw.json").write_text(json.dumps({"tools": {"exec": {"security": "deny"}}}), "utf-8")
+    lines = _scan(tmp_path, machine)
+    assert lines[0]["item_refused"] == []
+    (claw,) = [line for line in lines[1:] if line["ai_agent"]["uid"] == "openclaw"]
+    assert claw["permissions"]["agent"]["widest_in_force"]["value"] == "no-allow-rules"
