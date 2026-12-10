@@ -680,6 +680,34 @@ def test_product_answers_leaves_claude_desktops_in_force_unknown_in_a_narrower_m
 
 
 @pytest.mark.unhappy
+def test_product_answers_reads_claude_desktops_local_agent_mode_sessions_too(tmp_path: Path) -> None:
+    """Codex's review of #125 (OBS-D12): a wider mode found only in the local-agent-mode tree decides."""
+    from vigil.registry import Agent, Tri, TriValue
+    from vigil.scan._readers import product_answers
+
+    machine = _every_product(tmp_path)
+    app = machine["roots"].home / "Library" / "Application Support" / "Claude"
+    for tree, mode in (("claude-code-sessions", "acceptEdits"), ("local-agent-mode-sessions", "bypassPermissions")):
+        folder = app / tree / "account" / "org"
+        folder.mkdir(parents=True)
+        (folder / "local_a.json").write_text(json.dumps({"permissionMode": mode}), "utf-8")
+    agent = Agent(id="claude-desktop", name="Claude Desktop", known=True, installed=TriValue(Tri.YES))
+    answers = product_answers(agent, machine, machine["roots"], {})
+    assert answers["permissions.agent.starting_mode"]["value"] == "bypass"
+
+
+@pytest.mark.unhappy
+def test_product_answers_carries_a_claude_desktop_session_list_cut_at_its_cap(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from vigil.scan import _readers
+
+    monkeypatch.setattr(_readers, "FILE_LIST_LIMIT", 1)
+    answers = _desktop(tmp_path, "auto")  # local_a.json and other.json: the list is cut at one
+    assert "not-looked-at" in answers["permissions.agent.starting_mode"]["missing"]
+
+
+@pytest.mark.unhappy
 def test_product_answers_declares_claude_desktops_fields_when_the_reader_fails(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

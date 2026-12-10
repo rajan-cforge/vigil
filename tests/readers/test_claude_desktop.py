@@ -251,3 +251,95 @@ def test_read_claude_desktop_skips_preferences_and_grant_keys_it_does_not_read(t
     answers = read_claude_desktop(_app(tmp_path, config), sessions=[])
     assert answers["connections.remote_folders"]["value"] == {"pinned": 0, "granted": 1}
     assert "invented" not in json.dumps(answers)
+
+
+# --- Codex's review of #125 at 20b56ea: the observed words exactly (OBS-D12, OBS-D13); malformed values unreadable.
+def _one_session(tmp_path: Path, session: dict) -> dict:
+    app = _app(tmp_path, {"mcpServers": {}})
+    folder = app / "claude-code-sessions" / "account" / "org"
+    folder.mkdir(parents=True)
+    (folder / "local_a.json").write_text(json.dumps(session), encoding="utf-8")
+    return read_claude_desktop(app, sessions=[folder / "local_a.json"])
+
+
+@pytest.mark.happy
+@pytest.mark.parametrize(
+    ("raw", "mode"),
+    [
+        ("follow_a_plan", "manual"),  # OBS-D12: Manually approve (the plan is approved first)
+        ("skip_all_permission_checks", "skip-approvals"),  # OBS-D12: Skip all approvals
+        ("invented_auto_skip", "other"),  # never a substring guess: an unobserved word is other
+        ("ask", "other"),
+    ],
+)
+def test_read_claude_desktop_maps_only_the_observed_browser_modes(tmp_path: Path, raw: str, mode: str) -> None:
+    answer = _one_session(tmp_path, {"chromePermissionMode": raw})["permissions.agent.browser_mode"]
+    assert answer["value"] == mode and answer["strength"] == "likely"
+    assert "invented" not in json.dumps(answer)
+
+
+@pytest.mark.happy
+@pytest.mark.parametrize(("raw", "mode"), [("default", "manual"), ("acceptEdits", "accept-edits"), ("auto", "auto")])
+def test_read_claude_desktop_maps_the_observed_session_modes_as_claude_code_does(
+    tmp_path: Path, raw: str, mode: str
+) -> None:
+    """OBS-D13: Claude Code's own mode names, through the Claude Code reader's mapping."""
+    from vigil.readers.claude_code import _DEFAULT_MODE_MAP
+
+    assert _DEFAULT_MODE_MAP[raw] == mode
+    assert _one_session(tmp_path, {"permissionMode": raw})["permissions.agent.starting_mode"]["value"] == mode
+
+
+@pytest.mark.unhappy
+@pytest.mark.parametrize(
+    ("session", "field"),
+    [
+        ({"chromePermissionMode": True}, "permissions.agent.browser_mode"),
+        ({"permissionMode": 3}, "permissions.agent.starting_mode"),
+        ({"egressAllowedDomains": [True, {}]}, "permissions.agent.network_domains"),
+        ({"egressAllowedDomains": ["d.example", None]}, "permissions.agent.network_domains"),
+        ({"egressAllowedDomains": "d.example"}, "permissions.agent.network_domains"),
+    ],
+)
+def test_read_claude_desktop_reads_a_malformed_session_value_as_unreadable(
+    tmp_path: Path, session: dict, field: str
+) -> None:
+    """Codex's case: a wrong type is never a count or a silent absence."""
+    assert _one_session(tmp_path, session)[field] == {"value": None, "strength": "unknown", "reason": "unreadable"}
+
+
+@pytest.mark.unhappy
+def test_read_claude_desktop_keeps_a_malformed_value_as_a_gap_beside_good_sessions(tmp_path: Path) -> None:
+    app = _app(tmp_path, {"mcpServers": {}})
+    folder = app / "claude-code-sessions" / "account" / "org"
+    folder.mkdir(parents=True)
+    (folder / "local_a.json").write_text(json.dumps({"egressAllowedDomains": ["d.example"]}), encoding="utf-8")
+    (folder / "local_b.json").write_text(json.dumps({"egressAllowedDomains": [7]}), encoding="utf-8")
+    answer = read_claude_desktop(app, sessions=sorted(folder.iterdir()))["permissions.agent.network_domains"]
+    assert answer["value"] == 1 and answer["missing"] == ["unreadable"]
+
+
+@pytest.mark.unhappy
+@pytest.mark.parametrize(
+    "preferences",
+    [
+        {"remoteControlPinnedFolders": [1], "remoteChatFolderGrants": {}},
+        {"remoteControlPinnedFolders": [], "remoteChatFolderGrants": {"org-a": {"folders": [{}]}}},
+    ],
+)
+def test_read_claude_desktop_reads_a_non_text_folder_entry_as_unreadable(tmp_path: Path, preferences: dict) -> None:
+    answers = read_claude_desktop(_app(tmp_path, {"preferences": preferences}), sessions=[])
+    assert answers["connections.remote_folders"] == {"value": None, "strength": "unknown", "reason": "unreadable"}
+
+
+@pytest.mark.unhappy
+def test_read_claude_desktop_carries_the_session_listings_gaps(tmp_path: Path) -> None:
+    """Sessions the caller could not list leave the session answers partial, or unknown with that reason."""
+    app = _app(tmp_path, {"mcpServers": {}})
+    answers = read_claude_desktop(app, sessions=[], session_gaps={"not-looked-at"})
+    assert answers["permissions.agent.starting_mode"]["reason"] == "not-looked-at"
+    folder = app / "claude-code-sessions"
+    folder.mkdir()
+    (folder / "local_a.json").write_text(json.dumps({"permissionMode": "auto"}), encoding="utf-8")
+    answers = read_claude_desktop(app, sessions=[folder / "local_a.json"], session_gaps={"not-looked-at"})
+    assert answers["permissions.agent.starting_mode"]["missing"] == ["not-looked-at"]

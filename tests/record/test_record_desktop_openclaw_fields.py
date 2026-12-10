@@ -95,3 +95,22 @@ def test_validate_line_rejects_a_telegram_group_policy_off_its_vocabulary() -> N
     }
     problems = validate_line(json.dumps(line))
     assert any(p.startswith("connections.remote_control.value[].group_policy") for p in problems), problems
+
+
+SHAPES = [
+    ("connections__remote_folders", {"value": {"pinned": None}, **LIKELY}),
+    ("connections__remote_folders", {"value": {"pinned": 1, "granted": 2, "named": 3}, **LIKELY}),
+    ("connections__remote_folders", {"value": [1, 2], **LIKELY}),
+    ("exposure__configured", {"value": [{"bound": "every-interface"}], **LIKELY, "coverage": "complete"}),
+    ("exposure__configured", {"value": [{"port": 80}], **LIKELY, "coverage": "complete"}),
+    ("exposure__configured", {"value": [80], **LIKELY, "coverage": "complete"}),
+]
+
+
+@pytest.mark.unhappy
+@pytest.mark.parametrize(("field", "answer"), SHAPES)
+def test_validate_line_requires_the_documented_shape_of_the_new_answers(field: str, answer: dict) -> None:
+    """Codex's review of #125: a folder-count map needs both counts; a configured listener needs a port and a scope."""
+    path = field.replace("__", ".")
+    problems = validate_line(json.dumps(_line(**{field: answer})))
+    assert any(problem.startswith(path) for problem in problems), problems
