@@ -1312,3 +1312,231 @@ def test_write_scan_writes_openclaws_definite_deny_without_an_approvals_file(
     assert lines[0]["item_refused"] == []
     (claw,) = [line for line in lines[1:] if line["ai_agent"]["uid"] == "openclaw"]
     assert claw["permissions"]["agent"]["widest_in_force"]["value"] == "no-allow-rules"
+
+
+# --- Cursor CLI (#124; Codex's reviews of #126): joined to Cursor's answers, never lowering a rank.
+def _cursor(tmp_path: Path, cli: dict | None) -> dict:
+    from vigil.registry import Agent, Tri, TriValue
+    from vigil.scan._readers import product_answers
+
+    machine = _every_product(tmp_path)
+    if cli is not None:
+        folder = machine["roots"].home / ".cursor"
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / "cli-config.json").write_text(json.dumps(cli), "utf-8")
+    agent = Agent(id="cursor", name="Cursor", known=True, installed=TriValue(Tri.YES))
+    return product_answers(agent, machine, machine["roots"], {})
+
+
+@pytest.mark.happy
+def test_product_answers_joins_cursor_clis_settings_to_cursors(tmp_path: Path) -> None:
+    """Run Everything in the CLI (unrestricted) is bypass for Cursor, whatever the app says; its network access and
+    its rule sets are in the answers, and the install-wide answer follows."""
+    cli = {
+        "approvalMode": "unrestricted",
+        "sandbox": {"mode": "enabled", "networkAccess": "enabled"},
+        "permissions": {"allow": ["Shell(git status)"], "deny": []},
+    }
+    answers = _cursor(tmp_path, cli)
+    assert answers["permissions.agent.starting_mode"]["value"] == "bypass"
+    assert answers["permissions.agent.sandbox_network"]["value"] == "allowed"
+    assert answers["permissions.agent.widest_in_force"]["value"] == "bypass-mode"
+    assert any(entry.get("allow") for entry in answers["permissions.agent.rule_sets"]["value"])
+
+
+@pytest.mark.unhappy
+def test_product_answers_keeps_cursors_mode_unknown_when_one_source_is_unknown(tmp_path: Path) -> None:
+    """The CLI says allowlist (manual) but the app's mode is unknown: the joined mode stays unknown, never manual."""
+    answers = _cursor(tmp_path, {"approvalMode": "allowlist"})
+    assert answers["permissions.agent.starting_mode"]["strength"] == "unknown"
+
+
+@pytest.mark.unhappy
+def test_product_answers_declares_cursor_clis_fields_when_its_reader_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from vigil.scan import _readers
+
+    def broken(**_kwargs: object) -> None:
+        raise OSError("zq")
+
+    monkeypatch.setattr(_readers, "read_cursor_cli", broken)
+    answers = _cursor(tmp_path, {"approvalMode": "allowlist"})  # a config exists, so the CLI reader is run
+    assert answers["permissions.agent.sandbox_network"] == {
+        "value": None,
+        "strength": "unknown",
+        "reason": "unreadable",
+    }
+    assert answers["permissions.agent.starting_mode"]["strength"] == "unknown"
+
+
+@pytest.mark.happy
+def test_product_answers_leaves_cursors_answers_to_the_app_without_a_cli_config(tmp_path: Path) -> None:
+    """No ~/.cursor/cli-config.json, no evidence the CLI is used: Cursor's sandbox is the app's, unjoined."""
+    machine = _every_product(tmp_path)
+    folder = machine["roots"].home / ".cursor"
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "sandbox.json").write_text(json.dumps({"enabled": True}), "utf-8")
+    from vigil.registry import Agent, Tri, TriValue
+    from vigil.scan._readers import product_answers
+
+    agent = Agent(id="cursor", name="Cursor", known=True, installed=TriValue(Tri.YES))
+    answers = product_answers(agent, machine, machine["roots"], {})
+    assert answers["permissions.agent.sandbox"]["value"] == "on"
+
+
+def _cursor_files(home: Path, app: dict | None = None, cli: dict | None = None) -> None:
+    folder = home / ".cursor"
+    folder.mkdir(parents=True, exist_ok=True)
+    if app is not None:
+        (folder / "permissions.json").write_text(json.dumps(app), "utf-8")
+    if cli is not None:
+        (folder / "cli-config.json").write_text(json.dumps(cli), "utf-8")
+
+
+@pytest.mark.unhappy
+def test_write_scan_writes_cursor_with_a_wider_app_rule_and_a_narrower_cli_rule(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Both real readers, through the writer: the joined summary agrees with the joined rule sets, so no refusal."""
+    _discovery_settled(monkeypatch, {"cursor"})
+    machine = _every_product(tmp_path)
+    app = {"terminalAllowlist": ["*"], "mcpAllowlist": ["github"]}
+    _cursor_files(
+        machine["roots"].home, app, {"approvalMode": "allowlist", "permissions": {"allow": ["Shell(git status)"]}}
+    )
+    lines = _scan(tmp_path, machine)
+    assert lines[0]["item_refused"] == []
+    (cursor,) = [line for line in lines[1:] if line["ai_agent"]["uid"] == "cursor"]
+    agent = cursor["permissions"]["agent"]
+    assert agent["widest_configured"]["strength"] == agent["rule_sets"]["strength"]
+
+
+@pytest.mark.unhappy
+def test_product_answers_reads_a_project_only_cursor_cli_config(tmp_path: Path) -> None:
+    """No user CLI config, but a project's .cursor/cli.json runs everything: Cursor is bypass, never missed."""
+    from vigil.registry import Agent, Tri, TriValue
+    from vigil.scan._readers import product_answers
+
+    machine = _every_product(tmp_path)
+    project = tmp_path / "work"
+    (project / ".cursor").mkdir(parents=True)
+    (project / ".cursor" / "cli.json").write_text(json.dumps({"approvalMode": "unrestricted"}), "utf-8")
+    machine["project_dirs"] = [project]
+    agent = Agent(id="cursor", name="Cursor", known=True, installed=TriValue(Tri.YES))
+    answers = product_answers(agent, machine, machine["roots"], {})
+    assert answers["permissions.agent.starting_mode"]["value"] == "bypass"
+
+
+@pytest.mark.unhappy
+def test_product_answers_leaves_cursors_project_cli_settings_as_a_gap_when_projects_are_unknown(
+    tmp_path: Path,
+) -> None:
+    """Project folders unknown and no user CLI config: a project could configure the CLI, so the answers say so."""
+    from vigil.registry import Agent, Tri, TriValue
+    from vigil.scan._readers import product_answers
+
+    machine = _every_product(tmp_path)
+    (machine["roots"].home / ".cursor").mkdir(parents=True, exist_ok=True)
+    (machine["roots"].home / ".cursor" / "sandbox.json").write_text(json.dumps({"enabled": True}), "utf-8")
+    machine["project_dirs"] = None
+    agent = Agent(id="cursor", name="Cursor", known=True, installed=TriValue(Tri.YES))
+    answers = product_answers(agent, machine, machine["roots"], {})
+    assert answers["permissions.agent.sandbox_network"] == {
+        "value": None,
+        "strength": "unknown",
+        "reason": "not-looked-at",
+    }
+    sandbox = answers["permissions.agent.sandbox"]
+    assert "not-looked-at" in (sandbox.get("missing") or [sandbox.get("reason")])
+
+
+@pytest.mark.happy
+def test_write_scan_finds_projects_for_a_cursor_only_scan(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from vigil import scan
+
+    seen: list[object] = []
+    real = scan._projects
+
+    def projects(*args: object) -> object:
+        seen.append(args)
+        return real(*args)
+
+    monkeypatch.setattr(scan, "_projects", projects)
+    _discovery_settled(monkeypatch, {"cursor"})
+    _scan(tmp_path, _every_product(tmp_path))
+    assert seen
+
+
+@pytest.mark.unhappy
+def test_sandbox_of_keeps_both_sides_gaps(tmp_path: Path) -> None:
+    from vigil.scan._readers import _sandbox_of
+
+    app = {"value": "on", "strength": "likely", "basis": ["settings-file"], "coverage": "partial"}
+    cli = {"value": "on", "strength": "likely", "basis": ["settings-file"], "coverage": "partial"}
+    cli["missing"] = ["unreadable"]
+    assert _sandbox_of(app | {"missing": ["not-looked-at"]}, cli)["missing"] == ["not-looked-at", "unreadable"]
+    assert _sandbox_of({**app, "coverage": "complete"}, cli | {"value": "off"})["missing"] == ["unreadable"]
+
+
+@pytest.mark.unhappy
+def test_write_scan_carries_a_failed_discovery_to_cursors_rule_sets(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from vigil import scan
+
+    def broken(*_args: object) -> None:
+        raise OSError("zq")
+
+    monkeypatch.setattr(scan, "discover_claude_projects", broken)
+    _discovery_settled(monkeypatch, {"cursor"})
+    machine = _every_product(tmp_path)
+    del machine["project_dirs"]
+    _cursor_files(machine["roots"].home, {"terminalAllowlist": ["git status"], "mcpAllowlist": ["github"]})
+    lines = _scan(tmp_path, machine)
+    assert lines[0]["item_refused"] == []
+    (cursor,) = [line for line in lines[1:] if line["ai_agent"]["uid"] == "cursor"]
+    answer = cursor["permissions"]["agent"]["rule_sets"]
+    assert "unreadable" in (answer.get("missing") or [answer.get("reason")])
+
+
+@pytest.mark.unhappy
+def test_product_answers_reads_an_inaccessible_cursor_cli_config_as_a_gap(tmp_path: Path) -> None:
+    """A CLI config under a folder that cannot be searched is not absent: the CLI reader runs and keeps the gap."""
+    from vigil.registry import Agent, Tri, TriValue
+    from vigil.scan._readers import product_answers
+
+    machine = _every_product(tmp_path)
+    folder = machine["roots"].home / ".cursor"
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "cli-config.json").write_text("{}", "utf-8")
+    machine["project_dirs"] = []
+    agent = Agent(id="cursor", name="Cursor", known=True, installed=TriValue(Tri.YES))
+    folder.chmod(0o600)
+    try:
+        answers = product_answers(agent, machine, machine["roots"], {})
+    finally:
+        folder.chmod(0o700)
+    assert answers["permissions.agent.sandbox_network"]["strength"] == "unknown"
+
+
+@pytest.mark.unhappy
+def test_write_scan_carries_a_failed_discovery_to_cursors_unknown_answers_and_headline(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from vigil import scan
+
+    def broken(*_args: object) -> None:
+        raise OSError("zq")
+
+    monkeypatch.setattr(scan, "discover_claude_projects", broken)
+    _discovery_settled(monkeypatch, {"cursor"})
+    machine = _every_product(tmp_path)
+    del machine["project_dirs"]
+    lines = _scan(tmp_path, machine)
+    assert lines[0]["item_refused"] == []
+    (cursor,) = [line for line in lines[1:] if line["ai_agent"]["uid"] == "cursor"]
+    agent = cursor["permissions"]["agent"]
+    for field in ("starting_mode", "sandbox", "sandbox_network", "rule_sets", "widest_in_force"):
+        answer = agent[field]
+        assert "unreadable" in (answer.get("missing") or [answer.get("reason")]), field

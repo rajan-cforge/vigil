@@ -40,10 +40,12 @@ from vigil.readers.credentials import (
     read_developer_credentials_in_reach,
 )
 from vigil.readers.credentials.identifiers import read_identified_credentials_in_reach
+from vigil.readers.cursor_cli import read_cursor_cli
 from vigil.readers.gemini_cli import _LIMIT as _GEMINI_READ_LIMIT
 from vigil.readers.gemini_cli import read_gemini_cli
 from vigil.readers.grok_build_permissions import default_grok_build_permission_paths, read_grok_build_permissions
 from vigil.readers.openclaw import read_openclaw
+from vigil.readers.rules import compute_widest_configured
 from vigil.record import install_widest_in_force
 from vigil.record.identifiers import identifier_problems
 from vigil.registry import KNOWN_AGENTS, Agent
@@ -80,6 +82,13 @@ _GROK_PERM_FIELDS = (
     "permissions.agent.rule_sets",
     "permissions.agent.widest_configured",
 )
+_CURSOR_CLI_FIELDS = (
+    "permissions.agent.starting_mode",
+    "permissions.agent.sandbox",
+    "permissions.agent.sandbox_network",
+)
+_CURSOR_CLI_FIELDS += ("permissions.agent.rule_sets", "permissions.agent.widest_configured")
+_RULE_SETS = "permissions.agent.rule_sets"
 _AG_PERM_FIELDS = (
     "permissions.agent.managed_settings",
     "permissions.agent.sandbox",
@@ -226,6 +235,106 @@ def _codex_sessions(home: Path) -> tuple[list[Path] | None, list[str]]:
             missing.add("not-looked-at")
         found += files
     return (found if listed else None), sorted(missing)
+
+
+_MODE_ORDER = ("bypass", "other", "auto", "dont-ask", "accept-edits", "manual", "plan")
+
+
+def _wider(first: object, second: object, order: Sequence[str]) -> object:
+    """One answer from two sources of the same fact, never narrower than either: the widest value of the order wins
+    outright; otherwise an unknown on either side stays unknown, as it could be wider; otherwise the wider one,
+    with both sides' gaps."""
+    answers = [a for a in (first, second) if isinstance(a, Mapping)]
+    if len(answers) < 2:
+        return answers[0] if answers else _unknown("unreadable")
+    values = [a.get("value") if a.get("strength") != "unknown" else None for a in answers]
+    known = [v for v in values if isinstance(v, str) and v in order]
+    if order[0] in known:
+        return next(a for a, v in zip(answers, values, strict=True) if v == order[0])
+    if len(known) < 2:
+        return next((a for a, v in zip(answers, values, strict=True) if v not in known), answers[0])
+    wider = min(zip(answers, values, strict=True), key=lambda pair: order.index(pair[1]))[0]
+    gaps = {g for a in answers for g in a.get("missing") or []}
+    return {**wider, "coverage": "partial", "missing": sorted(gaps)} if gaps else dict(wider)
+
+
+def _sandbox_of(first: object, second: object) -> object:
+    """Two known sandbox answers that differ are some-sessions; an unknown on either side stays unknown."""
+    answers = [a for a in (first, second) if isinstance(a, Mapping)]
+    if len(answers) < 2:
+        return answers[0] if answers else _unknown("unreadable")
+    unknown = next((a for a in answers if a.get("strength") == "unknown"), None)
+    if unknown is not None:
+        return unknown
+    values = {a.get("value") for a in answers}
+    joined = dict(answers[0]) if len(values) == 1 else {**answers[0], "value": "some-sessions"}
+    gaps = {g for a in answers for g in a.get("missing") or []}
+    return {**joined, "coverage": "partial", "missing": sorted(gaps)} if gaps else joined
+
+
+_CURSOR_PROJECT_FIELDS = (
+    "permissions.agent.rule_sets",
+    "permissions.agent.widest_configured",
+    "permissions.agent.starting_mode",
+    "permissions.agent.sandbox",
+    "permissions.agent.sandbox_network",
+)
+"""Cursor answers built from project folders as well as the home (Codex's review of #126)."""
+
+
+def _unread_projects_to(answers: dict[str, object], fields: Sequence[str], gaps: object) -> None:
+    """An unknown answer a project could have settled says why: an unreadable project discovery, whatever reason the
+    reader gave without the projects (Codex's review of #126)."""
+    if not isinstance(gaps, list | tuple) or "unreadable" not in gaps:
+        return
+    for field in fields:
+        answer = answers.get(field)
+        if isinstance(answer, dict) and answer.get("strength") == "unknown":
+            answers[field] = {**answer, "reason": "unreadable"}
+
+
+def _absent(path: Path) -> bool:
+    """Whether a path is known not to exist; one that cannot be probed is not absent."""
+    try:
+        os.lstat(path)
+    except (FileNotFoundError, NotADirectoryError):
+        return True
+    except OSError:
+        return False
+    return False
+
+
+def _configured_of(rule_sets: object) -> dict[str, object]:
+    """widest_configured over joined rule sets, with their strength, basis, coverage and gaps (Codex's review of #126:
+    the writer recomputes it from the rule sets)."""
+    if not isinstance(rule_sets, Mapping) or rule_sets.get("strength") == "unknown":
+        reason = rule_sets.get("reason") if isinstance(rule_sets, Mapping) else None
+        return _unknown(reason if isinstance(reason, str) else "unreadable")
+    return compute_widest_configured(
+        [entry for entry in rule_sets.get("value") or [] if isinstance(entry, Mapping)],
+        strengths=(str(rule_sets.get("strength")),),
+        basis=tuple(rule_sets.get("basis") or ("settings-file",)),
+        coverage=str(rule_sets.get("coverage") or "complete"),
+        missing=tuple(rule_sets.get("missing") or ()),
+    )
+
+
+def _joined_cursor(app: dict[str, object], cli: dict[str, object]) -> dict[str, object]:
+    """Cursor the app (claims C1 to C3) and its CLI (#124) share ~/.cursor: one set of answers. Rule sets are joined;
+    the widest group is recomputed from them; the mode takes the wider, never lowering; sandbox differing is
+    some-sessions, with both sides' gaps; network is the CLI's."""
+    joined = {**cli, **app}
+    rules = [a for a in (app.get(_RULE_SETS), cli.get(_RULE_SETS)) if isinstance(a, Mapping)]
+    joined[_RULE_SETS] = _merged(rules or [None])
+    joined["permissions.agent.starting_mode"] = _wider(
+        app.get("permissions.agent.starting_mode"), cli.get("permissions.agent.starting_mode"), _MODE_ORDER
+    )
+    joined["permissions.agent.widest_configured"] = _configured_of(joined[_RULE_SETS])
+    joined["permissions.agent.sandbox"] = _sandbox_of(
+        app.get("permissions.agent.sandbox"), cli.get("permissions.agent.sandbox")
+    )
+    joined["permissions.agent.sandbox_network"] = cli.get("permissions.agent.sandbox_network")
+    return joined
 
 
 def _listing(folder: Path, suffix: str, root: Path | None = None) -> tuple[list[Path], set[str]]:
@@ -565,5 +674,35 @@ def product_answers(agent: Agent, machine: Mapping, roots: Roots, readers: dict)
             user_sandbox_path=user_sbox,
             project_dirs=machine.get("project_dirs"),
         )
-        return _call(readers, "agent-settings", _GROK_PERM_FIELDS, grok)
+        app = _call(readers, "agent-settings", _GROK_PERM_FIELDS, grok)
+        cli_dirs = machine.get("project_dirs")
+        cli_dirs = [path for path in cli_dirs if isinstance(path, Path)] if isinstance(cli_dirs, list) else None
+        project_gaps = machine.get("project_gaps")
+        configs = [home / ".cursor" / "cli-config.json", *(path / ".cursor" / "cli.json" for path in cli_dirs or ())]
+        if cli_dirs is not None and not project_gaps and all(_absent(path) for path in configs):
+            # No CLI config in the home or any known project, no evidence the CLI is used (as for Grok Build's
+            # config, #121): the app's answers stand. With the projects unknown or partly found, or a config that
+            # cannot be probed, the CLI reader runs and keeps the gap (Codex's reviews of #126).
+            return {
+                **app,
+                "permissions.agent.widest_in_force": install_widest_in_force(
+                    app.get(_RULE_SETS),
+                    agent_id=agent.id,
+                    version=agent.version,
+                    starting_mode=app.get("permissions.agent.starting_mode"),
+                ),
+            }
+        cli = _call(
+            readers, "agent-settings", _CURSOR_CLI_FIELDS, lambda: read_cursor_cli(home=home, project_dirs=cli_dirs)
+        )
+        cursor = _joined_cursor(app, cli)
+        _project_gaps_to(cursor, _CURSOR_PROJECT_FIELDS, project_gaps)
+        _unread_projects_to(cursor, _CURSOR_PROJECT_FIELDS, project_gaps)
+        cursor["permissions.agent.widest_in_force"] = install_widest_in_force(
+            cursor.get("permissions.agent.rule_sets"),
+            agent_id=agent.id,
+            version=agent.version,
+            starting_mode=cursor.get("permissions.agent.starting_mode"),
+        )
+        return cursor
     return {}
