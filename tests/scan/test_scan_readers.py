@@ -748,3 +748,83 @@ def test_product_answers_declares_openclaws_fields_when_the_reader_fails(
         "permissions.agent.widest_in_force",
     ):
         assert answers[field] == unknown, field
+
+
+# --- Gemini CLI (#118; board 2026-12-09): the reader in the scan, its documented paths, fields on failure, and its
+# login files reconciled with the credentials inventory by file.
+def _gemini_call(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[dict, dict]:
+    from vigil.registry import Agent, Tri, TriValue
+    from vigil.scan import _readers
+
+    seen: dict = {}
+    real = _readers.read_gemini_cli
+
+    def capture(**kwargs: object) -> dict:
+        seen.update(kwargs)
+        return real(**kwargs)
+
+    monkeypatch.setattr(_readers, "read_gemini_cli", capture)
+    machine = _every_product(tmp_path)
+    home = machine["roots"].home
+    for folder in ("policies", "extensions/notes", "tmp/abc/chats"):
+        (home / ".gemini" / folder).mkdir(parents=True, exist_ok=True)
+    (home / ".gemini" / "policies" / "auto-saved.toml").write_text("", "utf-8")
+    (home / ".gemini" / "extensions" / "notes" / "gemini-extension.json").write_text("{}", "utf-8")
+    (home / ".gemini" / "tmp" / "abc" / "chats" / "session-1.json").write_text("{}", "utf-8")
+    (home / ".gemini" / "tmp" / "abc" / "logs.json").write_text("{}", "utf-8")
+    machine["gemini_system_settings"] = tmp_path / "GeminiCli" / "settings.json"
+    agent = Agent(id="gemini-cli", name="Gemini CLI", known=True, installed=TriValue(Tri.YES))
+    return seen, _readers.product_answers(agent, machine, machine["roots"], {})
+
+
+@pytest.mark.happy
+def test_product_answers_gives_gemini_cli_its_documented_paths(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """System settings from the machine mapping (G1); user policies (G11), extension manifests (G14) and chat files
+    under tmp/<hash>/chats (G17) listed from the home; the scan clock; no trusted project folder is known."""
+    seen, answers = _gemini_call(tmp_path, monkeypatch)
+    assert seen["system"] == tmp_path / "GeminiCli" / "settings.json"
+    assert [(path.name, scope) for path, scope in seen["policy_files"]] == [("auto-saved.toml", "user")]
+    assert [path.name for path in seen["extensions"]] == ["gemini-extension.json"]
+    assert [path.name for path in seen["sessions"]] == ["session-1.json"]
+    assert seen["observed_at"] is not None and seen["trusted_projects"] is None
+    assert "credentials.in_reach" not in answers  # the shared inventory decides, counted once per file
+    assert "permissions.agent.widest_in_force" in answers
+
+
+@pytest.mark.happy
+def test_credentials_in_reach_counts_gemini_clis_oauth_file_once(tmp_path: Path) -> None:
+    """~/.gemini/oauth_creds.json (G16) is in reach of every agent: counted once, beside the MCP token file the
+    inventory already counts."""
+    from vigil.scan._readers import credentials_in_reach
+
+    roots = _roots(tmp_path)
+    (roots.home / ".gemini").mkdir(exist_ok=True)
+    (roots.home / ".gemini" / "oauth_creds.json").write_text("{}", "utf-8")
+    (roots.home / ".gemini" / "mcp-oauth-tokens.json").write_text("{}", "utf-8")
+    answer = credentials_in_reach(roots, {})["credentials.in_reach"]
+    logins = [entry for entry in answer["value"] if entry["kind"] == "agent-login-file"]
+    assert sum(entry["count"] for entry in logins) == 3  # Codex's auth.json, Gemini's MCP tokens, Gemini's OAuth
+
+
+@pytest.mark.unhappy
+def test_product_answers_declares_gemini_clis_fields_when_the_reader_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from vigil.registry import Agent, Tri, TriValue
+    from vigil.scan import _readers
+
+    def broken(**_kwargs: object) -> None:
+        raise OSError("zq")
+
+    monkeypatch.setattr(_readers, "read_gemini_cli", broken)
+    machine = _every_product(tmp_path)
+    agent = Agent(id="gemini-cli", name="Gemini CLI", known=True, installed=TriValue(Tri.YES))
+    answers = _readers.product_answers(agent, machine, machine["roots"], {})
+    unknown = {"value": None, "strength": "unknown", "reason": "unreadable"}
+    for field in (
+        "permissions.agent.starting_mode",
+        "connections.tool_servers",
+        "activity.tool_uses",
+        "permissions.agent.widest_in_force",
+    ):
+        assert answers[field] == unknown, field
