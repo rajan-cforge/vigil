@@ -17,6 +17,9 @@ _DM = {"pairing", "allowlist", "open", "disabled"}
 _GROUP = {"allowlist", "open", "disabled"}
 _BIND = {"loopback": "this-machine-only", "lan": "every-interface", "tailnet": "network-address"}
 _AUTH = {"none", "token", "password", "trusted-proxy"}
+_SECURITY = {"full": "bypass", "allowlist": "manual", "deny": "manual"}
+"""exec-approvals.json defaults.security (claims R17) as a starting mode: full runs anything; allowlist and deny leave
+the allowlist to decide what runs without asking."""
 _MISSING = object()
 
 
@@ -216,6 +219,24 @@ def _gateway(document: dict) -> dict[str, object]:
         return _unknown("unreadable")
 
 
+def _exec_mode(approvals: dict | None, gap: str | None) -> dict[str, object]:
+    """The install-wide starting mode from defaults.security; absent, unknown or malformed is unknown."""
+    if approvals is None:
+        return _unknown(gap or "not-looked-at")
+    defaults = approvals.get("defaults", {})
+    security = defaults.get("security") if isinstance(defaults, dict) else _MISSING
+    if security is _MISSING or (security is not None and not isinstance(security, str)):
+        return _unknown("unreadable")
+    if security not in _SECURITY:
+        return _unknown("cannot-be-known-from-disk")
+    return {
+        "value": _SECURITY[security],
+        "strength": "likely",
+        "basis": ["settings-file"],
+        "determined_by": "settings-file",
+    }
+
+
 def read_openclaw(*, home: Path, gateway_running: bool = False) -> dict[str, dict[str, object]]:
     """Return safe OpenClaw settings answers, using gateway config only for a known running gateway."""
     config, config_gap = _load_json_object(home, _CONFIG)
@@ -226,6 +247,7 @@ def read_openclaw(*, home: Path, gateway_running: bool = False) -> dict[str, dic
         "permissions.agent.sandbox": _sandbox(config) if config is not None else dict(config_unknown),
         "permissions.agent.rule_sets": rule_sets,
         "permissions.agent.widest_configured": widest,
+        "permissions.agent.starting_mode": _exec_mode(approvals, approval_gap),
         "connections.remote_control": _remote(config) if config is not None else dict(config_unknown),
         "credentials.in_settings": _credential_counts(config, approvals, {g for g in (config_gap, approval_gap) if g}),
     }
