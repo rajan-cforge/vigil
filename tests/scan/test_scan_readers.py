@@ -696,3 +696,55 @@ def test_product_answers_declares_claude_desktops_fields_when_the_reader_fails(
     unknown = {"value": None, "strength": "unknown", "reason": "unreadable"}
     for field in ("connections.tool_servers", "permissions.agent.starting_mode", "permissions.agent.widest_in_force"):
         assert answers[field] == unknown, field
+
+
+# --- OpenClaw (#114; board 2026-12-07): the reader in the scan, fields declared on failure, the install-wide answer.
+def _openclaw_home(home: Path) -> None:
+    folder = home / ".openclaw"
+    folder.mkdir(parents=True, exist_ok=True)
+    config = {"agents": {"defaults": {"sandbox": {"mode": "non-main"}}}, "channels": {"telegram": {"enabled": False}}}
+    (folder / "openclaw.json").write_text(json.dumps(config), "utf-8")
+    approvals = {"agents": {"main": {"allowlist": [{"pattern": "/fixture/bin/git"}]}}}
+    (folder / "exec-approvals.json").write_text(json.dumps(approvals), "utf-8")
+
+
+@pytest.mark.happy
+def test_write_scan_writes_openclaws_settings_and_install_wide_answer(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The OpenClaw line carries its sandbox, rule sets, remote control and in-force answer, and is written."""
+    _discovery_settled(monkeypatch, {"openclaw"})
+    machine = _every_product(tmp_path)
+    _openclaw_home(machine["roots"].home)
+    lines = _scan(tmp_path, machine)
+    claw = [line for line in lines[1:] if line["ai_agent"]["uid"] == "openclaw"][0]
+    agent = claw["permissions"]["agent"]
+    assert agent["sandbox"]["value"] == "some-sessions"
+    assert agent["widest_configured"]["value"] == "runs-other-commands"
+    assert agent["widest_in_force"]["value"] == "runs-other-commands"
+    assert "remote_control" in claw["connections"]
+
+
+@pytest.mark.unhappy
+def test_product_answers_declares_openclaws_fields_when_the_reader_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from vigil.registry import Agent, Tri, TriValue
+    from vigil.scan import _readers
+
+    def broken(**_kwargs: object) -> None:
+        raise OSError("zq")
+
+    monkeypatch.setattr(_readers, "read_openclaw", broken)
+    machine = _every_product(tmp_path)
+    agent = Agent(id="openclaw", name="OpenClaw", known=True, installed=TriValue(Tri.YES))
+    answers = _readers.product_answers(agent, machine, machine["roots"], {})
+    unknown = {"value": None, "strength": "unknown", "reason": "unreadable"}
+    for field in (
+        "permissions.agent.sandbox",
+        "permissions.agent.rule_sets",
+        "connections.remote_control",
+        "credentials.in_settings",
+        "permissions.agent.widest_in_force",
+    ):
+        assert answers[field] == unknown, field
