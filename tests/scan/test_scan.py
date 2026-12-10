@@ -65,7 +65,7 @@ def _plant(tmp_path: Path, allow: list[str] | None = None, mode: str | None = No
         "processes": (
             ProcessInfo(1, 0, 0, None),
             ProcessInfo(SELF_PID, 1, USER_ID, "/usr/bin/python3"),
-            ProcessInfo(500, 1, USER_ID, str(program), NOW - 60),
+            ProcessInfo(500, 1, USER_ID, str(program)),
         ),
         "launchd_pids": {},
     }
@@ -184,7 +184,7 @@ def test_write_scan_writes_an_always_written_field_no_reader_supplies_as_unknown
     """A field the record always carries, and no reader yet produces, is unknown with reason no-reader."""
     machine, _program = _plant(tmp_path)
     item = _item(_scan(tmp_path, machine), "claude-code")
-    for path in ("install.state", "install.identifier", "run.instances"):
+    for path in ("connections.remote_relay", "connections.account_connectors"):
         node = item
         for key in path.split("."):
             node = node[key]
@@ -685,3 +685,55 @@ def test_write_scan_finds_grok_build_by_its_config_file(tmp_path: Path) -> None:
     assert "grok-build" not in {line["ai_agent"]["uid"] for line in lines[1:]}
     absent = lines[0]["not_installed"]
     assert "grok-build" not in absent["value"] and absent["coverage"] == "partial" and absent["missing"]
+
+
+@pytest.mark.happy
+def test_write_scan_reports_install_facts_and_direct_instances(tmp_path: Path) -> None:
+    """The highest install supplies the facts and only direct matches receive an instance identity."""
+    from datetime import UTC, datetime
+
+    from vigil.record import instance_uid
+
+    machine, older = _plant(tmp_path, mode="bypassPermissions")
+    older.chmod(0o700)
+    newer = older.with_name("2.10.0")
+    newer.touch()
+    start = NOW - 60
+    machine["processes"] = (
+        ProcessInfo(501, 1, USER_ID, str(older), start),
+        ProcessInfo(502, 501, USER_ID, "/usr/bin/node", NOW),
+    )
+    lines = _scan(tmp_path, machine)
+    item = _item(lines, "claude-code")
+    assert item["ai_agent"]["version"] == "2.10.0"
+    install = item["install"]
+    assert install["identifier"]["value"] == "claude"
+    assert install["state"]["value"] == "cannot-start"
+    assert install["copies"]["value"] == 2
+    assert install["versions_on_disk"]["value"] == ["2.1.3", "2.10.0"]
+    assert install["source"]["reason"] == "cannot-be-known-from-disk"
+    (instance,) = item["run"]["instances"]["value"]
+    assert item["run"]["instances"]["coverage"] == "complete"
+    assert instance["instance_uid"] == instance_uid(HARDWARE_UUID, 501, start)
+    assert instance["started_on"] == datetime.fromtimestamp(start, UTC).date().isoformat()
+    assert instance["starting_mode"]["reason"] == "cannot-be-known-from-disk"
+    assert instance["launch_flags"]["reason"] == "not-looked-at"
+    assert "starting_mode" not in item["permissions"]["agent"]
+    assert item["permissions"]["agent"]["widest_in_force"]["strength"] == "unknown"
+    assert not any(validate_line(json.dumps(line)) for line in lines)
+
+
+@pytest.mark.unhappy
+def test_write_scan_keeps_readable_instances_and_discloses_no_process_paths(tmp_path: Path) -> None:
+    """Unreadable starts and executable paths yield gaps without leaking the process or install path."""
+    machine, program = _plant(tmp_path)
+    machine["processes"] = (
+        ProcessInfo(500, 1, USER_ID, str(program), NOW),
+        ProcessInfo(501, 1, USER_ID, str(program), None),
+        ProcessInfo(502, 1, USER_ID, None),
+    )
+    item = _item(_scan(tmp_path, machine), "claude-code")
+    answer = item["run"]["instances"]
+    assert len(answer["value"]) == 1
+    assert answer["coverage"] == "partial" and answer["missing"] == ["unreadable"]
+    assert MARKER not in json.dumps(item) and str(program) not in json.dumps(item)
