@@ -107,7 +107,21 @@ class _Manifest:
         else:
             self.number()
 
-    def container(self, depth: int, names: set[str]) -> dict[str, str]:
+    def selected_string(self, *, optional: bool) -> str:
+        text = []
+        too_long = False
+        for char in self.characters():
+            if len(text) < _MAX_FIELD:
+                text.append(char)
+            elif optional:
+                too_long = True
+            else:
+                raise ValueError("manifest field exceeds the limit")
+        return "" if too_long else "".join(text)
+
+    def container(
+        self, depth: int, names: set[str], *, command: str | None = None, optional: str | None = None
+    ) -> dict[str, str]:
         is_object = self.advance() == 123
         end = 125 if is_object else 93
         fields: dict[str, str] = {}
@@ -126,12 +140,16 @@ class _Manifest:
             else:
                 if key in fields:
                     raise ValueError("duplicate manifest field")
-                text = []
-                for char in self.characters():
-                    if len(text) >= _MAX_FIELD:
-                        raise ValueError("manifest field exceeds the limit")
-                    text.append(char)
-                fields[key] = "".join(text)
+                is_bin = command is not None and key == "bin"
+                can_ignore = is_bin or key == optional
+                if command is not None and is_bin and self.byte == 123:
+                    entries = self.container(depth + 1, {command}, optional=command)
+                    fields[key] = entries.get(command, "")
+                elif can_ignore and self.byte != 34:
+                    self.value(depth + 1)
+                    fields[key] = ""
+                else:
+                    fields[key] = self.selected_string(optional=can_ignore)
             self.space()
             separator = self.advance()
             if separator == end:
@@ -141,7 +159,9 @@ class _Manifest:
             self.space()
 
 
-def _manifest_fields(path: Path, names: set[str]) -> dict[str, str] | None:
+def _manifest_fields(
+    path: Path, names: set[str], *, command: str | None = None, optional: str | None = None
+) -> dict[str, str] | None:
     try:
         descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     except FileNotFoundError:
@@ -154,7 +174,7 @@ def _manifest_fields(path: Path, names: set[str]) -> dict[str, str] | None:
         manifest.space()
         if manifest.byte != 123:
             raise ValueError("manifest must be an object")
-        fields = manifest.container(0, names)
+        fields = manifest.container(0, names, command=command, optional=optional)
         manifest.space()
         if manifest.byte != -1:
             raise ValueError("unexpected content after manifest")
