@@ -15,6 +15,7 @@ from vigil.registry.vocab import (
     OCSF_UNKNOWN,
     PUBLISHER_VERIFIED,
     PUBLISHERS,
+    TIER_AGENT,
     TIER_AI_APP,
     TIER_BASES,
     TIERS,
@@ -27,6 +28,7 @@ _TEAM_ID = re.compile(r"[A-Z0-9]{10}")
 _SERVER_NAME = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}")
 _HTTPS_URL = re.compile(r"https://[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+(/\S*)?")
 _QUOTES = ('"', "“", "”")
+_RELAY_VALUES = ("", "yes", "no")
 
 
 def _require(ok: bool, message: str) -> None:
@@ -89,6 +91,11 @@ class RegistryEntry:
     """OCSF ``ai_agent.type_id``: 1 Native, 0 Unknown, 99 a known framework OCSF does not list."""
     default_bind: tuple[tuple[int, str], ...] = ()
     """(port, bind) the vendor documents as the default, for products that listen."""
+    remote_relay: str = ""
+    """``yes`` or ``no`` where the vendor's own documentation says whether a vendor cloud relay carries messages
+    between this agent and a client off the Mac; empty where no vendor page says either way."""
+    remote_relay_claims: tuple[str, ...] = ()
+    """Row ids in docs/claims.md that ``remote_relay`` rests on."""
 
     def __post_init__(self) -> None:
         _require(bool(_ID.fullmatch(self.slug)), "slug must be a registry id")
@@ -116,6 +123,7 @@ class RegistryEntry:
             _require(_is_int(port), "port must be an integer")
             _require(0 < port < 65536, "port must be 1 to 65535")
             _require(bound in BIND_VALUES, f"bind must be one of {BIND_VALUES}")
+        self._check_relay()
 
     def _check_tier(self) -> None:
         _require(self.tier in TIERS, f"tier must be one of {TIERS}")
@@ -137,6 +145,18 @@ class RegistryEntry:
             _require(not self.tier_provisional_reason, "only a provisional tier has a provisional reason")
         if self.tier_ruling:
             _require(bool(_RULING.fullmatch(self.tier_ruling)), "a tier ruling is a short phrase and a date")
+
+    def _check_relay(self) -> None:
+        _require(self.remote_relay in _RELAY_VALUES, f"remote_relay must be one of {_RELAY_VALUES}")
+        claims = self.remote_relay_claims
+        _require(isinstance(claims, tuple), "remote_relay_claims must be a tuple of claim ids")
+        _require(all(_CLAIM.fullmatch(c) for c in claims), "a remote_relay claim id is a claims row id")
+        _require(len(claims) == len(set(claims)), "a remote_relay claim must not be cited twice")
+        if not self.remote_relay:
+            _require(not claims, "remote_relay_claims need a remote_relay statement")
+            return
+        _require(bool(claims), "a remote_relay statement needs remote_relay_claims")
+        _require(self.tier == TIER_AGENT, "remote_relay is recorded only on an agent entry")
 
     def _check_publisher(self) -> None:
         if not self.team_id:
