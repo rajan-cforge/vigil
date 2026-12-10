@@ -814,7 +814,7 @@ def test_write_scan_carries_a_failed_discovery_to_every_codex_project_answer(
     machine = _every_product(tmp_path)
     del machine["project_dirs"]
     (machine["roots"].home / ".codex" / "config.toml").write_text(
-        'approval_policy = "on-request"\nsandbox_mode = "read-only"\n', encoding="utf-8"
+        'approval_policy = "on-request"\nsandbox_mode = "workspace-write"\n', encoding="utf-8"
     )
     lines = _scan(tmp_path, machine)
     assert lines[0]["item_refused"] == []
