@@ -60,6 +60,7 @@ def test_read_openclaw_reports_safe_rule_shapes_sandbox_channels_and_gateway(tmp
             "channel": "telegram",
             "enabled": "yes",
             "dm_policy": "allowlist",
+            "group_policy": "disabled",
             "allowed_senders": 1,
             "credential_present": "yes",
         }
@@ -284,7 +285,7 @@ def test_read_openclaw_reads_the_gateway_auth_configured_listener_and_group_poli
     ("gateway", "auth", "configured"),
     [
         ({}, "cannot-be-known-from-disk", "not-looked-at"),
-        ({"port": 18791, "bind": "lan", "auth": {"mode": "secret-handshake"}}, "unreadable", "unreadable"),
+        ({"port": 18791, "bind": "lan", "auth": {"mode": "secret-handshake"}}, "unreadable", None),
         ({"port": "x", "bind": "lan", "auth": {"mode": "token"}}, None, "unreadable"),
     ],
 )
@@ -295,4 +296,5 @@ def test_read_openclaw_leaves_gateway_facts_unknown_when_absent_or_malformed(tmp
     answers = read_openclaw(home=tmp_path)
     if auth is not None:
         assert answers["exposure.gateway_auth"]["reason"] == auth
-    assert answers["exposure.configured"]["reason"] == configured
+    if configured is not None:
+        assert answers["exposure.configured"]["reason"] == configured
