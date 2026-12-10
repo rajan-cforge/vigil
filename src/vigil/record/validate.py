@@ -283,6 +283,10 @@ def _answer(path: str, answer: dict) -> list[str]:
         problems.append(f"{path}: partial coverage, and only partial coverage, lists what is missing")
     if isinstance(value, list):
         problems.extend(_parts(path, answer["strength"], value))
+    if path == "permissions.agent.rule_sets" and isinstance(value, list):
+        marked = [entry["in_force"] for entry in value if isinstance(entry, dict) and "in_force" in entry]
+        if any(marker != "no" for marker in marked):
+            problems.append(f"{_IN_FORCE}: when present, only no, never a list, map or null (owner, 2026-12-10)")
     if value is not None and path in _SHAPED_ANSWERS:
         problems.extend(_shaped(path, value, *_SHAPED_ANSWERS[path]))
     return problems
@@ -361,8 +365,6 @@ def _scalar(path: str, node: object, line: dict) -> list[str]:
         row = "scan_coverage.readers state" if reader.group(1) == "state" else "reason"
     if row and node is not None and not in_vocabulary(row, node):
         problems.append(f"{path}: not a value of the {row} vocabulary")
-    if path == _IN_FORCE and node != "no":
-        problems.append(f"{path}: when present, only no (owner, 2026-12-10)")
     shape = _SHAPES.get(path)
     omitted = _dig(line, "disclosure.omitted")
     scope = path == _I + "rule_sets[]" and (
