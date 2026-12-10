@@ -225,23 +225,28 @@ def _codex_sessions(home: Path) -> tuple[list[Path] | None, list[str]]:
     return (found if listed else None), sorted(missing)
 
 
-def _listing(folder: Path, suffix: str) -> tuple[list[Path], set[str]]:
-    """Regular files under a folder whose names end with suffix, and what the listing could not cover: a link it did
-    not follow or a list cut at the cap is not-looked-at; a folder it could not probe or list, a file in its place, or
-    a file it could not probe is unreadable. An absent folder is an empty list with no gap (Codex's reviews of #123).
-    No probe failure leaves this function."""
+def _listing(folder: Path, suffix: str, root: Path | None = None) -> tuple[list[Path], set[str]]:
+    """Regular files under a folder whose names end with suffix, and what the listing could not cover. Every folder
+    from beneath root down to folder is probed without following links: a missing one is absence, with no gap; a link
+    is not followed, not-looked-at; a file in its place or a failed probe is unreadable. Inside, a link or a list cut
+    at the cap is not-looked-at and a file that cannot be probed unreadable (Codex's reviews of #123). No probe
+    failure leaves this function."""
+    base = root if root is not None and folder.is_relative_to(root) and folder != root else folder.parent
+    path = base
+    for part in folder.relative_to(base).parts:
+        path = path / part
+        try:
+            mode = os.lstat(path).st_mode
+        except FileNotFoundError:
+            return [], set()
+        except OSError:
+            return [], {"unreadable"}
+        if stat.S_ISLNK(mode):
+            return [], {"not-looked-at"}
+        if not stat.S_ISDIR(mode):
+            return [], {"unreadable"}
     found: list[Path] = []
     gaps: set[str] = set()
-    try:
-        mode = os.lstat(folder).st_mode
-    except (FileNotFoundError, NotADirectoryError):
-        return [], set()
-    except OSError:
-        return [], {"unreadable"}
-    if stat.S_ISLNK(mode):
-        return [], {"not-looked-at"}
-    if not stat.S_ISDIR(mode):
-        return [], {"unreadable"}
     try:
         for parent, folders, names in os.walk(folder, onerror=_raise):
             kinds = {name: _kind(Path(parent, name), gaps) for name in (*folders, *names)}
@@ -306,16 +311,16 @@ def _gemini(agent: Agent, machine: Mapping, home: Path, observed: datetime, read
     paths = {key: machine.get(f"gemini_{key}") for key in ("system_settings", "system_defaults", "admin_policies")}
     paths = {key: path if isinstance(path, Path) else None for key, path in paths.items()}
     gemini = home / ".gemini"
-    user_policies, policy_gaps = _listing(gemini / "policies", ".toml")
+    user_policies, policy_gaps = _listing(gemini / "policies", ".toml", home)
     policies = [(path, "user") for path in user_policies]
     if paths["admin_policies"] is not None:
         admin, admin_gaps = _listing(paths["admin_policies"], ".toml")
         policies += [(path, "managed") for path in admin]
         policy_gaps |= admin_gaps
-    manifests, extension_gaps = _listing(gemini / "extensions", ".json")
+    manifests, extension_gaps = _listing(gemini / "extensions", ".json", home)
     extensions = [path for path in manifests if path.name == "gemini-extension.json"]
-    chats, chat_gaps = _listing(gemini / "tmp", ".json")
-    more, more_gaps = _listing(gemini / "tmp", ".jsonl")
+    chats, chat_gaps = _listing(gemini / "tmp", ".json", home)
+    more, more_gaps = _listing(gemini / "tmp", ".jsonl", home)
     sessions = sorted(path for path in chats + more if path.parent.name == "chats")
     # The reader reads at most its own limit of each list: hand it no more, and carry the cut (Codex's review).
     policies, policy_gaps = _within_reader_limit(policies, policy_gaps)
