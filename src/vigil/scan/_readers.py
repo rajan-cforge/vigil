@@ -62,6 +62,7 @@ _CODEX_FIELDS += (
     "permissions.agent.starting_mode",
 )
 _CODEX_FIELDS += ("activity.active_days", "activity.tool_uses", "run.last_active_at", "credentials.used")
+_CODEX_FIELDS += ("permissions.agent.sandbox_network",)
 _GROK_PERM_FIELDS = (
     "permissions.agent.managed_settings",
     "permissions.agent.starting_mode",
