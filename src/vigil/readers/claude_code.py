@@ -20,8 +20,9 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 
+from vigil.readers._common import _MAX_BYTES as _MAX_SETTINGS_BYTES
 from vigil.readers._common import _add_evidence, _at_file, _Location, _Mark, _remember_mark, _rule_mark, _settings_home
-from vigil.readers._json_stream import MAX_FILE_BYTES, JsonStream, read_json_file
+from vigil.readers._json_stream import JsonStream, read_json_file
 from vigil.readers._rule_stream import classify_claude_allow_rule_stream
 from vigil.readers.rules import compute_widest_configured
 
@@ -31,7 +32,6 @@ PROJECT_SETTINGS_RELPATH = Path(".claude") / "settings.json"
 LOCAL_SETTINGS_RELPATH = Path(".claude") / "settings.local.json"
 
 _MANAGED_DROPIN_DIRNAME = "managed-settings.d"
-_MAX_SETTINGS_BYTES = MAX_FILE_BYTES
 _UNLOOKED_REASON = "not-looked-at"
 _ROOT_KEYS = ("permissions",)
 _PERMISSION_KEYS = ("allow", "ask", "deny", "defaultMode")

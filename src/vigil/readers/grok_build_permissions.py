@@ -18,7 +18,17 @@ import hashlib
 from collections.abc import Sequence
 from pathlib import Path
 
-from vigil.readers._common import _add_evidence, _at_file, _Location, _Mark, _remember_mark, _rule_mark, _settings_home
+from vigil.readers._common import (
+    _add_evidence,
+    _at_file,
+    _dedup_projects,
+    _Location,
+    _Mark,
+    _remember_mark,
+    _rule_mark,
+    _settings_home,
+    _unknown,
+)
 from vigil.readers._json_stream import MAX_FILE_BYTES, BadJson, JsonStream, read_json_file
 from vigil.readers._rule_stream import classify_mcp_rule_stream, classify_shell_rule_stream
 from vigil.readers.rules import compute_widest_configured
@@ -171,24 +181,6 @@ def _scan_sandbox(stream: JsonStream, marks: list[_Mark]) -> bool | None:
 
     stream.scan_object(_SB_ALL_KEYS, on_root)
     return enabled
-
-
-def _dedup_projects(project_dirs: Sequence[Path] | None) -> tuple[Path, ...] | None:
-    if project_dirs is None:
-        return None
-    if isinstance(project_dirs, (str, bytes)) or not isinstance(project_dirs, Sequence):
-        raise TypeError("project_dirs must be a sequence of Path")
-    seen: list[Path] = []
-    for item in project_dirs:
-        if not isinstance(item, Path):
-            raise TypeError("project_dirs entries must be Path")
-        if item not in seen:
-            seen.append(item)
-    return tuple(seen)
-
-
-def _unknown(reason: str) -> dict[str, object]:
-    return {"value": None, "strength": "unknown", "reason": reason}
 
 
 def read_grok_build_permissions(

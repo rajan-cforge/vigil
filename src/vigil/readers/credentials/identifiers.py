@@ -12,11 +12,12 @@ from contextlib import ExitStack, contextmanager
 from io import BytesIO
 from pathlib import Path
 
-from vigil.readers.credentials import _DEVELOPER_LOCATIONS, _answer, _file_protection, _location, _metadata, _unknown
+from vigil.readers._common import _MAX_CREDENTIAL_BYTES as _MAX_BYTES
+from vigil.readers._common import _unknown
+from vigil.readers.credentials import _DEVELOPER_LOCATIONS, _answer, _file_protection, _location, _metadata
 from vigil.readers.credentials._identifiers import _aws, _docker, _gcloud, _github, _kube, _npm, _openssh, _pypi
 from vigil.readers.credentials.ssh import _NON_KEYS, _protection
 
-_MAX_BYTES = 1024 * 1024
 _MAX_FILES = 128
 _FIELD = "credentials.in_reach"
 _GCLOUD_ROOT = Path(".config/gcloud")

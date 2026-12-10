@@ -17,7 +17,7 @@ from __future__ import annotations
 from collections.abc import Iterator
 from pathlib import Path
 
-from vigil.readers._common import _add_evidence, _at_file, _Mark, _remember_mark, _rule_mark, _settings_home
+from vigil.readers._common import _add_evidence, _at_file, _Mark, _remember_mark, _rule_mark, _settings_home, _unknown
 from vigil.readers._json_stream import MAX_FILE_BYTES, UNKNOWN_KEY, JsonStream, read_json_file
 from vigil.readers._rule_stream import (
     classify_file_rule_stream,
@@ -200,10 +200,6 @@ def _scan_settings(
     )
     stream.scan_object(keys, on_root)
     return (agent_mode, tool_perm, sandbox_explicit, non_ws, len(trusted_seen), proxy_cred, perms)
-
-
-def _unknown(reason: str) -> dict[str, object]:
-    return {"value": None, "strength": "unknown", "reason": reason}
 
 
 def read_antigravity_cli_permissions(

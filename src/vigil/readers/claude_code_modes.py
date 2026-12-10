@@ -31,7 +31,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import BinaryIO
 
-from vigil.readers._common import _add_evidence, _Location, _settings_home
+from vigil.readers._common import _MAX_BYTES as _MAX_SETTINGS_BYTES
+from vigil.readers._common import _add_evidence, _Location, _settings_home, _unknown
 
 MANAGED_SETTINGS_PATH = Path("/Library/Application Support/ClaudeCode/managed-settings.json")
 USER_SETTINGS_RELPATH = Path(".claude") / "settings.json"
@@ -40,7 +41,6 @@ _PROJECT_RELPATH = Path(".claude") / "settings.json"
 _LOCAL_RELPATH = Path(".claude") / "settings.local.json"
 _DROPIN_DIRNAME = "managed-settings.d"
 
-_MAX_SETTINGS_BYTES = 16 * 1024 * 1024
 _MAX_JSON_DEPTH = 64
 _MAX_KEY_BYTES = 64
 _MAX_MODE_STR_BYTES = 16
@@ -289,10 +289,6 @@ def _answer(value: str, missing: list[str] | None = None) -> dict[str, object]:
     if missing:
         out["coverage"], out["missing"] = "partial", missing
     return out
-
-
-def _unknown(reason: str) -> dict[str, object]:
-    return {"value": None, "strength": "unknown", "reason": reason}
 
 
 def read_claude_code_modes(

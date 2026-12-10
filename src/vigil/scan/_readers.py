@@ -16,6 +16,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from vigil.discovery import Roots
+from vigil.readers._common import _unknown
 from vigil.readers.antigravity_cli_connections import (
     default_antigravity_cli_connection_paths,
     read_antigravity_cli_connections,
@@ -117,10 +118,6 @@ _CRED = "credentials-in-reach"
 _ORDER = ("verified", "exact", "likely", "unknown")
 
 
-def _unknown(reason: str) -> dict[str, object]:
-    return {"value": None, "strength": "unknown", "reason": reason}
-
-
 def _call(readers: dict, name: str, fields: Sequence[str], read: Callable[[], Mapping]) -> dict[str, object]:
     """Run one reader; a reader that raises is failed and its fields are unknown, unreadable."""
     try:
@@ -185,22 +182,24 @@ def credentials_in_reach(roots: Roots, readers: dict) -> dict[str, object]:
     identified = _call(readers, _CRED, (_IN_REACH,), lambda: read_identified_credentials_in_reach(home, ssh_paths=keys))
     found = _checked(identified.get(_IN_REACH))
     developer = _call(readers, _CRED, (_IN_REACH,), lambda: read_developer_credentials_in_reach(home))
-    located = _not_identified(developer.get(_IN_REACH), found)
+    located = developer.get(_IN_REACH)
+    if isinstance(located, Mapping) and isinstance(located.get("value"), list):
+        # Identified inventory already includes file-level metadata fallbacks. Keep the other kinds and the gaps
+        # from the independent metadata reader, including when the identifier reader failed.
+        named = found.get("value") if isinstance(found, Mapping) else None
+        kinds = (
+            {entry.get("kind") for entry in named if isinstance(entry, Mapping)} if isinstance(named, list) else set()
+        )
+        located = {
+            **located,
+            "value": [
+                entry for entry in located["value"] if not (isinstance(entry, Mapping) and entry.get("kind") in kinds)
+            ],
+        }
     gemini = _call(readers, _CRED, (_IN_REACH,), lambda: {_IN_REACH: _gemini_oauth(home)})
     # Web sessions and project env files have no inventory yet: the answer keeps that gap.
     parts = [*answers, found, located, gemini.get(_IN_REACH), _unknown("no-reader")]
     return {_IN_REACH: _merged([part for part in parts if part is not None])}
-
-
-def _not_identified(located: object, identified: object) -> object:
-    """The metadata inventory's entries for kinds the identifier reader found none of: a file it could not parse is
-    still a credential in reach, counted once and never left out."""
-    if not isinstance(located, Mapping) or not isinstance(located.get("value"), list):
-        return located
-    named = identified.get("value") if isinstance(identified, Mapping) else None
-    kinds = {entry.get("kind") for entry in named if isinstance(entry, Mapping)} if isinstance(named, list) else set()
-    kept = [entry for entry in located["value"] if not (isinstance(entry, Mapping) and entry.get("kind") in kinds)]
-    return {**located, "value": kept}
 
 
 def _checked(answer: object) -> object:

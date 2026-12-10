@@ -11,10 +11,9 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Literal
 
-from vigil.readers._common import _evidence_file, _load_json_object, _parse_json_object
+from vigil.readers._common import WINDOW_DAYS, _evidence_file, _load_json_object, _parse_json_object, _unknown
 from vigil.readers._rule_stream import classify_shell_rule_stream
 from vigil.readers.claude_code_plugins import server_name
-from vigil.readers.claude_code_transcripts import WINDOW_DAYS
 from vigil.readers.credentials import _file_metadata, _file_protection
 from vigil.readers.credentials.identifiers import _read_text
 from vigil.readers.rules import compute_widest_configured
@@ -57,10 +56,6 @@ _MISSING = object()
 
 class _Unreadable(ValueError):
     """A selected value did not have the documented type or vocabulary."""
-
-
-def _unknown(gaps: set[str]) -> _ANSWER:
-    return {"value": None, "strength": "unknown", "reason": "unreadable" if "unreadable" in gaps else "not-looked-at"}
 
 
 def _answer(value: object, gaps: set[str], basis: str = "settings-file") -> _ANSWER:

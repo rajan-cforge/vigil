@@ -20,7 +20,8 @@ from collections import Counter
 from collections.abc import Collection, Sequence
 from pathlib import Path
 
-from vigil.readers._json_stream import MAX_FILE_BYTES, JsonStream, read_json_file
+from vigil.readers._common import _MAX_BYTES, _dedup_projects
+from vigil.readers._json_stream import JsonStream, read_json_file
 from vigil.readers.claude_code_plugins import (
     load_claude_code_plugin_index,
     parse_mcp_stream,
@@ -35,7 +36,6 @@ USER_STATE_RELPATH = Path(".claude.json")
 USER_SETTINGS_RELPATH = Path(".claude/settings.json")
 REMOTE_SETTINGS_RELPATH = Path(".claude/remote-settings.json")
 PLUGINS_DIR_RELPATH = Path(".claude/plugins")
-_MAX_BYTES = MAX_FILE_BYTES
 _Server = tuple[str | None, str, bool]
 _POLICY_KEYS = (
     "hooks",
@@ -79,20 +79,6 @@ def _require_path(value: object, name: str, *, allow_none: bool = False) -> Path
     if not isinstance(value, Path):
         raise TypeError(f"{name} must be a Path")
     return value
-
-
-def _dedup_projects(project_dirs: Sequence[Path] | None) -> tuple[Path, ...] | None:
-    if project_dirs is None:
-        return None
-    if isinstance(project_dirs, (str, bytes)) or not isinstance(project_dirs, Sequence):
-        raise TypeError("project_dirs must be a sequence of Path")
-    seen: list[Path] = []
-    for item in project_dirs:
-        if not isinstance(item, Path):
-            raise TypeError("project_dirs entries must be Path")
-        if item not in seen:
-            seen.append(item)
-    return tuple(seen)
 
 
 def _parse_settings(stream: JsonStream, plugin_ids: Collection[str]) -> tuple[Counter[str], dict[str, bool], bool]:

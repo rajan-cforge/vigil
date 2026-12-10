@@ -8,6 +8,7 @@ from collections import Counter
 from collections.abc import Sequence
 from pathlib import Path
 
+from vigil.readers._common import _dedup_projects
 from vigil.readers._json_stream import MAX_FILE_BYTES, UNKNOWN_KEY, BadJson, JsonStream, read_json_file
 from vigil.readers._toml_stream import _SERVER_NAME_LIMIT
 from vigil.readers.claude_code_plugins import server_name
@@ -241,16 +242,6 @@ def _count_component(plugin_dir: Path, sub: str, *, is_skill: bool, missing: set
         elif not is_skill and stat.S_ISREG(st.st_mode) and entry.name.endswith(".md"):
             total += 1
     return total
-
-
-def _dedup_projects(project_dirs: Sequence[Path] | None) -> tuple[Path, ...] | None:
-    if project_dirs is None:
-        return None
-    if isinstance(project_dirs, (str, bytes)) or not isinstance(project_dirs, Sequence):
-        raise TypeError("project_dirs must be a sequence of Path")
-    if any(not isinstance(item, Path) for item in project_dirs):
-        raise TypeError("project_dirs entries must be Path")
-    return tuple(dict.fromkeys(project_dirs))
 
 
 def _list_answer(items: list[dict[str, object]], missing: set[str], ok: bool) -> dict[str, object]:

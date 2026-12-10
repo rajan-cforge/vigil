@@ -11,7 +11,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import BinaryIO, Literal
 
-_MAX_BYTES = 512 * 1024
+from vigil.readers._common import _MAX_TOML_BYTES as _MAX_BYTES
+
 _MAX_DEPTH = 32
 _HORIZONTAL = (9, 32)
 _NEWLINE = (10, 13)
