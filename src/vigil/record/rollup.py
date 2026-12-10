@@ -26,9 +26,13 @@ DOCUMENTED_DEFAULT_MODES: Mapping[str, tuple[str, tuple[int, int, int], bool]] =
 holds for: Claude Code, claims R2 step 3 and R3; Antigravity CLI, claims AG3. Before that version, or for a product
 not listed, the default is not settled (R3: it depends on the plan), so nothing is set aside. The last item says
 whether the default holds when the version is not known: for Antigravity CLI it does (owner, 2026-12-05)."""
+CODEX_INSTALL_MODE_PRODUCTS = ("codex-cli", "chatgpt-desktop")
+"""Products sharing the install-wide mode from Codex's approval policy and sandbox."""
 PRECEDENCE = ("managed", "local", "project", "user-local", "user")
 _MODE_VALUES = {"bypass": "bypass-mode", "auto": "auto-mode"}
 """Install-wide modes whose in-force value no rule can widen."""
+_UNRECORDED_INSTALL_MODE_PRODUCTS = ("claude-desktop", "cursor", "openclaw")
+"""Products whose mode roll-up can use settings that do not establish a matched process's mode."""
 _PROMPT_FREE = ("auto", "bypass")
 """Settings scopes, highest first (claims K1): the first default mode set among them is the starting mode."""
 
@@ -212,18 +216,30 @@ def install_widest_in_force(
     }
 
 
-def _install(line: dict) -> list[str]:
+def _install(line: dict, instances: list[dict]) -> list[str]:
     force = _dig(line, "permissions.agent.widest_in_force")
     if not isinstance(force, dict) or force.get("strength") == "unknown":
         return []
     problems = []
+    agent_id = _dig(line, "ai_agent.uid")
+    starting_mode = _dig(line, "permissions.agent.starting_mode")
+    if starting_mode is None and instances and agent_id in CODEX_INSTALL_MODE_PRODUCTS:
+        # The format writes the install-wide mode on each Codex instance instead of at the top level.
+        first_mode = instances[0].get("starting_mode")
+        if any(instance.get("starting_mode") != first_mode for instance in instances):
+            problems.append(f"{_I}: instances disagree on the install-wide starting mode")
+        starting_mode = {} if first_mode is None else first_mode
     found = install_widest_in_force(
         _dig(line, "permissions.agent.rule_sets"),
-        agent_id=_dig(line, "ai_agent.uid"),
+        agent_id=agent_id,
         version=_dig(line, "ai_agent.version"),
-        starting_mode=_dig(line, "permissions.agent.starting_mode"),
+        starting_mode=starting_mode,
     )
-    if force.get("value") != found.get("value"):
+    expected = [found.get("value")]
+    if starting_mode is None and instances and agent_id in _UNRECORDED_INSTALL_MODE_PRODUCTS:
+        # When the format leaves the install's mode out, its auto or bypass outcome is also possible.
+        expected.extend(_MODE_VALUES.values())
+    if force.get("value") not in expected:
         problems.append("permissions.agent.widest_in_force: not the widest group in force over the rule sets")
     if _rank(force.get("strength")) < _rank("likely"):
         problems.append("permissions.agent.widest_in_force: never stronger than likely, as launch flags are not read")
@@ -379,7 +395,7 @@ def rollup_problems(line: dict, *, known_server_names: Collection[str] = ()) -> 
         problems.append("permissions.agent.starting_mode: present although run.instances has entries")
     omitted = _dig(line, "disclosure.omitted")
     omitted = omitted if isinstance(omitted, list) else []
-    problems += _rule_sets(line) + _install(line) + _shapes(line, omitted) + _servers(line, omitted)
+    problems += _rule_sets(line) + _install(line, instances) + _shapes(line, omitted) + _servers(line, omitted)
     flags = line.get("flags")
     if "flags" in line and not isinstance(flags, list):
         problems.append("flags: a list of answer objects")

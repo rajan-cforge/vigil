@@ -19,6 +19,7 @@ from vigil.readers._common import _unknown
 from vigil.readers.claude_code import USER_SETTINGS_RELPATH, read_claude_code_rules
 from vigil.readers.claude_code_transcripts import default_claude_code_transcripts_dir
 from vigil.record import RecordError, install_widest_in_force, instance_uid, write_record
+from vigil.record.rollup import CODEX_INSTALL_MODE_PRODUCTS
 from vigil.registry import FEATURE_FIELDS, KNOWN_AGENTS, REGISTRY_VERSION, TIER_AGENT, Agent, RegistryEntry, Tri
 from vigil.runstate import ProcessInfo, compute_run_states, run_instance_answers, run_state_answers
 from vigil.runstate.exposure import listening_answers
@@ -238,6 +239,26 @@ def _install_answers(facts: InstallFacts, *, is_agent: bool) -> dict[str, object
     }
 
 
+def _copy_codex_mode(instances: list[dict], mode: dict[str, object]) -> None:
+    value = mode.get("value")
+    for instance in instances:
+        instance["starting_mode"] = dict(mode)
+        if value is not None and value != "bypass":
+            # No claims row says Codex sets aside allow rules in any non-bypass mode.
+            instance["dropped_in_starting_mode"] = {
+                "value": {"low": 0, "high": 0},
+                "strength": "likely",
+                "basis": ["vendor-documentation"],
+            }
+        if value in ("auto", "bypass"):
+            instance["widest_in_force"] = {
+                **{k: mode[k] for k in ("strength", "basis", "coverage", "missing") if k in mode},
+                "value": f"{value}-mode",
+            }
+        elif isinstance(reason := mode.get("reason"), str):
+            instance["widest_in_force"] = _unknown(reason)
+
+
 def _item_fields(entry: RegistryEntry, agent: Agent, found: dict[str, object]) -> dict[str, object]:
     fields: dict[str, object] = {
         "install.kind": {"value": entry.install_kind, "strength": "exact", "basis": ["registry"]}
@@ -257,11 +278,13 @@ def _item_fields(entry: RegistryEntry, agent: Agent, found: dict[str, object]) -
         fields.setdefault(path, _unknown("no-reader"))
     if entry.tier != TIER_AGENT:
         fields.pop("run.instances", None)
-    instances = fields.get("run.instances")
-    if isinstance(instances, dict) and instances.get("value"):
+    instances_answer = fields.get("run.instances")
+    instances = instances_answer.get("value") if isinstance(instances_answer, dict) else None
+    if isinstance(instances, list) and instances:
+        # The settings readers have finished the install-wide roll-up using the configured mode.
         mode = fields.pop("permissions.agent.starting_mode", None)
-        if mode is not None and "permissions.agent.widest_in_force" in fields:
-            fields["permissions.agent.widest_in_force"] = _unknown("cannot-be-known-from-disk")
+        if entry.slug in CODEX_INSTALL_MODE_PRODUCTS and isinstance(mode, dict):
+            _copy_codex_mode(instances, mode)
     return fields
 
 
