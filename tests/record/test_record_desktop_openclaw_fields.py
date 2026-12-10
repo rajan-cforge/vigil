@@ -106,6 +106,8 @@ SHAPES = [
     ("exposure__configured", {"value": [{"bound": "every-interface"}], **LIKELY, "coverage": "complete"}),
     ("exposure__configured", {"value": [{"port": 80}], **LIKELY, "coverage": "complete"}),
     ("exposure__configured", {"value": [80], **LIKELY, "coverage": "complete"}),
+    ("exposure__configured", {"value": [{"port": 80, "bound": None}], **LIKELY, "coverage": "complete"}),
+    ("exposure__configured", {"value": [{"port": None, "bound": "every-interface"}], **LIKELY, "coverage": "complete"}),
 ]
 
 
