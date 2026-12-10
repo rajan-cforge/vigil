@@ -298,7 +298,14 @@ def _shaped(path: str, value: object, listed: bool, keys: frozenset[str]) -> lis
     entries = value if listed and isinstance(value, list) else [value] if not listed else None
     if entries is None or not all(isinstance(entry, dict) and set(entry) == keys for entry in entries):
         return [f"{path}: not of the documented shape, {'a list of ' if listed else ''}{{{', '.join(sorted(keys))}}}"]
+    counts = [entry[key] for entry in entries for key in sorted(keys) if path in _COUNT_MAPS]
+    if not all(type(count) is int and count >= 0 for count in counts):
+        return [f"{path}: each count a whole number, 0 or more, never null"]
     return []
+
+
+_COUNT_MAPS = frozenset({"connections.remote_folders"})
+"""Shaped answers whose members are all counts (Codex's review of #125)."""
 
 
 def _parts(path: str, whole: object, entries: list) -> list[str]:
