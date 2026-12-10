@@ -794,3 +794,37 @@ def test_write_scan_carries_discovery_gaps_to_codexs_project_answers(
     for field in ("rule_sets", "projects"):
         answer = codex["permissions"]["agent"][field]
         assert answer["coverage"] == "partial" and "cannot-be-known-from-disk" in answer["missing"], field
+
+
+# --- Codex's review of #127 at c601b29: discovery's gaps reach every Codex answer that reads project layers.
+@pytest.mark.unhappy
+@pytest.mark.parametrize("uid", ["codex-cli", "chatgpt-desktop"])
+def test_write_scan_carries_a_failed_discovery_to_every_codex_project_answer(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, uid: str
+) -> None:
+    """The real reader, through the writer: an unreadable discovery reaches the mode, sandbox, network, servers and
+    settings credentials; known answers are partial with it, unknown ones say unreadable."""
+    from vigil import scan
+
+    def broken(*_args: object) -> None:
+        raise OSError("zq")
+
+    monkeypatch.setattr(scan, "discover_claude_projects", broken)
+    _discovery_settled(monkeypatch, {"codex-cli", "chatgpt-desktop"})
+    machine = _every_product(tmp_path)
+    del machine["project_dirs"]
+    (machine["roots"].home / ".codex" / "config.toml").write_text(
+        'approval_policy = "on-request"\nsandbox_mode = "read-only"\n', encoding="utf-8"
+    )
+    lines = _scan(tmp_path, machine)
+    assert lines[0]["item_refused"] == []
+    (line,) = [line for line in lines[1:] if line["ai_agent"]["uid"] == uid]
+    for path in (
+        ("permissions", "agent", "starting_mode"),
+        ("permissions", "agent", "sandbox"),
+        ("permissions", "agent", "sandbox_network"),
+        ("connections", "tool_servers"),
+        ("credentials", "in_settings"),
+    ):
+        answer = line[path[0]][path[1]] if len(path) == 2 else line[path[0]][path[1]][path[2]]
+        assert "unreadable" in (answer.get("missing") or [answer.get("reason")]), path
