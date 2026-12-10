@@ -754,3 +754,20 @@ def test_write_scan_projects_install_facts_that_belong_on_ai_app_records(tmp_pat
     assert item["install"]["state"]["value"] == "incomplete"
     assert {"source", "versions_on_disk", "copies"}.isdisjoint(item["install"])
     assert "instances" not in item["run"]
+
+
+@pytest.mark.happy
+def test_write_scan_keeps_claude_codes_install_wide_auto_mode_with_a_running_instance(tmp_path: Path) -> None:
+    """A live instance does not change the mode roll-up for a new Claude Code session."""
+    machine, program = _plant(tmp_path, mode="auto")
+    stopped = _item(_scan(tmp_path, {**machine, "processes": ()}), "claude-code")
+    machine["processes"] = (ProcessInfo(500, 1, USER_ID, str(program), NOW),)
+    lines = _scan(tmp_path, machine)
+    running = _item(lines, "claude-code")
+    assert lines[0]["item_refused"] == []
+    widest = running["permissions"]["agent"]["widest_in_force"]
+    assert widest == stopped["permissions"]["agent"]["widest_in_force"]
+    assert widest["value"] == "auto-mode"
+    (instance,) = running["run"]["instances"]["value"]
+    assert instance["starting_mode"]["strength"] == "unknown"
+    assert "starting_mode" not in running["permissions"]["agent"]
