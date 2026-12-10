@@ -34,9 +34,10 @@ from vigil.readers.claude_desktop import default_claude_desktop_dir, read_claude
 from vigil.readers.codex import read_codex
 from vigil.readers.credentials import read_agent_login_in_reach, read_developer_credentials_in_reach
 from vigil.readers.credentials.identifiers import read_identified_credentials_in_reach
+from vigil.readers.cursor_cli import read_cursor_cli
 from vigil.readers.grok_build_permissions import default_grok_build_permission_paths, read_grok_build_permissions
 from vigil.readers.openclaw import read_openclaw
-from vigil.record import install_widest_in_force
+from vigil.record import VOCABULARIES, install_widest_in_force
 from vigil.record.identifiers import identifier_problems
 from vigil.registry import KNOWN_AGENTS, Agent
 
@@ -72,6 +73,13 @@ _GROK_PERM_FIELDS = (
     "permissions.agent.rule_sets",
     "permissions.agent.widest_configured",
 )
+_CURSOR_CLI_FIELDS = (
+    "permissions.agent.starting_mode",
+    "permissions.agent.sandbox",
+    "permissions.agent.sandbox_network",
+)
+_CURSOR_CLI_FIELDS += ("permissions.agent.rule_sets", "permissions.agent.widest_configured")
+_RULE_SETS = "permissions.agent.rule_sets"
 _AG_PERM_FIELDS = (
     "permissions.agent.managed_settings",
     "permissions.agent.sandbox",
@@ -208,6 +216,59 @@ def _codex_sessions(home: Path) -> tuple[list[Path] | None, list[str]]:
             missing.add("not-looked-at")
         found += files
     return (found if listed else None), sorted(missing)
+
+
+_MODE_ORDER = ("bypass", "other", "auto", "dont-ask", "accept-edits", "manual", "plan")
+_WIDEST_ORDER = (*VOCABULARIES["widest_configured"],)
+
+
+def _wider(first: object, second: object, order: Sequence[str]) -> object:
+    """One answer from two sources of the same fact, never narrower than either: the widest value of the order wins
+    outright; otherwise an unknown on either side stays unknown, as it could be wider; otherwise the wider one,
+    with both sides' gaps."""
+    answers = [a for a in (first, second) if isinstance(a, Mapping)]
+    if len(answers) < 2:
+        return answers[0] if answers else _unknown("unreadable")
+    values = [a.get("value") if a.get("strength") != "unknown" else None for a in answers]
+    known = [v for v in values if isinstance(v, str) and v in order]
+    if order[0] in known:
+        return next(a for a, v in zip(answers, values, strict=True) if v == order[0])
+    if len(known) < 2:
+        return next((a for a, v in zip(answers, values, strict=True) if v not in known), answers[0])
+    wider = min(zip(answers, values, strict=True), key=lambda pair: order.index(pair[1]))[0]
+    gaps = {g for a in answers for g in a.get("missing") or []}
+    return {**wider, "coverage": "partial", "missing": sorted(gaps)} if gaps else dict(wider)
+
+
+def _sandbox_of(first: object, second: object) -> object:
+    """Two known sandbox answers that differ are some-sessions; an unknown on either side stays unknown."""
+    answers = [a for a in (first, second) if isinstance(a, Mapping)]
+    if len(answers) < 2:
+        return answers[0] if answers else _unknown("unreadable")
+    unknown = next((a for a in answers if a.get("strength") == "unknown"), None)
+    if unknown is not None:
+        return unknown
+    values = {a.get("value") for a in answers}
+    return dict(answers[0]) if len(values) == 1 else {**answers[0], "value": "some-sessions"}
+
+
+def _joined_cursor(app: dict[str, object], cli: dict[str, object]) -> dict[str, object]:
+    """Cursor the app (claims C1 to C3) and its CLI (#124) share ~/.cursor: one set of answers. Rule sets are joined;
+    mode and widest group take the wider, never lowering; sandbox differing is some-sessions; network is the CLI's."""
+    joined = {**cli, **app}
+    rules = [a for a in (app.get(_RULE_SETS), cli.get(_RULE_SETS)) if isinstance(a, Mapping)]
+    joined[_RULE_SETS] = _merged(rules or [None])
+    joined["permissions.agent.starting_mode"] = _wider(
+        app.get("permissions.agent.starting_mode"), cli.get("permissions.agent.starting_mode"), _MODE_ORDER
+    )
+    joined["permissions.agent.widest_configured"] = _wider(
+        app.get("permissions.agent.widest_configured"), cli.get("permissions.agent.widest_configured"), _WIDEST_ORDER
+    )
+    joined["permissions.agent.sandbox"] = _sandbox_of(
+        app.get("permissions.agent.sandbox"), cli.get("permissions.agent.sandbox")
+    )
+    joined["permissions.agent.sandbox_network"] = cli.get("permissions.agent.sandbox_network")
+    return joined
 
 
 def product_answers(agent: Agent, machine: Mapping, roots: Roots, readers: dict) -> dict[str, object]:
@@ -347,5 +408,31 @@ def product_answers(agent: Agent, machine: Mapping, roots: Roots, readers: dict)
             user_sandbox_path=user_sbox,
             project_dirs=machine.get("project_dirs"),
         )
-        return _call(readers, "agent-settings", _GROK_PERM_FIELDS, grok)
+        app = _call(readers, "agent-settings", _GROK_PERM_FIELDS, grok)
+        if not os.path.lexists(home / ".cursor" / "cli-config.json"):
+            # No CLI config, no evidence the CLI is used (as for Grok Build's config, #121): the app's answers stand.
+            return {
+                **app,
+                "permissions.agent.widest_in_force": install_widest_in_force(
+                    app.get(_RULE_SETS),
+                    agent_id=agent.id,
+                    version=agent.version,
+                    starting_mode=app.get("permissions.agent.starting_mode"),
+                ),
+            }
+        cli_dirs = machine.get("project_dirs")
+        cli = _call(
+            readers,
+            "agent-settings",
+            _CURSOR_CLI_FIELDS,
+            lambda: read_cursor_cli(home=home, project_dirs=cli_dirs if isinstance(cli_dirs, list) else None),
+        )
+        cursor = _joined_cursor(app, cli)
+        cursor["permissions.agent.widest_in_force"] = install_widest_in_force(
+            cursor.get("permissions.agent.rule_sets"),
+            agent_id=agent.id,
+            version=agent.version,
+            starting_mode=cursor.get("permissions.agent.starting_mode"),
+        )
+        return cursor
     return {}

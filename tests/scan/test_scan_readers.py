@@ -797,7 +797,7 @@ def test_product_answers_declares_cursor_clis_fields_when_its_reader_fails(
         raise OSError("zq")
 
     monkeypatch.setattr(_readers, "read_cursor_cli", broken)
-    answers = _cursor(tmp_path, None)
+    answers = _cursor(tmp_path, {"approvalMode": "allowlist"})  # a config exists, so the CLI reader is run
     assert answers["permissions.agent.sandbox_network"] == {
         "value": None,
         "strength": "unknown",
