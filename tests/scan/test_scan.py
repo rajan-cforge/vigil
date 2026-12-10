@@ -671,3 +671,14 @@ def test_write_scan_takes_claude_codes_documented_default_mode_when_none_is_set(
     agent = _item(_scan(tmp_path, machine), "claude-code")["permissions"]["agent"]
     assert agent["widest_configured"]["value"] == "unrestricted-shell"
     assert agent["widest_in_force"]["value"] == "auto-mode"
+
+
+@pytest.mark.happy
+def test_write_scan_finds_grok_build_by_its_config_file(tmp_path: Path) -> None:
+    """A ~/.grok/config.toml means xAI's grok CLI is installed (discovery only, owner 2026-12-07)."""
+    machine, _program = _plant(tmp_path)
+    grok = machine["roots"].home / ".grok"
+    grok.mkdir()
+    (grok / "config.toml").write_text("", encoding="utf-8")
+    lines = _scan(tmp_path, machine)
+    assert "grok-build" in {line["ai_agent"]["uid"] for line in lines[1:]}
