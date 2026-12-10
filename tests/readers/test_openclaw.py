@@ -261,3 +261,37 @@ def test_read_openclaw_answers_pass_record_writer_without_leaking_settings(tmp_p
     assert scan["item_refused"] == []
     assert line["connections"]["remote_control"]["value"][0]["channel"] == "telegram"
     assert "invented-private-token" not in repr(line)
+
+
+# --- P1 from Codex's review of #117: the exec security mode (claims R17: exec-approvals.json defaults.security) is
+# the install-wide starting mode; the allowlist alone cannot say what runs without asking.
+@pytest.mark.happy
+@pytest.mark.parametrize(("security", "mode"), [("full", "bypass"), ("allowlist", "manual"), ("deny", "manual")])
+def test_read_openclaw_reads_the_exec_security_mode(tmp_path, security, mode):
+    from vigil.readers.openclaw import read_openclaw
+
+    _settings(tmp_path, "exec-approvals.json", {"defaults": {"security": security}, "agents": {}})
+    answer = read_openclaw(home=tmp_path)["permissions.agent.starting_mode"]
+    assert answer["value"] == mode and answer["strength"] == "likely"
+
+
+@pytest.mark.unhappy
+@pytest.mark.parametrize(
+    ("approvals", "reason"),
+    [
+        ({"agents": {}}, "cannot-be-known-from-disk"),
+        ({"defaults": {"security": "invented"}, "agents": {}}, "cannot-be-known-from-disk"),
+        ({"defaults": {"security": 7}, "agents": {}}, "unreadable"),
+        ({"defaults": [], "agents": {}}, "unreadable"),
+    ],
+)
+def test_read_openclaw_leaves_an_absent_or_unknown_exec_security_mode_unknown(tmp_path, approvals, reason):
+    """Never narrower than the record supports: an absent, unknown or malformed mode is unknown, with the reason."""
+    from vigil.readers.openclaw import read_openclaw
+
+    _settings(tmp_path, "exec-approvals.json", approvals)
+    assert read_openclaw(home=tmp_path)["permissions.agent.starting_mode"] == {
+        "value": None,
+        "strength": "unknown",
+        "reason": reason,
+    }

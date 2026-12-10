@@ -704,7 +704,10 @@ def _openclaw_home(home: Path) -> None:
     folder.mkdir(parents=True, exist_ok=True)
     config = {"agents": {"defaults": {"sandbox": {"mode": "non-main"}}}, "channels": {"telegram": {"enabled": False}}}
     (folder / "openclaw.json").write_text(json.dumps(config), "utf-8")
-    approvals = {"agents": {"main": {"allowlist": [{"pattern": "/fixture/bin/git"}]}}}
+    approvals = {
+        "defaults": {"security": "allowlist"},
+        "agents": {"main": {"allowlist": [{"pattern": "/fixture/bin/git"}]}},
+    }
     (folder / "exec-approvals.json").write_text(json.dumps(approvals), "utf-8")
 
 
@@ -748,3 +751,26 @@ def test_product_answers_declares_openclaws_fields_when_the_reader_fails(
         "permissions.agent.widest_in_force",
     ):
         assert answers[field] == unknown, field
+
+
+@pytest.mark.unhappy
+@pytest.mark.parametrize(("security", "in_force"), [("full", "bypass-mode"), (None, None)])
+def test_product_answers_takes_openclaws_exec_security_mode_over_its_allowlist(
+    tmp_path: Path, security: str | None, in_force: str | None
+) -> None:
+    """Full security runs anything (the widest); an absent mode leaves the answer unknown, never the allowlist's."""
+    from vigil.registry import Agent, Tri, TriValue
+    from vigil.scan._readers import product_answers
+
+    machine = _every_product(tmp_path)
+    folder = machine["roots"].home / ".openclaw"
+    folder.mkdir(parents=True)
+    approvals: dict = {"agents": {}}
+    if security:
+        approvals["defaults"] = {"security": security}
+    (folder / "exec-approvals.json").write_text(json.dumps(approvals), "utf-8")
+    agent = Agent(id="openclaw", name="OpenClaw", known=True, installed=TriValue(Tri.YES))
+    widest = product_answers(agent, machine, machine["roots"], {})["permissions.agent.widest_in_force"]
+    assert widest["value"] == in_force
+    if in_force is None:
+        assert widest["strength"] == "unknown"
