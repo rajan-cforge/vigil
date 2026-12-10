@@ -189,3 +189,40 @@ def test_read_cursor_cli_does_not_equate_restricted_egress_with_blocked(tmp_path
     assert read_cursor_cli(home=tmp_path, project_dirs=())[_PREFIX + "sandbox_network"]["reason"] == (
         "cannot-be-known-from-disk"
     )
+
+
+@pytest.mark.unhappy
+def test_read_cursor_cli_does_not_infer_empty_allowlist_from_missing_scope(tmp_path):
+    from vigil.readers.cursor_cli import read_cursor_cli
+
+    project = tmp_path / "project"
+    _write(tmp_path, _USER, {"permissions": {}})
+    _write(project, _PROJECT, {"approvalMode": "allowlist", "permissions": {"deny": []}})
+    answers = read_cursor_cli(home=tmp_path, project_dirs=(project,))
+    assert answers[_PREFIX + "widest_configured"]["reason"] == "undocumented-by-vendor"
+    assert "undocumented-by-vendor" in answers[_PREFIX + "starting_mode"]["missing"]
+
+
+@pytest.mark.happy
+def test_read_cursor_cli_reduced_shapes_pass_the_record_writer(tmp_path):
+    from tests.record.test_record_write import _agent, _lines, _machine, _scan_fields
+    from vigil.readers.cursor_cli import read_cursor_cli
+    from vigil.record import write_record
+
+    _write(
+        tmp_path,
+        _USER,
+        {
+            "approvalMode": "allowlist",
+            "sandbox": {"mode": "enabled", "networkAccess": "disabled"},
+            "permissions": {"allow": ["Shell(*)", "Mcp(invented-private-server:*)"], "deny": []},
+        },
+    )
+    uid, entry, fields = _agent(1)
+    fields["run.instances"] = {"value": None, "strength": "unknown", "reason": "not-looked-at"}
+    fields.update(read_cursor_cli(home=tmp_path, project_dirs=()))
+    path = write_record(_machine((uid, entry, fields)), _scan_fields(), {uid: fields}, tmp_path)
+    scan, record = _lines(path)
+    assert scan["item_refused"] == []
+    assert record["permissions"]["agent"]["starting_mode"]["value"] == "manual"
+    assert "invented-private-server" not in repr(record)
