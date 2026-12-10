@@ -189,3 +189,50 @@ def test_read_claude_desktop_with_no_folder_looks_at_nothing() -> None:
     answers = read_claude_desktop(None, sessions=None)
     for field in ("connections.tool_servers", "credentials.in_settings", "permissions.agent.bypass_available"):
         assert answers[field] == {"value": None, "strength": "unknown", "reason": "not-looked-at"}, field
+
+
+# --- Owner's ruling (2026-12-09): browser mode, network domains, the two switches and remote folder counts.
+@pytest.mark.happy
+def test_read_claude_desktop_reads_the_ruled_switches_counts_and_the_widest_browser_mode(tmp_path: Path) -> None:
+    config = {
+        "mcpServers": {},
+        "preferences": {
+            "coworkBrowserToolsEnabled": True,
+            "coworkScheduledTasksEnabled": False,
+            "ccdScheduledTasksEnabled": True,
+            "remoteControlPinnedFolders": ["~/a", "~/b", "~/c"],
+            "remoteChatFolderGrants": {"org-a": {"folders": ["~/x", "~/y"]}, "org-b": {"folders": ["~/z"]}},
+        },
+    }
+    app = _app(tmp_path, config)
+    folder = app / "claude-code-sessions" / "account" / "org"
+    folder.mkdir(parents=True)
+    for name, chrome, domains in (("a", "ask", 3), ("b", "skip_all_permission_checks", 23), ("c", "auto", 7)):
+        session = {
+            "permissionMode": "auto",
+            "chromePermissionMode": chrome,
+            "egressAllowedDomains": [f"d{i}.example" for i in range(domains)],
+        }
+        (folder / f"local_{name}.json").write_text(json.dumps(session), encoding="utf-8")
+    answers = read_claude_desktop(app, sessions=sorted(folder.iterdir()))
+    assert answers["connections.browser_tools"]["value"] == "yes"
+    assert answers["connections.scheduled_tasks"]["value"] == "yes"
+    assert answers["connections.remote_folders"]["value"] == {"pinned": 3, "granted": 3}
+    assert answers["permissions.agent.browser_mode"]["value"] == "skip-approvals"
+    assert answers["permissions.agent.network_domains"]["value"] == 23
+    text = json.dumps(answers)
+    assert "example" not in text and "~/a" not in text and "org-a" not in text
+
+
+@pytest.mark.unhappy
+def test_read_claude_desktop_leaves_the_ruled_facts_unknown_when_absent(tmp_path: Path) -> None:
+    """No switch, folder list or session field: each is unknown with a reason, never 'no' or zero."""
+    answers = read_claude_desktop(_app(tmp_path, {"mcpServers": {}}), sessions=[])
+    for field in (
+        "connections.browser_tools",
+        "connections.scheduled_tasks",
+        "connections.remote_folders",
+        "permissions.agent.browser_mode",
+        "permissions.agent.network_domains",
+    ):
+        assert answers[field]["strength"] == "unknown", field
