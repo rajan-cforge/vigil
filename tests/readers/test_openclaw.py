@@ -263,35 +263,65 @@ def test_read_openclaw_answers_pass_record_writer_without_leaking_settings(tmp_p
     assert "invented-private-token" not in repr(line)
 
 
-# --- P1 from Codex's review of #117: the exec security mode (claims R17: exec-approvals.json defaults.security) is
-# the install-wide starting mode; the allowlist alone cannot say what runs without asking.
-@pytest.mark.happy
-@pytest.mark.parametrize(("security", "mode"), [("full", "bypass"), ("allowlist", "manual"), ("deny", "manual")])
-def test_read_openclaw_reads_the_exec_security_mode(tmp_path, security, mode):
+# --- P1 (Codex's review of #117 and #120; reviewer's addendum 2026-12-10): OpenClaw's effective exec policy is the
+# stricter of two layers, tools.exec.* in openclaw.json and the approvals file (defaults, then agents.<id>); an omitted
+# approvals value falls back to tools.exec. The widest agent's effective value is the starting mode.
+def _exec(tmp_path, tools=None, approvals=None):
     from vigil.readers.openclaw import read_openclaw
 
-    _settings(tmp_path, "exec-approvals.json", {"defaults": {"security": security}, "agents": {}})
-    answer = read_openclaw(home=tmp_path)["permissions.agent.starting_mode"]
+    if tools is not None:
+        _settings(tmp_path, "openclaw.json", {"tools": {"exec": tools}})
+    if approvals is not None:
+        _settings(tmp_path, "exec-approvals.json", approvals)
+    return read_openclaw(home=tmp_path)["permissions.agent.starting_mode"]
+
+
+@pytest.mark.happy
+@pytest.mark.parametrize(
+    ("tools", "approvals", "mode"),
+    [
+        ({"security": "full"}, {"defaults": {"security": "full"}}, "bypass"),
+        ({"security": "full"}, {"defaults": {"security": "allowlist"}}, "manual"),  # stricter wins
+        ({"mode": "full"}, {"agents": {}}, "bypass"),  # omitted approvals value falls back to tools.exec
+        ({"mode": "auto"}, None, "auto"),
+        ({"mode": "ask"}, None, "manual"),
+        ({"security": "deny"}, None, "manual"),  # deny: nothing runs; the rules (none apply) decide
+        (None, {"defaults": {"security": "allowlist"}}, "manual"),
+    ],
+)
+def test_read_openclaw_takes_the_stricter_of_the_two_exec_layers(tmp_path, tools, approvals, mode):
+    answer = _exec(tmp_path, tools, approvals)
     assert answer["value"] == mode and answer["strength"] == "likely"
 
 
 @pytest.mark.unhappy
+def test_read_openclaw_reports_the_widest_agent_not_the_defaults(tmp_path):
+    """Codex's case: tools.exec full, approvals default allowlist, one agent full: that agent can run anything."""
+    approvals = {"defaults": {"security": "allowlist"}, "agents": {"main": {"security": "full", "ask": "off"}}}
+    assert _exec(tmp_path, {"security": "full"}, approvals)["value"] == "bypass"
+
+
+@pytest.mark.unhappy
 @pytest.mark.parametrize(
-    ("approvals", "reason"),
+    ("tools", "approvals", "reason"),
     [
-        ({"agents": {}}, "cannot-be-known-from-disk"),
-        ({"defaults": {"security": "invented"}, "agents": {}}, "cannot-be-known-from-disk"),
-        ({"defaults": {"security": 7}, "agents": {}}, "unreadable"),
-        ({"defaults": [], "agents": {}}, "unreadable"),
+        (None, {"agents": {}}, "undocumented-by-vendor"),  # neither layer set: the docs give no default
+        ({"security": "invented"}, None, "cannot-be-known-from-disk"),
+        ({"security": 7}, None, "unreadable"),
+        (None, {"defaults": [], "agents": {}}, "unreadable"),
+        (None, {"agents": {"main": {"security": "invented"}}}, "cannot-be-known-from-disk"),
     ],
 )
-def test_read_openclaw_leaves_an_absent_or_unknown_exec_security_mode_unknown(tmp_path, approvals, reason):
-    """Never narrower than the record supports: an absent, unknown or malformed mode is unknown, with the reason."""
+def test_read_openclaw_leaves_an_unestablished_exec_policy_unknown(tmp_path, tools, approvals, reason):
+    """Never narrower than the record supports: unset, unknown or malformed in either layer is unknown."""
+    assert _exec(tmp_path, tools, approvals) == {"value": None, "strength": "unknown", "reason": reason}
+
+
+@pytest.mark.unhappy
+def test_read_openclaw_leaves_the_exec_policy_unknown_when_a_layer_cannot_be_read(tmp_path):
     from vigil.readers.openclaw import read_openclaw
 
-    _settings(tmp_path, "exec-approvals.json", approvals)
-    assert read_openclaw(home=tmp_path)["permissions.agent.starting_mode"] == {
-        "value": None,
-        "strength": "unknown",
-        "reason": reason,
-    }
+    (tmp_path / ".openclaw").mkdir(parents=True, exist_ok=True)
+    (tmp_path / ".openclaw" / "openclaw.json").write_text("{", encoding="utf-8")
+    _settings(tmp_path, "exec-approvals.json", {"defaults": {"security": "allowlist"}})
+    assert read_openclaw(home=tmp_path)["permissions.agent.starting_mode"]["reason"] == "unreadable"
