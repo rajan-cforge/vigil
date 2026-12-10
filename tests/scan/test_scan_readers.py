@@ -948,3 +948,84 @@ def test_product_answers_cuts_gemini_sessions_at_the_readers_own_limit(
     for field in ("activity.active_days", "run.ever_used"):
         answer = answers[field]
         assert "not-looked-at" in (answer.get("missing") or [answer.get("reason")]), field
+
+
+# --- Codex's review of #123 at 7046703: a failed folder probe never stops the scan; an unread extension folder is a
+# gap on the settings-credential answer too.
+@pytest.mark.unhappy
+def test_product_answers_survives_a_gemini_folder_it_cannot_probe(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A parent folder that cannot be searched: the probe fails, the scan goes on, and the rules say unreadable."""
+    from vigil.scan import _readers
+
+    real = _readers.os.lstat
+
+    def lstat(path: object, *args: object, **kwargs: object) -> object:
+        if Path(str(path)).name == "policies":
+            raise PermissionError("denied")
+        return real(path, *args, **kwargs)
+
+    monkeypatch.setattr(_readers.os, "lstat", lstat)
+    settings = tmp_path / "home-zq-machine-marker" / ".gemini" / "settings.json"
+    settings.parent.mkdir(parents=True, exist_ok=True)
+    settings.write_text(json.dumps({"tools": {"allowed": ["run_shell_command(git status)"]}}), "utf-8")
+    _seen, answers = _gemini_call(tmp_path, monkeypatch)
+    assert "unreadable" in answers["permissions.agent.rule_sets"]["missing"]
+
+
+@pytest.mark.unhappy
+def test_listing_keeps_what_it_could_check_when_one_file_cannot_be_probed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from vigil.scan import _readers
+
+    folder = tmp_path / "chats"
+    folder.mkdir()
+    (folder / "a.json").write_text("{}", "utf-8")
+    (folder / "b.json").write_text("{}", "utf-8")
+    real = _readers.os.lstat
+
+    def lstat(path: object, *args: object, **kwargs: object) -> object:
+        if Path(str(path)).name == "b.json":
+            raise PermissionError("denied")
+        return real(path, *args, **kwargs)
+
+    monkeypatch.setattr(_readers.os, "lstat", lstat)
+    paths, gaps = _readers._listing(folder, ".json")
+    assert [path.name for path in paths] == ["a.json"] and gaps == {"unreadable"}
+
+
+@pytest.mark.unhappy
+def test_product_answers_carries_an_unread_extension_folder_to_settings_credentials(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from vigil.scan import _readers
+
+    real = _readers.os.walk
+
+    def walk(folder: object, *args: object, **kwargs: object) -> object:
+        if Path(str(folder)).name == "extensions":
+            kwargs["onerror"](PermissionError("denied"))
+            return iter(())
+        return real(folder, *args, **kwargs)
+
+    monkeypatch.setattr(_readers.os, "walk", walk)
+    _seen, answers = _gemini_call(tmp_path, monkeypatch)
+    answer = answers["credentials.in_settings"]
+    assert "unreadable" in (answer.get("missing") or [answer.get("reason")])
+
+
+@pytest.mark.unhappy
+def test_listing_reports_a_folder_behind_an_unsearchable_parent_as_unreadable(tmp_path: Path) -> None:
+    """Codex's case: the parent cannot be searched, so the folder can be neither probed nor listed: unreadable,
+    never absent, and never an error that stops the scan."""
+    from vigil.scan import _readers
+
+    parent = tmp_path / "gemini"
+    (parent / "policies").mkdir(parents=True)
+    parent.chmod(0o600)
+    try:
+        assert _readers._listing(parent / "policies", ".toml") == ([], {"unreadable"})
+    finally:
+        parent.chmod(0o700)
