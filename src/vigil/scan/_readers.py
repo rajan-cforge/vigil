@@ -39,6 +39,7 @@ from vigil.readers.credentials import (
     read_developer_credentials_in_reach,
 )
 from vigil.readers.credentials.identifiers import read_identified_credentials_in_reach
+from vigil.readers.gemini_cli import _LIMIT as _GEMINI_READ_LIMIT
 from vigil.readers.gemini_cli import read_gemini_cli
 from vigil.readers.grok_build_permissions import default_grok_build_permission_paths, read_grok_build_permissions
 from vigil.readers.openclaw import read_openclaw
@@ -226,13 +227,13 @@ def _codex_sessions(home: Path) -> tuple[list[Path] | None, list[str]]:
 def _listing(folder: Path, suffix: str) -> tuple[list[Path], set[str]]:
     """Regular files under a folder whose names end with suffix, and what the listing could not cover: a link it did
     not follow or a list cut at the cap is not-looked-at; a folder it could not list is unreadable. An absent folder
-    is an empty list with no gap (Codex's review of #123)."""
+    is an empty list with no gap; a file in its place is unreadable (Codex's reviews of #123)."""
     found: list[Path] = []
     gaps: set[str] = set()
     if folder.is_symlink():
         return [], {"not-looked-at"}
     if not folder.is_dir():
-        return [], set()
+        return [], {"unreadable"} if os.path.lexists(folder) else set()
     try:
         for parent, folders, names in os.walk(folder, onerror=_raise):
             linked = [name for name in folders if Path(parent, name).is_symlink()]
@@ -250,10 +251,15 @@ def _listing(folder: Path, suffix: str) -> tuple[list[Path], set[str]]:
 
 
 def _with_gaps(answers: dict[str, object], fields: Sequence[str], gaps: set[str]) -> None:
-    """Mark each known answer partial with the listing gaps it rests on; an unknown answer keeps its own reason."""
+    """Mark each known answer partial with the listing gaps it rests on. An unknown answer keeps its own reason,
+    except the generic not-looked-at, which a listing that could not be read makes unreadable."""
     for field in fields:
         answer = answers.get(field)
-        if not gaps or not isinstance(answer, dict) or answer.get("strength") == "unknown":
+        if not gaps or not isinstance(answer, dict):
+            continue
+        if answer.get("strength") == "unknown":
+            if answer.get("reason") == "not-looked-at" and "unreadable" in gaps:
+                answers[field] = {**answer, "reason": "unreadable"}
             continue
         earlier = answer.get("missing") if answer.get("coverage") == "partial" else []
         answers[field] = {
@@ -290,6 +296,10 @@ def _gemini(agent: Agent, machine: Mapping, home: Path, observed: datetime, read
     chats, chat_gaps = _listing(gemini / "tmp", ".json")
     more, more_gaps = _listing(gemini / "tmp", ".jsonl")
     sessions = sorted(path for path in chats + more if path.parent.name == "chats")
+    # The reader reads at most its own limit of each list: hand it no more, and carry the cut (Codex's review).
+    policies, policy_gaps = _within_reader_limit(policies, policy_gaps)
+    extensions, extension_gaps = _within_reader_limit(extensions, extension_gaps)
+    sessions, chat_gaps = _within_reader_limit(sessions, chat_gaps | more_gaps)
     answers = _call(
         readers,
         "agent-settings",
@@ -306,7 +316,7 @@ def _gemini(agent: Agent, machine: Mapping, home: Path, observed: datetime, read
         ),
     )
     answers.pop(_IN_REACH, None)
-    for key, gaps in (("policies", policy_gaps), ("extensions", extension_gaps), ("chats", chat_gaps | more_gaps)):
+    for key, gaps in (("policies", policy_gaps), ("extensions", extension_gaps), ("chats", chat_gaps)):
         _with_gaps(answers, _GEMINI_FED[key], gaps)
     answers["permissions.agent.widest_in_force"] = install_widest_in_force(
         answers.get("permissions.agent.rule_sets"),
@@ -315,6 +325,12 @@ def _gemini(agent: Agent, machine: Mapping, home: Path, observed: datetime, read
         starting_mode=answers.get("permissions.agent.starting_mode"),
     )
     return answers
+
+
+def _within_reader_limit(paths: list, gaps: set[str]) -> tuple[list, set[str]]:
+    if len(paths) <= _GEMINI_READ_LIMIT:
+        return paths, gaps
+    return paths[:_GEMINI_READ_LIMIT], gaps | {"not-looked-at"}
 
 
 def _gemini_oauth(home: Path) -> object:
