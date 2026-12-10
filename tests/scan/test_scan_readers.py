@@ -694,7 +694,16 @@ def test_product_answers_declares_claude_desktops_fields_when_the_reader_fails(
     agent = Agent(id="claude-desktop", name="Claude Desktop", known=True, installed=TriValue(Tri.YES))
     answers = _readers.product_answers(agent, machine, machine["roots"], {})
     unknown = {"value": None, "strength": "unknown", "reason": "unreadable"}
-    for field in ("connections.tool_servers", "permissions.agent.starting_mode", "permissions.agent.widest_in_force"):
+    for field in (
+        "connections.tool_servers",
+        "permissions.agent.starting_mode",
+        "permissions.agent.widest_in_force",
+        "permissions.agent.browser_mode",
+        "permissions.agent.network_domains",
+        "connections.browser_tools",
+        "connections.scheduled_tasks",
+        "connections.remote_folders",
+    ):
         assert answers[field] == unknown, field
 
 
@@ -746,5 +755,7 @@ def test_product_answers_declares_openclaws_fields_when_the_reader_fails(
         "connections.remote_control",
         "credentials.in_settings",
         "permissions.agent.widest_in_force",
+        "exposure.configured",
+        "exposure.gateway_auth",
     ):
         assert answers[field] == unknown, field
