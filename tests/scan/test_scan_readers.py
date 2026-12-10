@@ -867,3 +867,30 @@ def test_write_scan_carries_a_failed_discovery_to_every_codex_project_answer(
     ):
         answer = line[path[0]][path[1]] if len(path) == 2 else line[path[0]][path[1]][path[2]]
         assert "unreadable" in (answer.get("missing") or [answer.get("reason")]), path
+
+
+# --- Codex's review of #125 at 35d0ce9: a session tree that cannot be probed is a gap; the other tree still counts.
+@pytest.mark.unhappy
+def test_product_answers_keeps_one_claude_desktop_tree_when_the_other_cannot_be_probed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from vigil.registry import Agent, Tri, TriValue
+    from vigil.scan import _readers
+
+    machine = _every_product(tmp_path)
+    app = machine["roots"].home / "Library" / "Application Support" / "Claude"
+    for tree, mode in (("claude-code-sessions", "acceptEdits"), ("local-agent-mode-sessions", "bypassPermissions")):
+        folder = app / tree / "account" / "org"
+        folder.mkdir(parents=True)
+        (folder / "local_a.json").write_text(json.dumps({"permissionMode": mode}), "utf-8")
+    real = _readers.os.lstat
+
+    def lstat(path: object, *args: object, **kwargs: object) -> object:
+        if Path(str(path)).name == "claude-code-sessions":
+            raise PermissionError("denied")
+        return real(path, *args, **kwargs)
+
+    monkeypatch.setattr(_readers.os, "lstat", lstat)
+    agent = Agent(id="claude-desktop", name="Claude Desktop", known=True, installed=TriValue(Tri.YES))
+    answer = _readers.product_answers(agent, machine, machine["roots"], {})["permissions.agent.starting_mode"]
+    assert answer["value"] == "bypass" and "unreadable" in answer["missing"]

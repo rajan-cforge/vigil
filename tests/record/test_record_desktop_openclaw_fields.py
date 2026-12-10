@@ -99,6 +99,8 @@ def test_validate_line_rejects_a_telegram_group_policy_off_its_vocabulary() -> N
 
 SHAPES = [
     ("connections__remote_folders", {"value": {"pinned": None}, **LIKELY}),
+    ("connections__remote_folders", {"value": {"pinned": None, "granted": 1}, **LIKELY}),
+    ("connections__remote_folders", {"value": {"pinned": 1, "granted": -2}, **LIKELY}),
     ("connections__remote_folders", {"value": {"pinned": 1, "granted": 2, "named": 3}, **LIKELY}),
     ("connections__remote_folders", {"value": [1, 2], **LIKELY}),
     ("exposure__configured", {"value": [{"bound": "every-interface"}], **LIKELY, "coverage": "complete"}),
