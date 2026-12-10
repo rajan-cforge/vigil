@@ -214,15 +214,26 @@ _CODEX_PROJECT_FIELDS = (
     "permissions.agent.projects",
     "permissions.agent.rule_sets",
     "permissions.agent.widest_configured",
+    "permissions.agent.starting_mode",
+    "permissions.agent.sandbox",
+    "permissions.agent.sandbox_network",
+    "connections.tool_servers",
+    "credentials.in_settings",
 )
+"""Codex answers the reader builds from project layers as well as the user's (Codex's review of #127)."""
 
 
 def _project_gaps_to(answers: dict[str, object], fields: Sequence[str], gaps: object) -> None:
-    """Mark each known answer that reads project folders partial with project discovery's gap reasons."""
+    """Mark each known answer that reads project folders partial with project discovery's gap reasons. An unknown
+    answer keeps its own reason, except the generic not-looked-at, which an unreadable discovery makes unreadable."""
     reasons = {gap for gap in gaps if isinstance(gap, str)} if isinstance(gaps, list | tuple) else set()
     for field in fields:
         answer = answers.get(field)
-        if not reasons or not isinstance(answer, dict) or answer.get("strength") == "unknown":
+        if not reasons or not isinstance(answer, dict):
+            continue
+        if answer.get("strength") == "unknown":
+            if answer.get("reason") == "not-looked-at" and "unreadable" in reasons:
+                answers[field] = {**answer, "reason": "unreadable"}
             continue
         earlier = answer.get("missing") if answer.get("coverage") == "partial" else []
         missing = sorted({*(earlier if isinstance(earlier, list) else []), *reasons})
