@@ -279,6 +279,17 @@ _CURSOR_PROJECT_FIELDS = (
 """Cursor answers built from project folders as well as the home (Codex's review of #126)."""
 
 
+def _unread_projects_to(answers: dict[str, object], fields: Sequence[str], gaps: object) -> None:
+    """An unknown answer a project could have settled says why: an unreadable project discovery, whatever reason the
+    reader gave without the projects (Codex's review of #126)."""
+    if not isinstance(gaps, list | tuple) or "unreadable" not in gaps:
+        return
+    for field in fields:
+        answer = answers.get(field)
+        if isinstance(answer, dict) and answer.get("strength") == "unknown":
+            answers[field] = {**answer, "reason": "unreadable"}
+
+
 def _absent(path: Path) -> bool:
     """Whether a path is known not to exist; one that cannot be probed is not absent."""
     try:
@@ -666,6 +677,7 @@ def product_answers(agent: Agent, machine: Mapping, roots: Roots, readers: dict)
         )
         cursor = _joined_cursor(app, cli)
         _project_gaps_to(cursor, _CURSOR_PROJECT_FIELDS, project_gaps)
+        _unread_projects_to(cursor, _CURSOR_PROJECT_FIELDS, project_gaps)
         cursor["permissions.agent.widest_in_force"] = install_widest_in_force(
             cursor.get("permissions.agent.rule_sets"),
             agent_id=agent.id,
