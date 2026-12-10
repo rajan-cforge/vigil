@@ -247,12 +247,13 @@ KNOWN_AGENTS: tuple[RegistryEntry, ...] = (
     ),
     RegistryEntry(
         # Owner ruling 2026-12-07: xAI's grok CLI, discovery only for now. No claims row names where the program is
-        # installed (docs.x.ai/build redirected to a host that did not resolve, 2026-12-09), so the config file that
-        # claims C6 names stands in as the anchor until one does. The alias keeps the sweep out of ~/.grok.
+        # installed (docs.x.ai/build redirected to a host that did not resolve, 2026-12-09). The config file claims C6
+        # names is evidence of use, not of an install (Codex's review of #116): a helper path, so discovery says
+        # installed unknown, never installed. The alias keeps the sweep out of ~/.grok.
         slug="grok-build",
         name="Grok Build",
         install_kind="native-program",
-        paths=("{home}/.grok/config.toml",),
+        helper_paths=("{home}/.grok/config.toml",),
         extra_aliases=("grok",),
         tier=TIER_AGENT,
         tier_reason="xAI's coding agent CLI; its config sets permission modes, rules and sandbox profiles.",
