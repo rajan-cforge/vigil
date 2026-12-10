@@ -716,10 +716,11 @@ def test_write_scan_reports_install_facts_and_direct_instances(tmp_path: Path) -
     assert item["run"]["instances"]["coverage"] == "complete"
     assert instance["instance_uid"] == instance_uid(HARDWARE_UUID, 501, start)
     assert instance["started_on"] == datetime.fromtimestamp(start, UTC).date().isoformat()
+    assert instance["version"] == "2.1.3"
     assert instance["starting_mode"]["reason"] == "cannot-be-known-from-disk"
     assert instance["launch_flags"]["reason"] == "not-looked-at"
     assert "starting_mode" not in item["permissions"]["agent"]
-    assert item["permissions"]["agent"]["widest_in_force"]["strength"] == "unknown"
+    assert instance["widest_in_force"]["strength"] == "unknown"
     assert not any(validate_line(json.dumps(line)) for line in lines)
 
 
