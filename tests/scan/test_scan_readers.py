@@ -1373,3 +1373,27 @@ def test_product_answers_reads_an_inaccessible_cursor_cli_config_as_a_gap(tmp_pa
     finally:
         folder.chmod(0o700)
     assert answers["permissions.agent.sandbox_network"]["strength"] == "unknown"
+
+
+# --- Codex's review of #126 at 005ab65: an unreadable discovery reaches every unknown project-built Cursor answer and
+# the written headline.
+@pytest.mark.unhappy
+def test_write_scan_carries_a_failed_discovery_to_cursors_unknown_answers_and_headline(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from vigil import scan
+
+    def broken(*_args: object) -> None:
+        raise OSError("zq")
+
+    monkeypatch.setattr(scan, "discover_claude_projects", broken)
+    _discovery_settled(monkeypatch, {"cursor"})
+    machine = _every_product(tmp_path)
+    del machine["project_dirs"]
+    lines = _scan(tmp_path, machine)
+    assert lines[0]["item_refused"] == []
+    (cursor,) = [line for line in lines[1:] if line["ai_agent"]["uid"] == "cursor"]
+    agent = cursor["permissions"]["agent"]
+    for field in ("starting_mode", "sandbox", "sandbox_network", "rule_sets", "widest_in_force"):
+        answer = agent[field]
+        assert "unreadable" in (answer.get("missing") or [answer.get("reason")]), field
