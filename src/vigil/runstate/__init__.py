@@ -82,6 +82,7 @@ class RunState:
     service_reason: str | None = None
     service_confirmed: bool = False
     count_reason: str | None = None
+    service_pids: tuple[int, ...] = ()
 
     def __post_init__(self) -> None:
         if self.state not in ("running", "not-running", "unknown"):
@@ -103,8 +104,8 @@ class RunState:
 
 def run_state_answers(state: RunState) -> dict[str, dict[str, object]]:
     """Project an agent's run-state evidence into record field answers."""
-    if state.state == "unknown":
-        return {"run.running": {"value": None, "strength": "unknown", "reason": state.reason}}
+    if state.reason is not None:
+        return {"run.running": _unknown_run_answer(state.reason)}
 
     answers: dict[str, dict[str, object]] = {
         "run.running": {
@@ -130,12 +131,68 @@ def run_state_answers(state: RunState) -> dict[str, dict[str, object]]:
                 "basis": ["service-registration"],
             }
         else:
-            answers["run.as_background_service"] = {
-                "value": None,
-                "strength": "unknown",
-                "reason": state.service_reason,
-            }
+            answers["run.as_background_service"] = _unknown_run_answer(state.service_reason)
     return answers
+
+
+def _unknown_run_answer(reason: str) -> dict[str, object]:
+    return {"value": None, "strength": "unknown", "reason": reason}
+
+
+def run_instance_answers(
+    state: RunState, identify: Callable[[int, int], str | None], version_for: Callable[[int], str | None] | None = None
+) -> dict[str, object]:
+    """Describe directly matched instances using starts and a caller-supplied identity function."""
+    if state.reason is not None:
+        return _unknown_run_answer(state.reason)
+    instances = []
+    missing = {state.count_reason} if state.count_reason is not None else set()
+    for process in state.processes or ():
+        if process.via == "parent":
+            continue
+        start = process.started_at
+        if type(start) is not int or start < 0:
+            missing.add("unreadable")
+            continue
+        try:
+            started_on = datetime.fromtimestamp(start, UTC).date().isoformat()
+        except (OverflowError, OSError, ValueError):
+            missing.add("unreadable")
+            continue
+        uid = identify(process.pid, start)
+        if uid is None:
+            missing.add("unreadable")
+            continue
+        launch = _unknown_run_answer("cannot-be-known-from-disk")
+        if process.via == "launchd" or process.pid in state.service_pids:
+            launch = {
+                "value": "background-service",
+                "strength": "exact",
+                "basis": ["service-registration"],
+            }
+        instance: dict[str, object] = {
+            "instance_uid": uid,
+            "started_on": started_on,
+            "rule_sets": [],
+            "launched_from": launch,
+            "launch_flags": _unknown_run_answer("not-looked-at"),
+            "starting_mode": _unknown_run_answer("cannot-be-known-from-disk"),
+            "widest_in_force": _unknown_run_answer("cannot-be-known-from-disk"),
+        }
+        if version_for is not None and (version := version_for(process.pid)) is not None:
+            instance["version"] = version
+        instances.append(instance)
+    if not instances and missing:
+        return _unknown_run_answer("unreadable" if "unreadable" in missing else min(missing))
+    answer: dict[str, object] = {
+        "value": instances,
+        "strength": "exact",
+        "basis": list(_PROCESS_TABLE),
+        "coverage": "partial" if missing else "complete",
+    }
+    if missing:
+        answer["missing"] = sorted(missing)
+    return answer
 
 
 @dataclass(frozen=True)
@@ -436,14 +493,14 @@ def compute_run_states(
     descended = _descendant_matches(direct, children, (by_pid.keys() - candidates.keys()) | ambiguous)
 
     found: dict[str, list[MatchedProcess]] = defaultdict(list)
-    service_matches: set[str] = set()
+    service_matches: dict[str, list[int]] = defaultdict(list)
     service_reasons = {agent_id: reason for agent_id, (reason, _) in service_doubts.items()}
     for pid in ambiguous:
         service_reasons.update(dict.fromkeys(services.get(pid, ()), "shared-with-another-agent"))
     for owner, process in direct.values():
         found[owner].append(process)
         if process.pid not in ambiguous and owner in services.get(process.pid, ()):
-            service_matches.add(owner)
+            service_matches[owner].append(process.pid)
     # A Node agent started by another agent is attributed to its parent as likely.
     # Ancestry identifies the parent, while the child's script identity stays unknown.
     for pid, owner in descended.items():
@@ -479,6 +536,7 @@ def compute_run_states(
                 service_reason=None if service_confirmed else service_reason,
                 service_confirmed=service_confirmed,
                 count_reason=uncertainty[0] if uncertainty else None,
+                service_pids=tuple(sorted(service_matches.get(agent.id, ()))),
             )
             continue
 
