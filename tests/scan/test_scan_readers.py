@@ -752,7 +752,7 @@ def test_product_answers_declares_openclaws_fields_when_the_reader_fails(
 
 # --- Gemini CLI (#118; board 2026-12-09): the reader in the scan, its documented paths, fields on failure, and its
 # login files reconciled with the credentials inventory by file.
-def _gemini_call(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[dict, dict]:
+def _gemini_call(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, session: str = "{}") -> tuple[dict, dict]:
     from vigil.registry import Agent, Tri, TriValue
     from vigil.scan import _readers
 
@@ -770,7 +770,7 @@ def _gemini_call(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[dict,
         (home / ".gemini" / folder).mkdir(parents=True, exist_ok=True)
     (home / ".gemini" / "policies" / "auto-saved.toml").write_text("", "utf-8")
     (home / ".gemini" / "extensions" / "notes" / "gemini-extension.json").write_text("{}", "utf-8")
-    (home / ".gemini" / "tmp" / "abc" / "chats" / "session-1.json").write_text("{}", "utf-8")
+    (home / ".gemini" / "tmp" / "abc" / "chats" / "session-1.json").write_text(session, "utf-8")
     (home / ".gemini" / "tmp" / "abc" / "logs.json").write_text("{}", "utf-8")
     machine["gemini_system_settings"] = tmp_path / "GeminiCli" / "settings.json"
     agent = Agent(id="gemini-cli", name="Gemini CLI", known=True, installed=TriValue(Tri.YES))
@@ -900,3 +900,51 @@ def test_credentials_in_reach_keeps_an_unreadable_gemini_oauth_file(
     monkeypatch.setattr(_readers, "_file_metadata", metadata)
     answer = _readers.credentials_in_reach(_roots(tmp_path), {})["credentials.in_reach"]
     assert ("unreadable" in answer.get("missing", [])) is expect_unreadable
+
+
+# --- Codex's review of #123 at 1f127f7: an unknown answer takes the listing's failure; a file in place of a folder is
+# unreadable; the scan never hands the reader more than it reads.
+@pytest.mark.unhappy
+def test_product_answers_gives_unknown_gemini_activity_the_chat_listings_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An unreadable chat listing with no surviving sessions is unreadable, not the generic not-looked-at."""
+    from vigil.scan import _readers
+
+    real = _readers.os.walk
+
+    def walk(folder: object, *args: object, **kwargs: object) -> object:
+        if Path(str(folder)).name == "tmp":
+            kwargs["onerror"](PermissionError("denied"))
+            return iter(())
+        return real(folder, *args, **kwargs)
+
+    monkeypatch.setattr(_readers.os, "walk", walk)
+    _seen, answers = _gemini_call(tmp_path, monkeypatch)
+    for field in ("activity.active_days", "activity.tool_uses", "run.last_active_at", "run.ever_used"):
+        assert answers[field] == {"value": None, "strength": "unknown", "reason": "unreadable"}, field
+
+
+@pytest.mark.unhappy
+def test_listing_reports_a_file_in_place_of_its_folder_as_unreadable(tmp_path: Path) -> None:
+    from vigil.scan import _readers
+
+    (tmp_path / "policies").write_text("", "utf-8")
+    assert _readers._listing(tmp_path / "policies", ".toml") == ([], {"unreadable"})
+
+
+@pytest.mark.unhappy
+def test_product_answers_cuts_gemini_sessions_at_the_readers_own_limit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Above the reader's 4,096 inputs (and below the scan's 10,000): the scan hands over what the reader reads and
+    carries the cut as not-looked-at, instead of the reader dropping the rest silently."""
+    chats = tmp_path / "home-zq-machine-marker" / ".gemini" / "tmp" / "many" / "chats"
+    chats.mkdir(parents=True)
+    for index in range(4097):
+        (chats / f"s{index:05}.json").write_text("{}", "utf-8")
+    seen, answers = _gemini_call(tmp_path, monkeypatch)
+    assert len(seen["sessions"]) == 4096
+    for field in ("activity.active_days", "run.ever_used"):
+        answer = answers[field]
+        assert "not-looked-at" in (answer.get("missing") or [answer.get("reason")]), field
