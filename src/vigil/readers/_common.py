@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
+import json
 import re
 from collections.abc import Callable, Iterable, Iterator
 from itertools import chain, islice
 from pathlib import Path
 
-from vigil.readers._json_stream import JsonStream
+from vigil.readers._json_stream import MAX_JSON_DEPTH, JsonStream
 from vigil.readers._rule_stream import stream_json_rule
+from vigil.readers.credentials._identifiers import _unique_map
+from vigil.readers.credentials.identifiers import _read_text
 from vigil.record.vocab import RULE_GROUP_PROGRAMS
 
 _Shape = dict[str, str]
@@ -128,3 +131,34 @@ def _rule_mark(
 
 def _at_file(path: Path, marks: Iterable[_Mark]) -> Iterator[_Location]:
     return ((path, line, shape) for line, shape in marks)
+
+
+def _bound_document(document: dict) -> None:
+    stack = [(document, 0)]
+    while stack:
+        node, depth = stack.pop()
+        if depth > MAX_JSON_DEPTH:
+            raise ValueError
+        if isinstance(node, dict):
+            stack.extend((value, depth + 1) for value in node.values())
+        elif isinstance(node, list):
+            stack.extend((value, depth + 1) for value in node)
+
+
+def _load_json_object(home: Path, relative: Path) -> tuple[dict | None, str | None]:
+    source, _, gap = _read_text(home, relative)
+    if source is None:
+        return None, gap
+    try:
+        document = _parse_json_object(source)
+    except (ValueError, RecursionError):
+        return None, "unreadable"
+    return document, None
+
+
+def _parse_json_object(source: str) -> dict:
+    document = json.loads(source, object_pairs_hook=_unique_map)
+    if not isinstance(document, dict):
+        raise ValueError
+    _bound_document(document)
+    return document

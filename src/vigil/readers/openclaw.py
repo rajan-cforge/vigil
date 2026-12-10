@@ -3,15 +3,11 @@
 from __future__ import annotations
 
 import ipaddress
-import json
 from collections import Counter
 from pathlib import Path
 
-from vigil.readers._common import _SHELL_PROGRAMS
-from vigil.readers._json_stream import MAX_JSON_DEPTH
+from vigil.readers._common import _SHELL_PROGRAMS, _load_json_object
 from vigil.readers._rule_stream import classify_shell_rule_stream
-from vigil.readers.credentials._identifiers import _unique_map
-from vigil.readers.credentials.identifiers import _read_text
 from vigil.readers.rules import compute_widest_configured
 
 _CONFIG = Path(".openclaw/openclaw.json")
@@ -26,32 +22,6 @@ _MISSING = object()
 
 class _BadSetting(ValueError):
     """A selected settings field has the wrong type or an invalid value."""
-
-
-def _bound_document(document: dict) -> None:
-    stack = [(document, 0)]
-    while stack:
-        node, depth = stack.pop()
-        if depth > MAX_JSON_DEPTH:
-            raise _BadSetting
-        if isinstance(node, dict):
-            stack.extend((value, depth + 1) for value in node.values())
-        elif isinstance(node, list):
-            stack.extend((value, depth + 1) for value in node)
-
-
-def _load(home: Path, relative: Path) -> tuple[dict | None, str | None]:
-    source, _, gap = _read_text(home, relative)
-    if source is None:
-        return None, gap
-    try:
-        document = json.loads(source, object_pairs_hook=_unique_map)
-        if not isinstance(document, dict):
-            raise _BadSetting
-        _bound_document(document)
-    except (ValueError, RecursionError):
-        return None, "unreadable"
-    return document, None
 
 
 def _object(value: object) -> dict:
@@ -248,8 +218,8 @@ def _gateway(document: dict) -> dict[str, object]:
 
 def read_openclaw(*, home: Path, gateway_running: bool = False) -> dict[str, dict[str, object]]:
     """Return safe OpenClaw settings answers, using gateway config only for a known running gateway."""
-    config, config_gap = _load(home, _CONFIG)
-    approvals, approval_gap = _load(home, _APPROVALS)
+    config, config_gap = _load_json_object(home, _CONFIG)
+    approvals, approval_gap = _load_json_object(home, _APPROVALS)
     rule_sets, widest = _rules(approvals, approval_gap)
     config_unknown = _unknown(config_gap or "not-looked-at")
     result = {
