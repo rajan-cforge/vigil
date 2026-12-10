@@ -995,3 +995,45 @@ def test_write_scan_carries_a_failed_discovery_to_every_codex_project_answer(
     ):
         answer = line[path[0]][path[1]] if len(path) == 2 else line[path[0]][path[1]][path[2]]
         assert "unreadable" in (answer.get("missing") or [answer.get("reason")]), path
+
+
+# --- Codex's review of #126 at 14e6ef8: discovery gaps reach Cursor; an inaccessible CLI config is not absent.
+@pytest.mark.unhappy
+def test_write_scan_carries_a_failed_discovery_to_cursors_rule_sets(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from vigil import scan
+
+    def broken(*_args: object) -> None:
+        raise OSError("zq")
+
+    monkeypatch.setattr(scan, "discover_claude_projects", broken)
+    _discovery_settled(monkeypatch, {"cursor"})
+    machine = _every_product(tmp_path)
+    del machine["project_dirs"]
+    _cursor_files(machine["roots"].home, {"terminalAllowlist": ["git status"], "mcpAllowlist": ["github"]})
+    lines = _scan(tmp_path, machine)
+    assert lines[0]["item_refused"] == []
+    (cursor,) = [line for line in lines[1:] if line["ai_agent"]["uid"] == "cursor"]
+    answer = cursor["permissions"]["agent"]["rule_sets"]
+    assert "unreadable" in (answer.get("missing") or [answer.get("reason")])
+
+
+@pytest.mark.unhappy
+def test_product_answers_reads_an_inaccessible_cursor_cli_config_as_a_gap(tmp_path: Path) -> None:
+    """A CLI config under a folder that cannot be searched is not absent: the CLI reader runs and keeps the gap."""
+    from vigil.registry import Agent, Tri, TriValue
+    from vigil.scan._readers import product_answers
+
+    machine = _every_product(tmp_path)
+    folder = machine["roots"].home / ".cursor"
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "cli-config.json").write_text("{}", "utf-8")
+    machine["project_dirs"] = []
+    agent = Agent(id="cursor", name="Cursor", known=True, installed=TriValue(Tri.YES))
+    folder.chmod(0o600)
+    try:
+        answers = product_answers(agent, machine, machine["roots"], {})
+    finally:
+        folder.chmod(0o700)
+    assert answers["permissions.agent.sandbox_network"]["strength"] == "unknown"
