@@ -828,3 +828,75 @@ def test_product_answers_declares_gemini_clis_fields_when_the_reader_fails(
         "permissions.agent.widest_in_force",
     ):
         assert answers[field] == unknown, field
+
+
+# --- Codex's review of #123: listing gaps reach the answers they feed; an unreadable OAuth file keeps its gap.
+@pytest.mark.unhappy
+def test_product_answers_keeps_a_gemini_policy_folder_it_could_not_list(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An unlistable policy folder is an unreadable gap on the rules, never an empty policy list."""
+    from vigil.scan import _readers
+
+    real = _readers.os.walk
+
+    def walk(folder: object, *args: object, **kwargs: object) -> object:
+        if Path(str(folder)).name == "policies":
+            kwargs["onerror"](PermissionError("denied"))
+            return iter(())
+        return real(folder, *args, **kwargs)
+
+    monkeypatch.setattr(_readers.os, "walk", walk)
+    settings = tmp_path / "home-zq-machine-marker" / ".gemini" / "settings.json"
+    settings.parent.mkdir(parents=True, exist_ok=True)
+    settings.write_text(json.dumps({"tools": {"allowed": ["run_shell_command(git status)"]}}), "utf-8")
+    _seen, answers = _gemini_call(tmp_path, monkeypatch)
+    for field in ("permissions.agent.rule_sets", "permissions.agent.widest_configured"):
+        assert answers[field]["strength"] != "unknown" and "unreadable" in answers[field]["missing"], field
+
+
+@pytest.mark.unhappy
+def test_listing_reports_a_skipped_link_the_cap_and_a_folder_it_could_not_list(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The listing behind Gemini CLI's paths says what it did not list: links not followed and a capped list are
+    not looked at; a folder that cannot be listed is unreadable (Codex's review of #123)."""
+    from vigil.scan import _readers
+
+    folder = tmp_path / "chats"
+    folder.mkdir()
+    (folder / "a.json").write_text("{}", "utf-8")
+    (tmp_path / "elsewhere.json").write_text("{}", "utf-8")
+    (folder / "linked.json").symlink_to(tmp_path / "elsewhere.json")
+    paths, gaps = _readers._listing(folder, ".json")
+    assert [path.name for path in paths] == ["a.json"] and gaps == {"not-looked-at"}
+    (folder / "b.json").write_text("{}", "utf-8")
+    monkeypatch.setattr(_readers, "FILE_LIST_LIMIT", 1)
+    paths, gaps = _readers._listing(folder, ".json")
+    assert len(paths) == 1 and "not-looked-at" in gaps
+
+    def denied(*_args: object, **kwargs: object) -> object:
+        kwargs["onerror"](PermissionError("denied"))
+        return iter(())
+
+    monkeypatch.setattr(_readers.os, "walk", denied)
+    assert _readers._listing(folder, ".json") == ([], {"unreadable"})
+    assert _readers._listing(tmp_path / "absent", ".json") == ([], set())
+
+
+@pytest.mark.unhappy
+@pytest.mark.parametrize(("gap", "expect_unreadable"), [("unreadable", True), (None, False)])
+def test_credentials_in_reach_keeps_an_unreadable_gemini_oauth_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, gap: str | None, expect_unreadable: bool
+) -> None:
+    """Metadata that cannot be inspected is an unreadable gap; an absent file adds nothing."""
+    from vigil.scan import _readers
+
+    real = _readers._file_metadata
+
+    def metadata(path: Path) -> object:
+        return (None, gap) if path.name == "oauth_creds.json" else real(path)
+
+    monkeypatch.setattr(_readers, "_file_metadata", metadata)
+    answer = _readers.credentials_in_reach(_roots(tmp_path), {})["credentials.in_reach"]
+    assert ("unreadable" in answer.get("missing", [])) is expect_unreadable
