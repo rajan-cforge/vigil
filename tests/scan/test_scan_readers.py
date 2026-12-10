@@ -1109,3 +1109,61 @@ def test_write_scan_carries_a_failed_discovery_to_every_codex_project_answer(
     ):
         answer = line[path[0]][path[1]] if len(path) == 2 else line[path[0]][path[1]][path[2]]
         assert "unreadable" in (answer.get("missing") or [answer.get("reason")]), path
+
+
+# --- Codex's review of #123 at fdf522c: the listing is anchored beneath its root; a parent in the way is never absence
+# and a linked parent is never followed.
+@pytest.mark.unhappy
+def test_listing_reports_a_file_in_place_of_a_parent_folder_as_unreadable(tmp_path: Path) -> None:
+    from vigil.scan import _readers
+
+    (tmp_path / ".gemini").write_text("", "utf-8")
+    assert _readers._listing(tmp_path / ".gemini" / "policies", ".toml", root=tmp_path) == ([], {"unreadable"})
+
+
+@pytest.mark.unhappy
+def test_listing_does_not_follow_a_linked_parent_folder(tmp_path: Path) -> None:
+    from vigil.scan import _readers
+
+    elsewhere = tmp_path / "elsewhere"
+    (elsewhere / "policies").mkdir(parents=True)
+    (elsewhere / "policies" / "outside.toml").write_text("", "utf-8")
+    home = tmp_path / "home"
+    home.mkdir()
+    (home / ".gemini").symlink_to(elsewhere)
+    assert _readers._listing(home / ".gemini" / "policies", ".toml", root=home) == ([], {"not-looked-at"})
+
+
+@pytest.mark.happy
+def test_listing_treats_a_missing_parent_as_absent(tmp_path: Path) -> None:
+    from vigil.scan import _readers
+
+    assert _readers._listing(tmp_path / ".gemini" / "policies", ".toml", root=tmp_path) == ([], set())
+
+
+@pytest.mark.unhappy
+def test_product_answers_reports_a_linked_gemini_folder_as_not_looked_at(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Through the scan: a ~/.gemini that is a link is not followed, so the policy answers are partial."""
+    from vigil.registry import Agent, Tri, TriValue
+    from vigil.scan import _readers
+
+    machine = _every_product(tmp_path)
+    home = machine["roots"].home
+    elsewhere = tmp_path / "elsewhere"
+    (elsewhere / "policies").mkdir(parents=True)
+    (elsewhere / "policies" / "outside.toml").write_text("", "utf-8")
+    (home / ".gemini").rename(tmp_path / "moved-gemini")
+    (home / ".gemini").symlink_to(elsewhere)
+    seen: dict = {}
+    real = _readers.read_gemini_cli
+
+    def capture(**kwargs: object) -> dict:
+        seen.update(kwargs)
+        return real(**kwargs)
+
+    monkeypatch.setattr(_readers, "read_gemini_cli", capture)
+    agent = Agent(id="gemini-cli", name="Gemini CLI", known=True, installed=TriValue(Tri.YES))
+    _readers.product_answers(agent, machine, machine["roots"], {})
+    assert seen["policy_files"] == []
