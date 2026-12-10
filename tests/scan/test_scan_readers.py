@@ -748,3 +748,48 @@ def test_product_answers_declares_openclaws_fields_when_the_reader_fails(
         "permissions.agent.widest_in_force",
     ):
         assert answers[field] == unknown, field
+
+
+# --- #122: every discovered project folder goes to the Codex reader as project_dirs (it keeps the trusted ones);
+# discovery's gaps reach Codex's project answers; discovery runs when only Codex is installed.
+def _codex_scan(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, outside: bool = False) -> tuple[dict, dict]:
+    from vigil.scan import _readers
+
+    seen: dict = {}
+    known = {"value": [], "strength": "exact", "basis": ["settings-file"], "coverage": "complete"}
+
+    def capture(agent: object, **kwargs: object) -> dict:
+        seen.update(kwargs)
+        return {"permissions.agent.rule_sets": dict(known), "permissions.agent.projects": dict(known)}
+
+    monkeypatch.setattr(_readers, "read_codex", capture)
+    _discovery_settled(monkeypatch, {"codex-cli"})
+    machine = _every_product(tmp_path)
+    del machine["project_dirs"]
+    home = machine["roots"].home
+    project = home / "work" / "payments"
+    project.mkdir(parents=True)
+    for folder in [project, *([tmp_path / "elsewhere"] if outside else [])]:
+        name = "".join(c if c.isascii() and c.isalnum() else "-" for c in str(folder))
+        (home / ".claude" / "projects" / name).mkdir(parents=True, exist_ok=True)
+    lines = _scan(tmp_path, machine)
+    codex = [line for line in lines[1:] if line["ai_agent"]["uid"] == "codex-cli"][0]
+    return seen, codex
+
+
+@pytest.mark.happy
+def test_write_scan_passes_every_discovered_project_to_codex(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    seen, _codex = _codex_scan(tmp_path, monkeypatch)
+    assert [path.name for path in seen["project_dirs"]] == ["payments"]
+    assert seen.get("trusted_projects") is None
+
+
+@pytest.mark.unhappy
+def test_write_scan_carries_discovery_gaps_to_codexs_project_answers(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A recorded project outside the home folder is a discovery gap: Codex's project answers are partial with it."""
+    _seen, codex = _codex_scan(tmp_path, monkeypatch, outside=True)
+    for field in ("rule_sets", "projects"):
+        answer = codex["permissions"]["agent"][field]
+        assert answer["coverage"] == "partial" and "cannot-be-known-from-disk" in answer["missing"], field
