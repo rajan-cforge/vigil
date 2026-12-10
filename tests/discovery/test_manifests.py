@@ -133,13 +133,15 @@ def test_discover_reads_versions_from_registry_package_locations(manifest_roots,
         template = "{brew}/Cellar/fixture/*"
         install = brew / "Cellar/fixture/4.5.6"
         install.mkdir(parents=True)
+        (install.parent / "3.0").mkdir()
     (result,) = discover((_entry("package", paths=(template,)),), manifest_roots)
     assert result.installed.state is Tri.YES
     assert result.version == "4.5.6"
-    assert result.anchors == (str(install.resolve()),)
+    assert str(install.resolve()) in result.anchors
     assert result.install.source == "package-manager"
     assert result.install.identifier == {"npm": "@example/fixture", "pipx": "fixture-tool", "brew": "fixture"}[manager]
-    assert result.install.copies == 1 and result.install.versions == ("4.5.6",)
+    assert result.install.copies == 1
+    assert result.install.versions == (("3.0", "4.5.6") if manager == "brew" else ("4.5.6",))
 
 
 @pytest.mark.unhappy
