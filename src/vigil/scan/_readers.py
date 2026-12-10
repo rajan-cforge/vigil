@@ -287,6 +287,36 @@ def _joined_cursor(app: dict[str, object], cli: dict[str, object]) -> dict[str, 
     return joined
 
 
+_CODEX_PROJECT_FIELDS = (
+    "permissions.agent.projects",
+    "permissions.agent.rule_sets",
+    "permissions.agent.widest_configured",
+    "permissions.agent.starting_mode",
+    "permissions.agent.sandbox",
+    "permissions.agent.sandbox_network",
+    "connections.tool_servers",
+    "credentials.in_settings",
+)
+"""Codex answers the reader builds from project layers as well as the user's (Codex's review of #127)."""
+
+
+def _project_gaps_to(answers: dict[str, object], fields: Sequence[str], gaps: object) -> None:
+    """Mark each known answer that reads project folders partial with project discovery's gap reasons. An unknown
+    answer keeps its own reason, except the generic not-looked-at, which an unreadable discovery makes unreadable."""
+    reasons = {gap for gap in gaps if isinstance(gap, str)} if isinstance(gaps, list | tuple) else set()
+    for field in fields:
+        answer = answers.get(field)
+        if not reasons or not isinstance(answer, dict):
+            continue
+        if answer.get("strength") == "unknown":
+            if answer.get("reason") == "not-looked-at" and "unreadable" in reasons:
+                answers[field] = {**answer, "reason": "unreadable"}
+            continue
+        earlier = answer.get("missing") if answer.get("coverage") == "partial" else []
+        missing = sorted({*(earlier if isinstance(earlier, list) else []), *reasons})
+        answers[field] = {**answer, "coverage": "partial", "missing": missing}
+
+
 def product_answers(agent: Agent, machine: Mapping, roots: Roots, readers: dict) -> dict[str, object]:
     """The answers of every reader for one installed product other than Claude Code's rules."""
     home, now = roots.home, machine.get("now")
@@ -329,6 +359,7 @@ def product_answers(agent: Agent, machine: Mapping, roots: Roots, readers: dict)
         paths = {key: path if isinstance(path, Path) else None for key, path in paths.items()}
         sessions, session_missing = _codex_sessions(home)
         # Only folders the caller knows Codex trusts (claims X6): with none given, projects stay not looked at.
+        discovered = machine.get("project_dirs")
         trusted = machine.get("codex_trusted_projects")
         projects = (
             [Path(folder) / ".codex" / "config.toml" for folder in trusted] if isinstance(trusted, list) else None
@@ -340,11 +371,14 @@ def product_answers(agent: Agent, machine: Mapping, roots: Roots, readers: dict)
             managed=paths["requirements"],
             legacy_managed=paths["legacy_managed"],
             trusted_projects=projects,
+            # Every discovered folder; the reader keeps those the user config marks trusted (#122).
+            project_dirs=discovered if isinstance(discovered, list) and projects is None else None,
             sessions=sessions,
             observed_at=observed,
             session_missing=session_missing,
         )
         answers = _call(readers, "agent-settings", _CODEX_FIELDS, codex)
+        _project_gaps_to(answers, _CODEX_PROJECT_FIELDS, machine.get("project_gaps"))
         # The install-wide answer from Codex's own mode (X20, FX10) and rules (X17).
         answers["permissions.agent.widest_in_force"] = install_widest_in_force(
             answers.get("permissions.agent.rule_sets"),

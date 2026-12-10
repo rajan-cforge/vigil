@@ -47,7 +47,7 @@ _SETTINGS_FIELDS = (
     "permissions.agent.widest_configured",
     "permissions.agent.widest_in_force",
 )
-_PROJECT_READERS = frozenset({"claude-code", "cursor"})
+_PROJECT_READERS = frozenset({"claude-code", "codex-cli", "chatgpt-desktop", "cursor"})
 _PROJECT_FIELDS = ("permissions.agent.projects", *_SETTINGS_FIELDS, "permissions.agent.sandbox")
 """Claude Code answers that read project folders, so a project discovery missed leaves them partial."""
 ACTIVITY_WINDOW_DAYS = 7
@@ -250,10 +250,10 @@ def write_scan(
     found: dict[str, dict[str, object]] = {agent.id: {} for agent in installed}
     for uid, answers in _run_states(machine, installed, readers).items():
         found[uid].update(answers)
-    # Project folders feed Claude Code's and Cursor's readers (Codex's review of #126), so discovery runs for either.
+    # Project folders feed Claude Code's, Codex's (#122) and Cursor's readers, so discovery runs when any is installed.
     wanted = bool(_PROJECT_READERS & set(found))
     project_dirs, project_gaps = _projects(machine, roots, readers) if wanted else (None, ())
-    machine = {**machine, "project_dirs": project_dirs}
+    machine = {**machine, "project_dirs": project_dirs, "project_gaps": project_gaps}
     if "claude-code" in found:
         version = next(agent.version for agent in installed if agent.id == "claude-code")
         found["claude-code"].update(_settings(machine, roots, readers, version))

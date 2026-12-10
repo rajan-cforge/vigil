@@ -502,6 +502,7 @@ def test_product_answers_passes_the_trusted_project_configs_the_caller_knows(tmp
     from vigil.scan._readers import product_answers
 
     machine = _every_product(tmp_path)
+    del machine["project_dirs"]  # no discovery either: projects are not looked at
     agent = Agent(id="codex-cli", name="Codex CLI", known=True, installed=TriValue(Tri.YES))
     absent = product_answers(agent, machine, machine["roots"], {})
     assert absent["permissions.agent.projects"] == {"value": None, "strength": "unknown", "reason": "not-looked-at"}
@@ -915,3 +916,82 @@ def test_sandbox_of_keeps_both_sides_gaps(tmp_path: Path) -> None:
     cli["missing"] = ["unreadable"]
     assert _sandbox_of(app | {"missing": ["not-looked-at"]}, cli)["missing"] == ["not-looked-at", "unreadable"]
     assert _sandbox_of({**app, "coverage": "complete"}, cli | {"value": "off"})["missing"] == ["unreadable"]
+
+
+# --- #122: every discovered project folder goes to the Codex reader as project_dirs (it keeps the trusted ones);
+# discovery's gaps reach Codex's project answers; discovery runs when only Codex is installed.
+def _codex_scan(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, outside: bool = False) -> tuple[dict, dict]:
+    from vigil.scan import _readers
+
+    seen: dict = {}
+    known = {"value": [], "strength": "exact", "basis": ["settings-file"], "coverage": "complete"}
+
+    def capture(agent: object, **kwargs: object) -> dict:
+        seen.update(kwargs)
+        return {"permissions.agent.rule_sets": dict(known), "permissions.agent.projects": dict(known)}
+
+    monkeypatch.setattr(_readers, "read_codex", capture)
+    _discovery_settled(monkeypatch, {"codex-cli"})
+    machine = _every_product(tmp_path)
+    del machine["project_dirs"]
+    home = machine["roots"].home
+    project = home / "work" / "payments"
+    project.mkdir(parents=True)
+    for folder in [project, *([tmp_path / "elsewhere"] if outside else [])]:
+        name = "".join(c if c.isascii() and c.isalnum() else "-" for c in str(folder))
+        (home / ".claude" / "projects" / name).mkdir(parents=True, exist_ok=True)
+    lines = _scan(tmp_path, machine)
+    codex = [line for line in lines[1:] if line["ai_agent"]["uid"] == "codex-cli"][0]
+    return seen, codex
+
+
+@pytest.mark.happy
+def test_write_scan_passes_every_discovered_project_to_codex(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    seen, _codex = _codex_scan(tmp_path, monkeypatch)
+    assert [path.name for path in seen["project_dirs"]] == ["payments"]
+    assert seen.get("trusted_projects") is None
+
+
+@pytest.mark.unhappy
+def test_write_scan_carries_discovery_gaps_to_codexs_project_answers(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A recorded project outside the home folder is a discovery gap: Codex's project answers are partial with it."""
+    _seen, codex = _codex_scan(tmp_path, monkeypatch, outside=True)
+    for field in ("rule_sets", "projects"):
+        answer = codex["permissions"]["agent"][field]
+        assert answer["coverage"] == "partial" and "cannot-be-known-from-disk" in answer["missing"], field
+
+
+# --- Codex's review of #127 at c601b29: discovery's gaps reach every Codex answer that reads project layers.
+@pytest.mark.unhappy
+@pytest.mark.parametrize("uid", ["codex-cli", "chatgpt-desktop"])
+def test_write_scan_carries_a_failed_discovery_to_every_codex_project_answer(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, uid: str
+) -> None:
+    """The real reader, through the writer: an unreadable discovery reaches the mode, sandbox, network, servers and
+    settings credentials; known answers are partial with it, unknown ones say unreadable."""
+    from vigil import scan
+
+    def broken(*_args: object) -> None:
+        raise OSError("zq")
+
+    monkeypatch.setattr(scan, "discover_claude_projects", broken)
+    _discovery_settled(monkeypatch, {"codex-cli", "chatgpt-desktop"})
+    machine = _every_product(tmp_path)
+    del machine["project_dirs"]
+    (machine["roots"].home / ".codex" / "config.toml").write_text(
+        'approval_policy = "on-request"\nsandbox_mode = "workspace-write"\n', encoding="utf-8"
+    )
+    lines = _scan(tmp_path, machine)
+    assert lines[0]["item_refused"] == []
+    (line,) = [line for line in lines[1:] if line["ai_agent"]["uid"] == uid]
+    for path in (
+        ("permissions", "agent", "starting_mode"),
+        ("permissions", "agent", "sandbox"),
+        ("permissions", "agent", "sandbox_network"),
+        ("connections", "tool_servers"),
+        ("credentials", "in_settings"),
+    ):
+        answer = line[path[0]][path[1]] if len(path) == 2 else line[path[0]][path[1]][path[2]]
+        assert "unreadable" in (answer.get("missing") or [answer.get("reason")]), path
