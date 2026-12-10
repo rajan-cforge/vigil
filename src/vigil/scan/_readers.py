@@ -213,6 +213,32 @@ def _codex_sessions(home: Path) -> tuple[list[Path] | None, list[str]]:
     return (found if listed else None), sorted(missing)
 
 
+def _listing(folder: Path, suffix: str) -> tuple[list[Path], set[str]]:
+    """Regular files under a folder whose names end with suffix, and what the listing could not cover: a link it did
+    not follow or a list cut at the cap is not-looked-at; a folder it could not list is unreadable. An absent folder
+    is an empty list with no gap; a file in its place is unreadable (Codex's reviews of #123)."""
+    found: list[Path] = []
+    gaps: set[str] = set()
+    if folder.is_symlink():
+        return [], {"not-looked-at"}
+    if not folder.is_dir():
+        return [], {"unreadable"} if os.path.lexists(folder) else set()
+    try:
+        for parent, folders, names in os.walk(folder, onerror=_raise):
+            linked = [name for name in folders if Path(parent, name).is_symlink()]
+            folders[:] = [name for name in folders if name not in linked]
+            files = [Path(parent, name) for name in names if name.endswith(suffix)]
+            if linked or any(path.is_symlink() for path in files):
+                gaps.add("not-looked-at")
+            found += [path for path in files if not path.is_symlink()]
+            if len(found) >= FILE_LIST_LIMIT:
+                gaps.add("not-looked-at")
+                break
+    except OSError:
+        return [], {"unreadable"}
+    return sorted(path for path in found[:FILE_LIST_LIMIT] if path.is_file()), gaps
+
+
 def product_answers(agent: Agent, machine: Mapping, roots: Roots, readers: dict) -> dict[str, object]:
     """The answers of every reader for one installed product other than Claude Code's rules."""
     home, now = roots.home, machine.get("now")
@@ -289,9 +315,19 @@ def product_answers(agent: Agent, machine: Mapping, roots: Roots, readers: dict)
         return claw
     if agent.id == "claude-desktop":
         app = default_claude_desktop_dir(home)
-        listed = _files(app / "claude-code-sessions", ".json")
-        sessions = None if listed is None else [path for path in listed if path.name.startswith("local_")]
-        desktop = _call(readers, "agent-settings", _DESKTOP_FIELDS, lambda: read_claude_desktop(app, sessions=sessions))
+        # Both observed session trees (OBS-D12), each listing's gaps carried to the session answers (Codex's review).
+        sessions: list[Path] = []
+        listing_gaps: set[str] = set()
+        for tree in ("claude-code-sessions", "local-agent-mode-sessions"):
+            listed, gaps = _listing(app / tree, ".json")
+            sessions += [path for path in listed if path.name.startswith("local_")]
+            listing_gaps |= gaps
+        desktop = _call(
+            readers,
+            "agent-settings",
+            _DESKTOP_FIELDS,
+            lambda: read_claude_desktop(app, sessions=sorted(sessions), session_gaps=listing_gaps),
+        )
         # Its mode is one install-wide setting (OBS-D11); no rule set is read, so only auto or bypass decides.
         desktop["permissions.agent.widest_in_force"] = install_widest_in_force(
             _unknown("no-reader"),

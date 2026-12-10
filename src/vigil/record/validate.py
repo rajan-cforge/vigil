@@ -281,7 +281,24 @@ def _answer(path: str, answer: dict) -> list[str]:
         problems.append(f"{path}: partial coverage, and only partial coverage, lists what is missing")
     if isinstance(value, list):
         problems.extend(_parts(path, answer["strength"], value))
+    if value is not None and path in _SHAPED_ANSWERS:
+        problems.extend(_shaped(path, value, *_SHAPED_ANSWERS[path]))
     return problems
+
+
+_SHAPED_ANSWERS = {
+    "connections.remote_folders": (False, frozenset({"pinned", "granted"})),
+    "exposure.configured": (True, frozenset({"port", "bound"})),
+}
+"""Answers whose value has a documented container (a list of entries or one map) and exactly these keys, each
+present (Codex's review of #125)."""
+
+
+def _shaped(path: str, value: object, listed: bool, keys: frozenset[str]) -> list[str]:
+    entries = value if listed and isinstance(value, list) else [value] if not listed else None
+    if entries is None or not all(isinstance(entry, dict) and set(entry) == keys for entry in entries):
+        return [f"{path}: not of the documented shape, {'a list of ' if listed else ''}{{{', '.join(sorted(keys))}}}"]
+    return []
 
 
 def _parts(path: str, whole: object, entries: list) -> list[str]:
