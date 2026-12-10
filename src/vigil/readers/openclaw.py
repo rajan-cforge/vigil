@@ -144,7 +144,7 @@ def _remote(document: dict) -> dict[str, object]:
         if "dmPolicy" in telegram:
             entry["dm_policy"] = _choice(telegram["dmPolicy"], _DM)
         if "groupPolicy" in telegram:
-            _choice(telegram["groupPolicy"], _GROUP)
+            entry["group_policy"] = _choice(telegram["groupPolicy"], _GROUP)
         if "allowFrom" in telegram:
             senders = telegram["allowFrom"]
             if not isinstance(senders, list) or any(type(sender) not in (str, int) for sender in senders):
@@ -216,6 +216,37 @@ def _gateway(document: dict) -> dict[str, object]:
         return _unknown("unreadable")
 
 
+def _configured(document: dict) -> dict[str, object]:
+    """The gateway listener the settings configure, port and scope (owner, 2026-12-09), running or not."""
+    try:
+        gateway = _section(document, "gateway")
+        port = gateway.get("port", _MISSING)
+        bound = _gateway_scope(gateway)
+        if port is _MISSING or bound is None:
+            return _unknown("not-looked-at")
+        if type(port) is not int or not 1 <= port <= 65535:
+            raise _BadSetting
+        return {
+            "value": [{"port": port, "bound": bound}],
+            "strength": "likely",
+            "basis": ["settings-file"],
+            "coverage": "complete",
+        }
+    except ValueError:
+        return _unknown("unreadable")
+
+
+def _gateway_auth(document: dict) -> dict[str, object]:
+    """gateway.auth.mode (owner, 2026-12-09): none, token, password or trusted-proxy; absent is not documented."""
+    try:
+        auth = _section(_section(document, "gateway"), "auth")
+        if "mode" not in auth:
+            return _unknown("cannot-be-known-from-disk")
+        return {"value": _choice(auth["mode"], _AUTH), "strength": "likely", "basis": ["settings-file"]}
+    except ValueError:
+        return _unknown("unreadable")
+
+
 def read_openclaw(*, home: Path, gateway_running: bool = False) -> dict[str, dict[str, object]]:
     """Return safe OpenClaw settings answers, using gateway config only for a known running gateway."""
     config, config_gap = _load_json_object(home, _CONFIG)
@@ -227,6 +258,8 @@ def read_openclaw(*, home: Path, gateway_running: bool = False) -> dict[str, dic
         "permissions.agent.rule_sets": rule_sets,
         "permissions.agent.widest_configured": widest,
         "connections.remote_control": _remote(config) if config is not None else dict(config_unknown),
+        "exposure.configured": _configured(config) if config is not None else dict(config_unknown),
+        "exposure.gateway_auth": _gateway_auth(config) if config is not None else dict(config_unknown),
         "credentials.in_settings": _credential_counts(config, approvals, {g for g in (config_gap, approval_gap) if g}),
     }
     if gateway_running:

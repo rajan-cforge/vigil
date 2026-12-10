@@ -102,6 +102,7 @@ _IN_REACH = "credentials.in_reach"
 _IN_SETTINGS = "credentials.in_settings"
 _OPENCLAW_FIELDS = ("permissions.agent.sandbox", "permissions.agent.rule_sets", "permissions.agent.widest_configured")
 _OPENCLAW_FIELDS += ("connections.remote_control", "credentials.in_settings")
+_OPENCLAW_FIELDS += ("exposure.configured", "exposure.gateway_auth")
 _GEMINI_FIELDS = ("activity.active_days", "activity.tool_uses", "connections.hooks", "connections.plugins")
 _GEMINI_FIELDS += ("connections.tool_servers", "credentials.in_settings", "permissions.agent.bypass_available")
 _GEMINI_FIELDS += ("permissions.agent.rule_sets", "permissions.agent.sandbox", "permissions.agent.starting_mode")
@@ -109,6 +110,8 @@ _GEMINI_FIELDS += ("permissions.agent.widest_configured", "run.ever_used", "run.
 _OAUTH_FILE = Path(".gemini/oauth_creds.json")
 _DESKTOP_FIELDS = ("connections.tool_servers", "credentials.in_settings", "permissions.agent.bypass_available")
 _DESKTOP_FIELDS += ("connections.remote_relay", "connections.account_connectors", "permissions.agent.starting_mode")
+_DESKTOP_FIELDS += ("permissions.agent.browser_mode", "permissions.agent.network_domains", "connections.browser_tools")
+_DESKTOP_FIELDS += ("connections.scheduled_tasks", "connections.remote_folders")
 _AG_CONN_FIELDS = ("connections.tool_servers", "connections.hooks", "connections.plugins", _IN_SETTINGS)
 _CRED = "credentials-in-reach"
 _ORDER = ("verified", "exact", "likely", "unknown")
@@ -593,9 +596,19 @@ def product_answers(agent: Agent, machine: Mapping, roots: Roots, readers: dict)
         return claw
     if agent.id == "claude-desktop":
         app = default_claude_desktop_dir(home)
-        listed = _files(app / "claude-code-sessions", ".json")
-        sessions = None if listed is None else [path for path in listed if path.name.startswith("local_")]
-        desktop = _call(readers, "agent-settings", _DESKTOP_FIELDS, lambda: read_claude_desktop(app, sessions=sessions))
+        # Both observed session trees (OBS-D12), each listing's gaps carried to the session answers (Codex's review).
+        sessions: list[Path] = []
+        listing_gaps: set[str] = set()
+        for tree in ("claude-code-sessions", "local-agent-mode-sessions"):
+            listed, gaps = _listing(app / tree, ".json", home)
+            sessions += [path for path in listed if path.name.startswith("local_")]
+            listing_gaps |= gaps
+        desktop = _call(
+            readers,
+            "agent-settings",
+            _DESKTOP_FIELDS,
+            lambda: read_claude_desktop(app, sessions=sorted(sessions), session_gaps=listing_gaps),
+        )
         # Its mode is one install-wide setting (OBS-D11); no rule set is read, so only auto or bypass decides.
         desktop["permissions.agent.widest_in_force"] = install_widest_in_force(
             _unknown("no-reader"),

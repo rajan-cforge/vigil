@@ -522,6 +522,7 @@ the reader knows, is a defect in the writer and is an invalid value. The four co
 | `launch_flags` | `bypass`, `allow-bypass`, `permission-mode`, `resume`, `settings`, `plugin-dir`, `mcp-config`, `other` |
 | `permissions.agent.sandbox` | `off`, `on`, `some-sessions`, `read-only`, `workspace-write`, `full-access`, `other` |
 | `permissions.agent.sandbox_network` | `allowed`, `blocked` |
+| `permissions.agent.browser_mode` | `manual`, `auto`, `skip-approvals` (every approval skipped), `other` |
 | `permissions.os.sandboxed` | `yes`, `no`, `partly` |
 | rule group membership | See "Rule groups". `narrow`: a shell rule that names a program from one of the group lists but not in wide form. `ungrouped`: every other allow rule |
 | `declared_capabilities` | `apple-events`, `accessibility`, `screen-capture`, `camera`, `microphone`, `bluetooth`, `usb`, `location`, `photos`, `contacts`, `calendars`, `desktop-folder`, `documents-folder`, `downloads-folder`, `full-disk-access`, `other` |
@@ -546,8 +547,10 @@ the reader knows, is a defect in the writer and is an invalid value. The four co
 | `privacy_grants[].service` | The `declared_capabilities` values, plus `input-monitoring`, `removable-volumes`, `network-volumes`, `other-apps-data` |
 | `privacy_grants[].decision` | `allowed`, `denied`, `limited`, `session`, `other` |
 | `remote_control.dm_policy` | `pairing` (a new sender must be approved), `allowlist` (listed senders only), `open` (anyone), `disabled`, `other` |
+| `remote_control.group_policy` | `allowlist`, `open` (anyone in a group may message it), `disabled`, `other` |
 | `remote_control.channel` | `telegram`, `slack`, `discord`, `whatsapp`, `signal`, `email`, `web-relay`, `other` |
 | `exposure.bound` | `every-interface` (any address), `network-address` (one address other machines can reach), `this-machine-only` |
+| `exposure.gateway_auth` | `none`, `token`, `password`, `trusted-proxy` |
 | tool-use kind | `shell`, `file-read`, `file-write`, `file-edit`, `web-fetch`, `web-search`, `tool-server-call`, `subagent`, `other` |
 | `flags` | `serves-models`, `reads-other-agents-credentials`, `listens-and-reads-screen`, `runs-agents-in-containers` |
 | `scan_coverage.readers` state | `ran`, `skipped`, `failed` |
@@ -775,7 +778,7 @@ Each entry is an answer object unless marked "plain".
 | `run` | `running`; `process_count`; `descendants`; `as_background_service`; `open_connections` (count, now); `last_active_at` (UTC, to the second); `last_opened_on`; `ever_used`; `instances` |
 | `run.instances[]` | `instance_uid`, `version`, `started_on`, `project`, `rule_sets` (all plain); `launched_from`; `launch_flags`; `starting_mode` with `determined_by`; `dropped_in_starting_mode` (`{low, high}`, the range of allow rules the starting mode sets aside); `widest_in_force` |
 | `permissions.os` | `sandboxed`, which when `partly` also carries `components`, a map `{sandboxed, total}`; `declared_capabilities`; `privacy_grants` (list of `{service, decision}`, or `unknown`) |
-| `permissions.agent` | `managed_settings`; `sandbox`; `sandbox_network` (whether commands in the agent's sandbox can reach the network: Codex's `sandbox_workspace_write.network_access`, claims X5; reviewer, 2026-12-06); `bypass_available`; `bypass_previously_accepted`; `shared_settings_with` (registry ids); `trusted_projects` (count); `undocumented_settings` (count of keys no vendor page documents); `projects` (`{known, read}` with coverage); `rule_sets`; `widest_configured`; `widest_in_force` (install-wide, see "Rule groups"); `starting_mode` (see below) |
+| `permissions.agent` | `managed_settings`; `sandbox`; `browser_mode` (the widest browser permission mode seen in the agent's sessions; owner, 2026-12-09); `network_domains` (the most network domains any one session allows, a count); `sandbox_network` (whether commands in the agent's sandbox can reach the network: Codex's `sandbox_workspace_write.network_access`, claims X5; reviewer, 2026-12-06); `bypass_available`; `bypass_previously_accepted`; `shared_settings_with` (registry ids); `trusted_projects` (count); `undocumented_settings` (count of keys no vendor page documents); `projects` (`{known, read}` with coverage); `rule_sets`; `widest_configured`; `widest_in_force` (install-wide, see "Rule groups"); `starting_mode` (see below) |
 | `permissions.agent.starting_mode` | The mode for the install as a whole. Written only when the agent has no per-session processes the scan can list, so its mode is one setting: a browser extension, a built-in feature, an app with a single mode switch. When `run.instances` has entries, each carries its own `starting_mode` and this field is absent. Same vocabulary and `determined_by` |
 | `permissions.agent.rule_sets[]` | `scope`; `project` (the project's path, absent for user and managed); `allow`, `ask`, `deny` (counts); `groups` (group → count); `default_mode`; `rule_shapes` (left out with `--omit rule-shapes`) |
 | `permissions.browser` | For a browser extension or an agent built into a browser: `site_access`; `withheld` (count of sites the user has withheld); `powers` (list); `profiles` (`{enabled, total}`; `enabled` is left out, and coverage is `partial`, where the browser does not record it) |
@@ -787,10 +790,14 @@ Each entry is an answer object unless marked "plain".
 | `connections.plugins` | Answer whose value is `{count, known_marketplace, provides}`; `provides` is `{skills, subagents, commands, tool_servers, hooks}`. Counts only |
 | `connections.native_hosts[]` | On a browser extension's record only: `{peer` (registry id of the agent the link leads to)`, signature}`, where `signature` is that of the native-messaging host executable the browser starts, which may be a small helper and not the agent's main program. The program's own record says `browser_link` |
 | `connections.browser_link` | On the record of a program a browser extension can message: whether that native-messaging link is registered |
-| `connections.remote_control[]` | `{channel, enabled, dm_policy, allowed_senders` (count)`, pending_requests` (count)`, credential_present}` |
+| `connections.remote_control[]` | `{channel, enabled, dm_policy, group_policy, allowed_senders` (count)`, pending_requests` (count)`, credential_present}` |
 | `connections.remote_relay` | Whether the vendor documents a cloud relay for this agent |
+| `connections.browser_tools`, `connections.scheduled_tasks` | Yes/no answers (owner, 2026-12-09): whether the agent's browser tools, and its scheduled tasks, are switched on |
+| `connections.remote_folders` | `{pinned, granted}`: counts of folders pinned for remote control and folders granted to remote chats (owner, 2026-12-09). Counts only, never names |
 | `connections.account_connectors` | Usually `unknown`, `held-in-vendor-account` |
 | `exposure.listening[]` | `{port, bound, owner}` |
+| `exposure.configured[]` | `{port, bound}`: listeners the agent's settings configure, whether or not one is running (owner, 2026-12-09) |
+| `exposure.gateway_auth` | How the agent's gateway authenticates a connection (owner, 2026-12-09) |
 | `flags` | As on the AI-enabled app record: registry facts, usually an empty list for an agent |
 | `activity` | `window_days` (plain); `active_days`; `tool_uses` (kind → count). The window is always 7 days: the seven UTC dates ending with the date of `observed_at`, that date included. `credentials.used` and its `window_days` use the same window |
 

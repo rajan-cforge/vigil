@@ -1169,7 +1169,62 @@ def test_product_answers_reports_a_linked_gemini_folder_as_not_looked_at(
     assert seen["policy_files"] == []
 
 
-# --- Cursor CLI (#124, Codex's reviews of #126): joined to Cursor's answers, never lowering a rank.
+# --- Codex's reviews of #125: both Claude Desktop session trees, a cut list, and a tree that cannot be probed.
+@pytest.mark.unhappy
+def test_product_answers_reads_claude_desktops_local_agent_mode_sessions_too(tmp_path: Path) -> None:
+    """Codex's review of #125 (OBS-D12): a wider mode found only in the local-agent-mode tree decides."""
+    from vigil.registry import Agent, Tri, TriValue
+    from vigil.scan._readers import product_answers
+
+    machine = _every_product(tmp_path)
+    app = machine["roots"].home / "Library" / "Application Support" / "Claude"
+    for tree, mode in (("claude-code-sessions", "acceptEdits"), ("local-agent-mode-sessions", "bypassPermissions")):
+        folder = app / tree / "account" / "org"
+        folder.mkdir(parents=True)
+        (folder / "local_a.json").write_text(json.dumps({"permissionMode": mode}), "utf-8")
+    agent = Agent(id="claude-desktop", name="Claude Desktop", known=True, installed=TriValue(Tri.YES))
+    answers = product_answers(agent, machine, machine["roots"], {})
+    assert answers["permissions.agent.starting_mode"]["value"] == "bypass"
+
+
+@pytest.mark.unhappy
+def test_product_answers_carries_a_claude_desktop_session_list_cut_at_its_cap(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from vigil.scan import _readers
+
+    monkeypatch.setattr(_readers, "FILE_LIST_LIMIT", 1)
+    answers = _desktop(tmp_path, "auto")  # local_a.json and other.json: the list is cut at one
+    assert "not-looked-at" in answers["permissions.agent.starting_mode"]["missing"]
+
+
+@pytest.mark.unhappy
+def test_product_answers_keeps_one_claude_desktop_tree_when_the_other_cannot_be_probed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from vigil.registry import Agent, Tri, TriValue
+    from vigil.scan import _readers
+
+    machine = _every_product(tmp_path)
+    app = machine["roots"].home / "Library" / "Application Support" / "Claude"
+    for tree, mode in (("claude-code-sessions", "acceptEdits"), ("local-agent-mode-sessions", "bypassPermissions")):
+        folder = app / tree / "account" / "org"
+        folder.mkdir(parents=True)
+        (folder / "local_a.json").write_text(json.dumps({"permissionMode": mode}), "utf-8")
+    real = _readers.os.lstat
+
+    def lstat(path: object, *args: object, **kwargs: object) -> object:
+        if Path(str(path)).name == "claude-code-sessions":
+            raise PermissionError("denied")
+        return real(path, *args, **kwargs)
+
+    monkeypatch.setattr(_readers.os, "lstat", lstat)
+    agent = Agent(id="claude-desktop", name="Claude Desktop", known=True, installed=TriValue(Tri.YES))
+    answer = _readers.product_answers(agent, machine, machine["roots"], {})["permissions.agent.starting_mode"]
+    assert answer["value"] == "bypass" and "unreadable" in answer["missing"]
+
+
+# --- Cursor CLI (#124; Codex's reviews of #126): joined to Cursor's answers, never lowering a rank.
 def _cursor(tmp_path: Path, cli: dict | None) -> dict:
     from vigil.registry import Agent, Tri, TriValue
     from vigil.scan._readers import product_answers
@@ -1375,8 +1430,6 @@ def test_product_answers_reads_an_inaccessible_cursor_cli_config_as_a_gap(tmp_pa
     assert answers["permissions.agent.sandbox_network"]["strength"] == "unknown"
 
 
-# --- Codex's review of #126 at 005ab65: an unreadable discovery reaches every unknown project-built Cursor answer and
-# the written headline.
 @pytest.mark.unhappy
 def test_write_scan_carries_a_failed_discovery_to_cursors_unknown_answers_and_headline(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
