@@ -10,6 +10,7 @@ are capped.
 from __future__ import annotations
 
 import os
+import stat
 from collections.abc import Callable, Mapping, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
@@ -226,28 +227,48 @@ def _codex_sessions(home: Path) -> tuple[list[Path] | None, list[str]]:
 
 def _listing(folder: Path, suffix: str) -> tuple[list[Path], set[str]]:
     """Regular files under a folder whose names end with suffix, and what the listing could not cover: a link it did
-    not follow or a list cut at the cap is not-looked-at; a folder it could not list is unreadable. An absent folder
-    is an empty list with no gap; a file in its place is unreadable (Codex's reviews of #123)."""
+    not follow or a list cut at the cap is not-looked-at; a folder it could not probe or list, a file in its place, or
+    a file it could not probe is unreadable. An absent folder is an empty list with no gap (Codex's reviews of #123).
+    No probe failure leaves this function."""
     found: list[Path] = []
     gaps: set[str] = set()
-    if folder.is_symlink():
+    try:
+        mode = os.lstat(folder).st_mode
+    except (FileNotFoundError, NotADirectoryError):
+        return [], set()
+    except OSError:
+        return [], {"unreadable"}
+    if stat.S_ISLNK(mode):
         return [], {"not-looked-at"}
-    if not folder.is_dir():
-        return [], {"unreadable"} if os.path.lexists(folder) else set()
+    if not stat.S_ISDIR(mode):
+        return [], {"unreadable"}
     try:
         for parent, folders, names in os.walk(folder, onerror=_raise):
-            linked = [name for name in folders if Path(parent, name).is_symlink()]
+            kinds = {name: _kind(Path(parent, name), gaps) for name in (*folders, *names)}
+            linked = [name for name in folders if kinds[name] != "folder"]
             folders[:] = [name for name in folders if name not in linked]
             files = [Path(parent, name) for name in names if name.endswith(suffix)]
-            if linked or any(path.is_symlink() for path in files):
+            if linked or any(kinds[path.name] == "link" for path in files):
                 gaps.add("not-looked-at")
-            found += [path for path in files if not path.is_symlink()]
+            found += [path for path in files if kinds[path.name] == "file"]
             if len(found) >= FILE_LIST_LIMIT:
                 gaps.add("not-looked-at")
                 break
     except OSError:
         return [], {"unreadable"}
-    return sorted(path for path in found[:FILE_LIST_LIMIT] if path.is_file()), gaps
+    return sorted(found[:FILE_LIST_LIMIT]), gaps
+
+
+def _kind(path: Path, gaps: set[str]) -> str:
+    """folder, file, link or other, without following links; a probe failure is an unreadable gap."""
+    try:
+        mode = os.lstat(path).st_mode
+    except OSError:
+        gaps.add("unreadable")
+        return "other"
+    if stat.S_ISLNK(mode):
+        return "link"
+    return "folder" if stat.S_ISDIR(mode) else "file" if stat.S_ISREG(mode) else "other"
 
 
 def _with_gaps(answers: dict[str, object], fields: Sequence[str], gaps: set[str]) -> None:
@@ -271,7 +292,7 @@ def _with_gaps(answers: dict[str, object], fields: Sequence[str], gaps: set[str]
 
 _GEMINI_FED = {
     "policies": ("permissions.agent.rule_sets", "permissions.agent.widest_configured"),
-    "extensions": ("connections.tool_servers", "connections.hooks", "connections.plugins"),
+    "extensions": ("connections.tool_servers", "connections.hooks", "connections.plugins", "credentials.in_settings"),
     "chats": ("activity.active_days", "activity.tool_uses", "run.last_active_at", "run.ever_used"),
 }
 """Which answers each Gemini CLI listing feeds, so its gaps are carried there."""
