@@ -229,6 +229,27 @@ def _ports(item: Mapping, agent: str) -> list[dict]:
     return rows
 
 
+def _gateway_and_channels(item: Mapping, agent: str) -> list[dict]:
+    """Owner's ruling 2026-12-09: a gateway with no authentication on a listener other machines can reach is
+    Critical; a remote-control channel whose group policy is open is High."""
+    rows: list[dict] = []
+    auth = model._dig(item, "exposure.gateway_auth")
+    listeners = [
+        entry
+        for field in ("exposure.configured", "exposure.listening")
+        for entry in _entries(model._dig(model._dig(item, field), "value"))
+    ]
+    if model._dig(auth, "value") == "none" and any(_is(entry.get("bound"), _OPEN) for entry in listeners):
+        so_what = "Anyone who can reach this machine can drive the agent's gateway: it asks for no credential."
+        title = "Its gateway accepts connections from the network without authentication"
+        rows.append(_finding("critical", agent, title, so_what, auth, model._dig(item, "exposure.configured")))
+    channels = model._dig(item, "connections.remote_control")
+    if any(entry.get("group_policy") == "open" for entry in _entries(model._dig(channels, "value"))):
+        so_what = "Anyone in a group the bot is in can message the agent and give it instructions."
+        rows.append(_finding("high", agent, "A remote-control channel's group policy is open", so_what, channels))
+    return rows
+
+
 def machine_findings(items: Sequence[Mapping]) -> list[dict]:
     """Return the findings for one machine's item records, in rank order, every value text."""
     found: list[dict] = []
@@ -236,7 +257,7 @@ def machine_findings(items: Sequence[Mapping]) -> list[dict]:
         if not isinstance(item, Mapping):
             continue
         agent = model._text(model._dig(item, "ai_agent.name"))
-        found += _ports(item, agent)
+        found += _ports(item, agent) + _gateway_and_channels(item, agent)
         if item.get("record_type") == "ai_app":
             continue
         in_force = model._in_force(item)
