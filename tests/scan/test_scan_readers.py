@@ -502,6 +502,7 @@ def test_product_answers_passes_the_trusted_project_configs_the_caller_knows(tmp
     from vigil.scan._readers import product_answers
 
     machine = _every_product(tmp_path)
+    del machine["project_dirs"]  # no discovery either: projects are not looked at
     agent = Agent(id="codex-cli", name="Codex CLI", known=True, installed=TriValue(Tri.YES))
     absent = product_answers(agent, machine, machine["roots"], {})
     assert absent["permissions.agent.projects"] == {"value": None, "strength": "unknown", "reason": "not-looked-at"}
