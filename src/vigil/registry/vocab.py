@@ -16,6 +16,7 @@ REASONS = (
     "cannot-be-known-from-disk",
     "no-independent-source",
     "shared-with-another-agent",
+    "not-set",
 )
 """Why an answer is unknown: the record format's reason vocabulary, in its order."""
 

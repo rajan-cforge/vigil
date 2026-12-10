@@ -501,7 +501,7 @@ the reader knows, is a defect in the writer and is an invalid value. The four co
 | `rule_shapes[].list` | `allow`, `ask`, `deny` |
 | `rule_shapes[].tool` | `shell` for a shell-command rule; `tool-server`; `file` for a file-tool rule; `web`; `subagent`; `other` |
 | reader `reason` in `scan_coverage.readers` | The `reason` values |
-| `reason` | `not-looked-at-needs-consent`, `not-looked-at-needs-full-disk-access`, `not-looked-at`, `held-in-vendor-account`, `undocumented-by-vendor`, `unreadable`, `no-reader`, `cannot-be-known-from-disk`, `no-independent-source`, `shared-with-another-agent` |
+| `reason` | `not-looked-at-needs-consent`, `not-looked-at-needs-full-disk-access`, `not-looked-at`, `held-in-vendor-account`, `undocumented-by-vendor`, `unreadable`, `no-reader`, `cannot-be-known-from-disk`, `no-independent-source`, `shared-with-another-agent`, `not-set` |
 | `basis` | `code-signature`, `entitlements`, `app-declarations`, `file-metadata`, `settings-file`, `preferences-file`, `browser-profile`, `package-metadata`, `process-table`, `process-arguments`, `socket-table`, `transcript`, `launch-services`, `service-registration`, `registry`, `vendor-documentation` |
 | `machine.os` | `macOS` (the only value in format 1.0) |
 | `machine.arch` | `arm64`, `x86_64` |
@@ -571,6 +571,7 @@ What each `reason` value means. The list itself is the `reason` row above.
 | `cannot-be-known-from-disk` | What the machine shows cannot settle the answer |
 | `no-independent-source` | No source outside the machine confirms the claim, such as a publisher's Team ID |
 | `shared-with-another-agent` | The evidence belongs to two agents and cannot be split |
+| `not-set` | No file sets the value, and no source gives the vendor's default for the installed version |
 
 ### Rule groups
 
@@ -780,7 +781,7 @@ Each entry is an answer object unless marked "plain".
 | `permissions.os` | `sandboxed`, which when `partly` also carries `components`, a map `{sandboxed, total}`; `declared_capabilities`; `privacy_grants` (list of `{service, decision}`, or `unknown`) |
 | `permissions.agent` | `managed_settings`; `sandbox`; `browser_mode` (the widest browser permission mode seen in the agent's sessions; owner, 2026-12-09); `network_domains` (the most network domains any one session allows, a count); `sandbox_network` (whether commands in the agent's sandbox can reach the network: Codex's `sandbox_workspace_write.network_access`, claims X5; reviewer, 2026-12-06); `bypass_available`; `bypass_previously_accepted`; `shared_settings_with` (registry ids); `trusted_projects` (count); `undocumented_settings` (count of keys no vendor page documents); `projects` (`{known, read}` with coverage); `rule_sets`; `widest_configured`; `widest_in_force` (install-wide, see "Rule groups"); `starting_mode` (see below) |
 | `permissions.agent.starting_mode` | The mode for the install as a whole. Written only when the agent has no per-session processes the scan can list, so its mode is one setting: a browser extension, a built-in feature, an app with a single mode switch. When `run.instances` has entries, each carries its own `starting_mode` and this field is absent. Same vocabulary and `determined_by` |
-| `permissions.agent.rule_sets[]` | `scope`; `project` (the project's path, absent for user and managed); `allow`, `ask`, `deny` (counts); `groups` (group → count); `default_mode`; `rule_shapes` (left out with `--omit rule-shapes`) |
+| `permissions.agent.rule_sets[]` | `scope`; `project` (the project's path, absent for user and managed); `allow`, `ask`, `deny` (counts); `groups` (group → count); `default_mode`; `rule_shapes` (left out with `--omit rule-shapes`); `in_force` (`no` when the product's own policy denies everything these rules would allow, such as an OpenClaw agent whose exec security is `deny`: the rules count toward `widest_configured`, never `widest_in_force`; absent otherwise; Codex's review of #120) |
 | `permissions.browser` | For a browser extension or an agent built into a browser: `site_access`; `withheld` (count of sites the user has withheld); `powers` (list); `profiles` (`{enabled, total}`; `enabled` is left out, and coverage is `partial`, where the browser does not record it) |
 | `credentials.in_reach` | List of `{kind, count, protection}`; an `ssh-private-key` entry also has `loaded_in_agent`. Any entry may carry `identifiers` ("Credential identifiers"). `protection` and `loaded_in_agent` may each be an unknown answer, `{"value": null, "strength": "unknown", "reason": ...}` with a reason code, when that fact could not be read; the entry is still written, and `kind` and `count` are always plain. `signed-in-web-sessions` is the kind for an agent that acts inside the browser: `count` is the number of browser profiles it can act in, never a count of sites or cookies, which are not read |
 | `credentials.in_settings` | List of `{kind, count, scope, project}`: a credential written inside a settings file, for example in an allow rule. The kind, the count and where it sits; never the name or the value |

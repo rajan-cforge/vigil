@@ -129,6 +129,8 @@ _FIELDS: Mapping[str, str] = {
     "flags[].value": "flags",
 }
 """Where each closed vocabulary is used in a line; ``[]`` marks a list entry."""
+_IN_FORCE = _RS + "in_force"
+"""A rule set the product's own policy denies: present only as "no" (owner's ruling, 2026-12-10)."""
 _KEYS: Mapping[str, str] = {_RS + "groups": "rule group", "activity.tool_uses.value": "tool-use kind"}
 _YES_NO = frozenset(
     {
@@ -195,7 +197,7 @@ _FIELD_KEYS = frozenset(
 """Every field name the record format defines, as the worked examples show them."""
 _TABLE_KEYS = {
     part
-    for table in (_FIELDS, _SHAPES, _YES_NO, _DATES, _TIMES, _DERIVED_IDS)
+    for table in (_FIELDS, _SHAPES, _YES_NO, _DATES, _TIMES, _DERIVED_IDS, (_IN_FORCE,))
     for path in table
     for part in re.split(r"[.\[\]]+", path)
     if part
@@ -281,6 +283,10 @@ def _answer(path: str, answer: dict) -> list[str]:
         problems.append(f"{path}: partial coverage, and only partial coverage, lists what is missing")
     if isinstance(value, list):
         problems.extend(_parts(path, answer["strength"], value))
+    if path == "permissions.agent.rule_sets" and isinstance(value, list):
+        marked = [entry["in_force"] for entry in value if isinstance(entry, dict) and "in_force" in entry]
+        if any(marker != "no" for marker in marked):
+            problems.append(f"{_IN_FORCE}: when present, only no, never a list, map or null (owner, 2026-12-10)")
     if value is not None and path in _SHAPED_ANSWERS:
         problems.extend(_shaped(path, value, *_SHAPED_ANSWERS[path]))
     return problems

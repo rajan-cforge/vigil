@@ -24,7 +24,7 @@ def record_format_reasons() -> tuple[str, ...]:
 @pytest.mark.happy
 def test_reasons_are_exactly_the_record_format_reason_vocabulary():
     assert REASONS == record_format_reasons()
-    assert len(REASONS) == 10
+    assert len(REASONS) == 11
 
 
 @pytest.mark.unhappy

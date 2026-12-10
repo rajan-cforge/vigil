@@ -79,9 +79,11 @@ def _set_names(rule_set: dict) -> set[str]:
     return {f"{scope}:{project}", f"{project}/{scope}"} if project else {str(scope)}
 
 
-def _group_counts(line: dict, references: object) -> tuple[dict[str, int], int]:
+def _group_counts(line: dict, references: object, in_force: bool = False) -> tuple[dict[str, int], int]:
+    """Counts over the rule sets named (all when None); in force only, a set marked in_force "no" is left out."""
     names = {name for name in references if isinstance(name, str)} if isinstance(references, list) else None
     sets = _maps(_dig(line, "permissions.agent.rule_sets.value"))
+    sets = [rule_set for rule_set in sets if not (in_force and rule_set.get("in_force") == "no")]
     return _counts([rule_set for rule_set in sets if names is None or _set_names(rule_set) & names])
 
 
@@ -189,7 +191,9 @@ def install_widest_in_force(
             "strength": "unknown",
             "reason": reason,
         }
-    sets = _maps(value)
+    # A rule set the product's own policy denies (in_force "no", such as an OpenClaw agent whose exec security is
+    # deny) is configured, never in force (Codex's review of #120).
+    sets = [rule_set for rule_set in _maps(value) if rule_set.get("in_force") != "no"]
     shared = [rule_set for rule_set in sets if not rule_set.get("project")]
     projects = {str(rule_set["project"]) for rule_set in sets if rule_set.get("project")}
     contexts = [shared] + [shared + [s for s in sets if str(s.get("project")) == p] for p in sorted(projects)]
@@ -248,7 +252,7 @@ def _instance(line: dict, instance: dict) -> list[str]:
     if without_range or not isinstance(dropped, dict):
         return problems
     certain, possible = DROPPED.get(str(mode.get("value")), ((), ()))
-    counts, total = _group_counts(line, instance.get("rule_sets"))
+    counts, total = _group_counts(line, instance.get("rule_sets"), in_force=True)
     low = sum(counts.get(group, 0) for group in certain)
     if dropped != {"low": low, "high": low + sum(counts.get(group, 0) for group in possible)}:
         problems.append(f"{_I}.dropped_in_starting_mode: not the range the starting-mode table gives")
