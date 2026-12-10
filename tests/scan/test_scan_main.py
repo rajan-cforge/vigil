@@ -175,6 +175,10 @@ def test_machine_mapping_names_this_machine_and_its_account_and_codex_system_fil
     assert machine["codex_system_config"] == etc / "config.toml"
     assert machine["codex_requirements"] == etc / "requirements.toml"
     assert machine["codex_legacy_managed"] == etc / "managed_config.toml"
+    gemini = Path("/Library/Application Support/GeminiCli")  # claims G1, G11
+    assert machine["gemini_system_settings"] == gemini / "settings.json"
+    assert machine["gemini_system_defaults"] == gemini / "system-defaults.json"
+    assert machine["gemini_admin_policies"] == gemini / "policies"
 
 
 @pytest.mark.unhappy

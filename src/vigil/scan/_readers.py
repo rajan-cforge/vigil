@@ -10,6 +10,7 @@ are capped.
 from __future__ import annotations
 
 import os
+import stat
 from collections.abc import Callable, Mapping, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
@@ -32,8 +33,15 @@ from vigil.readers.claude_code_modes import default_claude_code_mode_paths, read
 from vigil.readers.claude_code_transcripts import default_claude_code_transcripts_dir, read_claude_code_transcripts
 from vigil.readers.claude_desktop import default_claude_desktop_dir, read_claude_desktop
 from vigil.readers.codex import read_codex
-from vigil.readers.credentials import read_agent_login_in_reach, read_developer_credentials_in_reach
+from vigil.readers.credentials import (
+    _file_metadata,
+    _file_protection,
+    read_agent_login_in_reach,
+    read_developer_credentials_in_reach,
+)
 from vigil.readers.credentials.identifiers import read_identified_credentials_in_reach
+from vigil.readers.gemini_cli import _LIMIT as _GEMINI_READ_LIMIT
+from vigil.readers.gemini_cli import read_gemini_cli
 from vigil.readers.grok_build_permissions import default_grok_build_permission_paths, read_grok_build_permissions
 from vigil.readers.openclaw import read_openclaw
 from vigil.record import install_widest_in_force
@@ -85,6 +93,11 @@ _IN_REACH = "credentials.in_reach"
 _IN_SETTINGS = "credentials.in_settings"
 _OPENCLAW_FIELDS = ("permissions.agent.sandbox", "permissions.agent.rule_sets", "permissions.agent.widest_configured")
 _OPENCLAW_FIELDS += ("connections.remote_control", "credentials.in_settings", "permissions.agent.starting_mode")
+_GEMINI_FIELDS = ("activity.active_days", "activity.tool_uses", "connections.hooks", "connections.plugins")
+_GEMINI_FIELDS += ("connections.tool_servers", "credentials.in_settings", "permissions.agent.bypass_available")
+_GEMINI_FIELDS += ("permissions.agent.rule_sets", "permissions.agent.sandbox", "permissions.agent.starting_mode")
+_GEMINI_FIELDS += ("permissions.agent.widest_configured", "run.ever_used", "run.last_active_at")
+_OAUTH_FILE = Path(".gemini/oauth_creds.json")
 _DESKTOP_FIELDS = ("connections.tool_servers", "credentials.in_settings", "permissions.agent.bypass_available")
 _DESKTOP_FIELDS += ("connections.remote_relay", "connections.account_connectors", "permissions.agent.starting_mode")
 _AG_CONN_FIELDS = ("connections.tool_servers", "connections.hooks", "connections.plugins", _IN_SETTINGS)
@@ -161,8 +174,10 @@ def credentials_in_reach(roots: Roots, readers: dict) -> dict[str, object]:
     found = _checked(identified.get(_IN_REACH))
     developer = _call(readers, _CRED, (_IN_REACH,), lambda: read_developer_credentials_in_reach(home))
     located = _not_identified(developer.get(_IN_REACH), found)
+    gemini = _call(readers, _CRED, (_IN_REACH,), lambda: {_IN_REACH: _gemini_oauth(home)})
     # Web sessions and project env files have no inventory yet: the answer keeps that gap.
-    return {_IN_REACH: _merged([*answers, found, located, _unknown("no-reader")])}
+    parts = [*answers, found, located, gemini.get(_IN_REACH), _unknown("no-reader")]
+    return {_IN_REACH: _merged([part for part in parts if part is not None])}
 
 
 def _not_identified(located: object, identified: object) -> object:
@@ -208,6 +223,153 @@ def _codex_sessions(home: Path) -> tuple[list[Path] | None, list[str]]:
             missing.add("not-looked-at")
         found += files
     return (found if listed else None), sorted(missing)
+
+
+def _listing(folder: Path, suffix: str, root: Path | None = None) -> tuple[list[Path], set[str]]:
+    """Regular files under a folder whose names end with suffix, and what the listing could not cover. Every folder
+    from beneath root down to folder is probed without following links: a missing one is absence, with no gap; a link
+    is not followed, not-looked-at; a file in its place or a failed probe is unreadable. Inside, a link or a list cut
+    at the cap is not-looked-at and a file that cannot be probed unreadable (Codex's reviews of #123). No probe
+    failure leaves this function."""
+    base = root if root is not None and folder.is_relative_to(root) and folder != root else folder.parent
+    path = base
+    for part in folder.relative_to(base).parts:
+        path = path / part
+        try:
+            mode = os.lstat(path).st_mode
+        except FileNotFoundError:
+            return [], set()
+        except OSError:
+            return [], {"unreadable"}
+        if stat.S_ISLNK(mode):
+            return [], {"not-looked-at"}
+        if not stat.S_ISDIR(mode):
+            return [], {"unreadable"}
+    found: list[Path] = []
+    gaps: set[str] = set()
+    try:
+        for parent, folders, names in os.walk(folder, onerror=_raise):
+            kinds = {name: _kind(Path(parent, name), gaps) for name in (*folders, *names)}
+            linked = [name for name in folders if kinds[name] != "folder"]
+            folders[:] = [name for name in folders if name not in linked]
+            files = [Path(parent, name) for name in names if name.endswith(suffix)]
+            if linked or any(kinds[path.name] == "link" for path in files):
+                gaps.add("not-looked-at")
+            found += [path for path in files if kinds[path.name] == "file"]
+            if len(found) >= FILE_LIST_LIMIT:
+                gaps.add("not-looked-at")
+                break
+    except OSError:
+        return [], {"unreadable"}
+    return sorted(found[:FILE_LIST_LIMIT]), gaps
+
+
+def _kind(path: Path, gaps: set[str]) -> str:
+    """folder, file, link or other, without following links; a probe failure is an unreadable gap."""
+    try:
+        mode = os.lstat(path).st_mode
+    except OSError:
+        gaps.add("unreadable")
+        return "other"
+    if stat.S_ISLNK(mode):
+        return "link"
+    return "folder" if stat.S_ISDIR(mode) else "file" if stat.S_ISREG(mode) else "other"
+
+
+def _with_gaps(answers: dict[str, object], fields: Sequence[str], gaps: set[str]) -> None:
+    """Mark each known answer partial with the listing gaps it rests on. An unknown answer keeps its own reason,
+    except the generic not-looked-at, which a listing that could not be read makes unreadable."""
+    for field in fields:
+        answer = answers.get(field)
+        if not gaps or not isinstance(answer, dict):
+            continue
+        if answer.get("strength") == "unknown":
+            if answer.get("reason") == "not-looked-at" and "unreadable" in gaps:
+                answers[field] = {**answer, "reason": "unreadable"}
+            continue
+        earlier = answer.get("missing") if answer.get("coverage") == "partial" else []
+        answers[field] = {
+            **answer,
+            "coverage": "partial",
+            "missing": sorted({*(earlier if isinstance(earlier, list) else []), *gaps}),
+        }
+
+
+_GEMINI_FED = {
+    "policies": ("permissions.agent.rule_sets", "permissions.agent.widest_configured"),
+    "extensions": ("connections.tool_servers", "connections.hooks", "connections.plugins", "credentials.in_settings"),
+    "chats": ("activity.active_days", "activity.tool_uses", "run.last_active_at", "run.ever_used"),
+}
+"""Which answers each Gemini CLI listing feeds, so its gaps are carried there."""
+
+
+def _gemini(agent: Agent, machine: Mapping, home: Path, observed: datetime, readers: dict) -> dict[str, object]:
+    """Gemini CLI (#118): system files from the machine mapping (G1, G11); user policies, extension manifests (G14)
+    and chat files under tmp/<hash>/chats (G17) listed from the home, each listing's gaps carried to the answers it
+    feeds. No trusted folder is known (G9), so trusted projects are not looked at. Its login files are counted by the
+    shared inventory, once per file."""
+    paths = {key: machine.get(f"gemini_{key}") for key in ("system_settings", "system_defaults", "admin_policies")}
+    paths = {key: path if isinstance(path, Path) else None for key, path in paths.items()}
+    gemini = home / ".gemini"
+    user_policies, policy_gaps = _listing(gemini / "policies", ".toml", home)
+    policies = [(path, "user") for path in user_policies]
+    if paths["admin_policies"] is not None:
+        admin, admin_gaps = _listing(paths["admin_policies"], ".toml")
+        policies += [(path, "managed") for path in admin]
+        policy_gaps |= admin_gaps
+    manifests, extension_gaps = _listing(gemini / "extensions", ".json", home)
+    extensions = [path for path in manifests if path.name == "gemini-extension.json"]
+    chats, chat_gaps = _listing(gemini / "tmp", ".json", home)
+    more, more_gaps = _listing(gemini / "tmp", ".jsonl", home)
+    sessions = sorted(path for path in chats + more if path.parent.name == "chats")
+    # The reader reads at most its own limit of each list: hand it no more, and carry the cut (Codex's review).
+    policies, policy_gaps = _within_reader_limit(policies, policy_gaps)
+    extensions, extension_gaps = _within_reader_limit(extensions, extension_gaps)
+    sessions, chat_gaps = _within_reader_limit(sessions, chat_gaps | more_gaps)
+    answers = _call(
+        readers,
+        "agent-settings",
+        _GEMINI_FIELDS,
+        lambda: read_gemini_cli(
+            home=home,
+            system=paths["system_settings"],
+            system_defaults=paths["system_defaults"],
+            trusted_projects=None,
+            policy_files=policies,
+            extensions=extensions,
+            sessions=sessions,
+            observed_at=observed,
+        ),
+    )
+    answers.pop(_IN_REACH, None)
+    for key, gaps in (("policies", policy_gaps), ("extensions", extension_gaps), ("chats", chat_gaps)):
+        _with_gaps(answers, _GEMINI_FED[key], gaps)
+    answers["permissions.agent.widest_in_force"] = install_widest_in_force(
+        answers.get("permissions.agent.rule_sets"),
+        agent_id=agent.id,
+        version=agent.version,
+        starting_mode=answers.get("permissions.agent.starting_mode"),
+    )
+    return answers
+
+
+def _within_reader_limit(paths: list, gaps: set[str]) -> tuple[list, set[str]]:
+    if len(paths) <= _GEMINI_READ_LIMIT:
+        return paths, gaps
+    return paths[:_GEMINI_READ_LIMIT], gaps | {"not-looked-at"}
+
+
+def _gemini_oauth(home: Path) -> object:
+    """Gemini CLI's OAuth file (G16), which the inventory does not list: in reach of every agent, counted once (the
+    MCP token file beside it is the inventory's). Absent: nothing to add. Metadata that cannot be inspected: an
+    unreadable gap (Codex's review of #123)."""
+    metadata, gap = _file_metadata(home / _OAUTH_FILE)
+    if gap:
+        return _unknown(gap)
+    if metadata is None:
+        return None
+    entry = {"kind": "agent-login-file", "count": 1, "protection": _file_protection(metadata)}
+    return {"value": [entry], "strength": "exact", "basis": ["file-metadata"], "coverage": "complete"}
 
 
 _CODEX_PROJECT_FIELDS = (
@@ -310,6 +472,8 @@ def product_answers(agent: Agent, machine: Mapping, roots: Roots, readers: dict)
             starting_mode=answers.get("permissions.agent.starting_mode"),
         )
         return answers
+    if agent.id == "gemini-cli":
+        return _gemini(agent, machine, home, observed, readers)
     if agent.id == "openclaw":
         # The socket table's listening answer comes from the run state; the reader's configured-listener fallback
         # is used only for a gateway known to be running, which the scan does not establish here (#114).

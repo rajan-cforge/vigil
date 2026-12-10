@@ -26,6 +26,8 @@ from vigil.scan import ScanError, write_scan
 _BREW = {"arm64": Path("/opt/homebrew"), "x86_64": Path("/usr/local")}
 _SYSTEM_LAUNCH_AGENTS = (Path("/Library/LaunchAgents"),)
 _CODEX_ETC = Path("/etc/codex")
+_GEMINI_SYSTEM = Path("/Library/Application Support/GeminiCli")
+"""Claims G1 (system settings and system defaults) and G11 (admin policies)."""
 """Claims X1 (system config) and X2 (requirements, and the legacy managed file)."""
 
 
@@ -43,6 +45,9 @@ def machine_mapping(home: Path, *, identity: HardwareIdentity) -> dict[str, obje
         "codex_system_config": _CODEX_ETC / "config.toml",
         "codex_requirements": _CODEX_ETC / "requirements.toml",
         "codex_legacy_managed": _CODEX_ETC / "managed_config.toml",
+        "gemini_system_settings": _GEMINI_SYSTEM / "settings.json",
+        "gemini_system_defaults": _GEMINI_SYSTEM / "system-defaults.json",
+        "gemini_admin_policies": _GEMINI_SYSTEM / "policies",
         "user_id": os.getuid(),
         "now": time.time(),
         "self_pid": os.getpid(),
