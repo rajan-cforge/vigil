@@ -383,3 +383,31 @@ def test_machine_findings_rank_an_open_telegram_group_policy_high() -> None:
     high = [f for f in _ranked(_found(_claw("token", "this-machine-only", "open")), "high") if "group" in f["title"]]
     assert len(high) == 1
     assert not [f for f in _found(_claw("token", "this-machine-only", "allowlist")) if "group" in f["title"]]
+
+
+# --- Codex's note on #125: the configured listener, not an unrelated live socket; an open policy on a disabled channel
+# is stated as conditional.
+@pytest.mark.unhappy
+def test_machine_findings_do_not_match_gateway_auth_to_an_unrelated_live_socket() -> None:
+    item = _claw("none", "this-machine-only")
+    item["exposure"]["listening"] = {
+        "value": [{"port": 5432, "bound": "every-interface"}],
+        "strength": "exact",
+        "basis": ["socket-table"],
+        "coverage": "complete",
+    }
+    assert not [f for f in _found(item) if "gateway" in f["title"]]
+
+
+@pytest.mark.happy
+def test_machine_findings_say_the_unauthenticated_gateway_is_configured_not_running() -> None:
+    (finding,) = [f for f in _found(_claw("none", "every-interface")) if "gateway" in f["title"]]
+    assert "configured" in finding["title"] and "runs" in finding["so_what"]
+
+
+@pytest.mark.unhappy
+def test_machine_findings_state_an_open_policy_on_a_disabled_channel_conditionally() -> None:
+    item = _claw("token", "this-machine-only", "open")
+    item["connections"]["remote_control"]["value"][0]["enabled"] = "no"
+    (finding,) = [f for f in _found(item) if "group" in f["title"]]
+    assert finding["so_what"].startswith("If the channel is turned on")
