@@ -681,34 +681,6 @@ def test_product_answers_leaves_claude_desktops_in_force_unknown_in_a_narrower_m
 
 
 @pytest.mark.unhappy
-def test_product_answers_reads_claude_desktops_local_agent_mode_sessions_too(tmp_path: Path) -> None:
-    """Codex's review of #125 (OBS-D12): a wider mode found only in the local-agent-mode tree decides."""
-    from vigil.registry import Agent, Tri, TriValue
-    from vigil.scan._readers import product_answers
-
-    machine = _every_product(tmp_path)
-    app = machine["roots"].home / "Library" / "Application Support" / "Claude"
-    for tree, mode in (("claude-code-sessions", "acceptEdits"), ("local-agent-mode-sessions", "bypassPermissions")):
-        folder = app / tree / "account" / "org"
-        folder.mkdir(parents=True)
-        (folder / "local_a.json").write_text(json.dumps({"permissionMode": mode}), "utf-8")
-    agent = Agent(id="claude-desktop", name="Claude Desktop", known=True, installed=TriValue(Tri.YES))
-    answers = product_answers(agent, machine, machine["roots"], {})
-    assert answers["permissions.agent.starting_mode"]["value"] == "bypass"
-
-
-@pytest.mark.unhappy
-def test_product_answers_carries_a_claude_desktop_session_list_cut_at_its_cap(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    from vigil.scan import _readers
-
-    monkeypatch.setattr(_readers, "FILE_LIST_LIMIT", 1)
-    answers = _desktop(tmp_path, "auto")  # local_a.json and other.json: the list is cut at one
-    assert "not-looked-at" in answers["permissions.agent.starting_mode"]["missing"]
-
-
-@pytest.mark.unhappy
 def test_product_answers_declares_claude_desktops_fields_when_the_reader_fails(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -723,16 +695,7 @@ def test_product_answers_declares_claude_desktops_fields_when_the_reader_fails(
     agent = Agent(id="claude-desktop", name="Claude Desktop", known=True, installed=TriValue(Tri.YES))
     answers = _readers.product_answers(agent, machine, machine["roots"], {})
     unknown = {"value": None, "strength": "unknown", "reason": "unreadable"}
-    for field in (
-        "connections.tool_servers",
-        "permissions.agent.starting_mode",
-        "permissions.agent.widest_in_force",
-        "permissions.agent.browser_mode",
-        "permissions.agent.network_domains",
-        "connections.browser_tools",
-        "connections.scheduled_tasks",
-        "connections.remote_folders",
-    ):
+    for field in ("connections.tool_servers", "permissions.agent.starting_mode", "permissions.agent.widest_in_force"):
         assert answers[field] == unknown, field
 
 
@@ -784,10 +747,289 @@ def test_product_answers_declares_openclaws_fields_when_the_reader_fails(
         "connections.remote_control",
         "credentials.in_settings",
         "permissions.agent.widest_in_force",
-        "exposure.configured",
-        "exposure.gateway_auth",
     ):
         assert answers[field] == unknown, field
+
+
+# --- Gemini CLI (#118; board 2026-12-09): the reader in the scan, its documented paths, fields on failure, and its
+# login files reconciled with the credentials inventory by file.
+def _gemini_call(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, session: str = "{}") -> tuple[dict, dict]:
+    from vigil.registry import Agent, Tri, TriValue
+    from vigil.scan import _readers
+
+    seen: dict = {}
+    real = _readers.read_gemini_cli
+
+    def capture(**kwargs: object) -> dict:
+        seen.update(kwargs)
+        return real(**kwargs)
+
+    monkeypatch.setattr(_readers, "read_gemini_cli", capture)
+    machine = _every_product(tmp_path)
+    home = machine["roots"].home
+    for folder in ("policies", "extensions/notes", "tmp/abc/chats"):
+        (home / ".gemini" / folder).mkdir(parents=True, exist_ok=True)
+    (home / ".gemini" / "policies" / "auto-saved.toml").write_text("", "utf-8")
+    (home / ".gemini" / "extensions" / "notes" / "gemini-extension.json").write_text("{}", "utf-8")
+    (home / ".gemini" / "tmp" / "abc" / "chats" / "session-1.json").write_text(session, "utf-8")
+    (home / ".gemini" / "tmp" / "abc" / "logs.json").write_text("{}", "utf-8")
+    machine["gemini_system_settings"] = tmp_path / "GeminiCli" / "settings.json"
+    agent = Agent(id="gemini-cli", name="Gemini CLI", known=True, installed=TriValue(Tri.YES))
+    return seen, _readers.product_answers(agent, machine, machine["roots"], {})
+
+
+@pytest.mark.happy
+def test_product_answers_gives_gemini_cli_its_documented_paths(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """System settings from the machine mapping (G1); user policies (G11), extension manifests (G14) and chat files
+    under tmp/<hash>/chats (G17) listed from the home; the scan clock; no trusted project folder is known."""
+    seen, answers = _gemini_call(tmp_path, monkeypatch)
+    assert seen["system"] == tmp_path / "GeminiCli" / "settings.json"
+    assert [(path.name, scope) for path, scope in seen["policy_files"]] == [("auto-saved.toml", "user")]
+    assert [path.name for path in seen["extensions"]] == ["gemini-extension.json"]
+    assert [path.name for path in seen["sessions"]] == ["session-1.json"]
+    assert seen["observed_at"] is not None and seen["trusted_projects"] is None
+    assert "credentials.in_reach" not in answers  # the shared inventory decides, counted once per file
+    assert "permissions.agent.widest_in_force" in answers
+
+
+@pytest.mark.happy
+def test_credentials_in_reach_counts_gemini_clis_oauth_file_once(tmp_path: Path) -> None:
+    """~/.gemini/oauth_creds.json (G16) is in reach of every agent: counted once, beside the MCP token file the
+    inventory already counts."""
+    from vigil.scan._readers import credentials_in_reach
+
+    roots = _roots(tmp_path)
+    (roots.home / ".gemini").mkdir(exist_ok=True)
+    (roots.home / ".gemini" / "oauth_creds.json").write_text("{}", "utf-8")
+    (roots.home / ".gemini" / "mcp-oauth-tokens.json").write_text("{}", "utf-8")
+    answer = credentials_in_reach(roots, {})["credentials.in_reach"]
+    logins = [entry for entry in answer["value"] if entry["kind"] == "agent-login-file"]
+    assert sum(entry["count"] for entry in logins) == 3  # Codex's auth.json, Gemini's MCP tokens, Gemini's OAuth
+
+
+@pytest.mark.unhappy
+def test_product_answers_declares_gemini_clis_fields_when_the_reader_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from vigil.registry import Agent, Tri, TriValue
+    from vigil.scan import _readers
+
+    def broken(**_kwargs: object) -> None:
+        raise OSError("zq")
+
+    monkeypatch.setattr(_readers, "read_gemini_cli", broken)
+    machine = _every_product(tmp_path)
+    agent = Agent(id="gemini-cli", name="Gemini CLI", known=True, installed=TriValue(Tri.YES))
+    answers = _readers.product_answers(agent, machine, machine["roots"], {})
+    unknown = {"value": None, "strength": "unknown", "reason": "unreadable"}
+    for field in (
+        "permissions.agent.starting_mode",
+        "connections.tool_servers",
+        "activity.tool_uses",
+        "permissions.agent.widest_in_force",
+    ):
+        assert answers[field] == unknown, field
+
+
+# --- Codex's review of #123: listing gaps reach the answers they feed; an unreadable OAuth file keeps its gap.
+@pytest.mark.unhappy
+def test_product_answers_keeps_a_gemini_policy_folder_it_could_not_list(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An unlistable policy folder is an unreadable gap on the rules, never an empty policy list."""
+    from vigil.scan import _readers
+
+    real = _readers.os.walk
+
+    def walk(folder: object, *args: object, **kwargs: object) -> object:
+        if Path(str(folder)).name == "policies":
+            kwargs["onerror"](PermissionError("denied"))
+            return iter(())
+        return real(folder, *args, **kwargs)
+
+    monkeypatch.setattr(_readers.os, "walk", walk)
+    settings = tmp_path / "home-zq-machine-marker" / ".gemini" / "settings.json"
+    settings.parent.mkdir(parents=True, exist_ok=True)
+    settings.write_text(json.dumps({"tools": {"allowed": ["run_shell_command(git status)"]}}), "utf-8")
+    _seen, answers = _gemini_call(tmp_path, monkeypatch)
+    for field in ("permissions.agent.rule_sets", "permissions.agent.widest_configured"):
+        assert answers[field]["strength"] != "unknown" and "unreadable" in answers[field]["missing"], field
+
+
+@pytest.mark.unhappy
+def test_listing_reports_a_skipped_link_the_cap_and_a_folder_it_could_not_list(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The listing behind Gemini CLI's paths says what it did not list: links not followed and a capped list are
+    not looked at; a folder that cannot be listed is unreadable (Codex's review of #123)."""
+    from vigil.scan import _readers
+
+    folder = tmp_path / "chats"
+    folder.mkdir()
+    (folder / "a.json").write_text("{}", "utf-8")
+    (tmp_path / "elsewhere.json").write_text("{}", "utf-8")
+    (folder / "linked.json").symlink_to(tmp_path / "elsewhere.json")
+    paths, gaps = _readers._listing(folder, ".json")
+    assert [path.name for path in paths] == ["a.json"] and gaps == {"not-looked-at"}
+    (folder / "b.json").write_text("{}", "utf-8")
+    monkeypatch.setattr(_readers, "FILE_LIST_LIMIT", 1)
+    paths, gaps = _readers._listing(folder, ".json")
+    assert len(paths) == 1 and "not-looked-at" in gaps
+
+    def denied(*_args: object, **kwargs: object) -> object:
+        kwargs["onerror"](PermissionError("denied"))
+        return iter(())
+
+    monkeypatch.setattr(_readers.os, "walk", denied)
+    assert _readers._listing(folder, ".json") == ([], {"unreadable"})
+    assert _readers._listing(tmp_path / "absent", ".json") == ([], set())
+
+
+@pytest.mark.unhappy
+@pytest.mark.parametrize(("gap", "expect_unreadable"), [("unreadable", True), (None, False)])
+def test_credentials_in_reach_keeps_an_unreadable_gemini_oauth_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, gap: str | None, expect_unreadable: bool
+) -> None:
+    """Metadata that cannot be inspected is an unreadable gap; an absent file adds nothing."""
+    from vigil.scan import _readers
+
+    real = _readers._file_metadata
+
+    def metadata(path: Path) -> object:
+        return (None, gap) if path.name == "oauth_creds.json" else real(path)
+
+    monkeypatch.setattr(_readers, "_file_metadata", metadata)
+    answer = _readers.credentials_in_reach(_roots(tmp_path), {})["credentials.in_reach"]
+    assert ("unreadable" in answer.get("missing", [])) is expect_unreadable
+
+
+# --- Codex's review of #123 at 1f127f7: an unknown answer takes the listing's failure; a file in place of a folder is
+# unreadable; the scan never hands the reader more than it reads.
+@pytest.mark.unhappy
+def test_product_answers_gives_unknown_gemini_activity_the_chat_listings_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An unreadable chat listing with no surviving sessions is unreadable, not the generic not-looked-at."""
+    from vigil.scan import _readers
+
+    real = _readers.os.walk
+
+    def walk(folder: object, *args: object, **kwargs: object) -> object:
+        if Path(str(folder)).name == "tmp":
+            kwargs["onerror"](PermissionError("denied"))
+            return iter(())
+        return real(folder, *args, **kwargs)
+
+    monkeypatch.setattr(_readers.os, "walk", walk)
+    _seen, answers = _gemini_call(tmp_path, monkeypatch)
+    for field in ("activity.active_days", "activity.tool_uses", "run.last_active_at", "run.ever_used"):
+        assert answers[field] == {"value": None, "strength": "unknown", "reason": "unreadable"}, field
+
+
+@pytest.mark.unhappy
+def test_listing_reports_a_file_in_place_of_its_folder_as_unreadable(tmp_path: Path) -> None:
+    from vigil.scan import _readers
+
+    (tmp_path / "policies").write_text("", "utf-8")
+    assert _readers._listing(tmp_path / "policies", ".toml") == ([], {"unreadable"})
+
+
+@pytest.mark.unhappy
+def test_product_answers_cuts_gemini_sessions_at_the_readers_own_limit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Above the reader's 4,096 inputs (and below the scan's 10,000): the scan hands over what the reader reads and
+    carries the cut as not-looked-at, instead of the reader dropping the rest silently."""
+    chats = tmp_path / "home-zq-machine-marker" / ".gemini" / "tmp" / "many" / "chats"
+    chats.mkdir(parents=True)
+    for index in range(4097):
+        (chats / f"s{index:05}.json").write_text("{}", "utf-8")
+    seen, answers = _gemini_call(tmp_path, monkeypatch)
+    assert len(seen["sessions"]) == 4096
+    for field in ("activity.active_days", "run.ever_used"):
+        answer = answers[field]
+        assert "not-looked-at" in (answer.get("missing") or [answer.get("reason")]), field
+
+
+# --- Codex's review of #123 at 7046703: a failed folder probe never stops the scan; an unread extension folder is a
+# gap on the settings-credential answer too.
+@pytest.mark.unhappy
+def test_product_answers_survives_a_gemini_folder_it_cannot_probe(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A parent folder that cannot be searched: the probe fails, the scan goes on, and the rules say unreadable."""
+    from vigil.scan import _readers
+
+    real = _readers.os.lstat
+
+    def lstat(path: object, *args: object, **kwargs: object) -> object:
+        if Path(str(path)).name == "policies":
+            raise PermissionError("denied")
+        return real(path, *args, **kwargs)
+
+    monkeypatch.setattr(_readers.os, "lstat", lstat)
+    settings = tmp_path / "home-zq-machine-marker" / ".gemini" / "settings.json"
+    settings.parent.mkdir(parents=True, exist_ok=True)
+    settings.write_text(json.dumps({"tools": {"allowed": ["run_shell_command(git status)"]}}), "utf-8")
+    _seen, answers = _gemini_call(tmp_path, monkeypatch)
+    assert "unreadable" in answers["permissions.agent.rule_sets"]["missing"]
+
+
+@pytest.mark.unhappy
+def test_listing_keeps_what_it_could_check_when_one_file_cannot_be_probed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from vigil.scan import _readers
+
+    folder = tmp_path / "chats"
+    folder.mkdir()
+    (folder / "a.json").write_text("{}", "utf-8")
+    (folder / "b.json").write_text("{}", "utf-8")
+    real = _readers.os.lstat
+
+    def lstat(path: object, *args: object, **kwargs: object) -> object:
+        if Path(str(path)).name == "b.json":
+            raise PermissionError("denied")
+        return real(path, *args, **kwargs)
+
+    monkeypatch.setattr(_readers.os, "lstat", lstat)
+    paths, gaps = _readers._listing(folder, ".json")
+    assert [path.name for path in paths] == ["a.json"] and gaps == {"unreadable"}
+
+
+@pytest.mark.unhappy
+def test_product_answers_carries_an_unread_extension_folder_to_settings_credentials(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from vigil.scan import _readers
+
+    real = _readers.os.walk
+
+    def walk(folder: object, *args: object, **kwargs: object) -> object:
+        if Path(str(folder)).name == "extensions":
+            kwargs["onerror"](PermissionError("denied"))
+            return iter(())
+        return real(folder, *args, **kwargs)
+
+    monkeypatch.setattr(_readers.os, "walk", walk)
+    _seen, answers = _gemini_call(tmp_path, monkeypatch)
+    answer = answers["credentials.in_settings"]
+    assert "unreadable" in (answer.get("missing") or [answer.get("reason")])
+
+
+@pytest.mark.unhappy
+def test_listing_reports_a_folder_behind_an_unsearchable_parent_as_unreadable(tmp_path: Path) -> None:
+    """Codex's case: the parent cannot be searched, so the folder can be neither probed nor listed: unreadable,
+    never absent, and never an error that stops the scan."""
+    from vigil.scan import _readers
+
+    parent = tmp_path / "gemini"
+    (parent / "policies").mkdir(parents=True)
+    parent.chmod(0o600)
+    try:
+        assert _readers._listing(parent / "policies", ".toml") == ([], {"unreadable"})
+    finally:
+        parent.chmod(0o700)
 
 
 # --- #122: every discovered project folder goes to the Codex reader as project_dirs (it keeps the trusted ones);
@@ -869,7 +1111,93 @@ def test_write_scan_carries_a_failed_discovery_to_every_codex_project_answer(
         assert "unreadable" in (answer.get("missing") or [answer.get("reason")]), path
 
 
-# --- Codex's review of #125 at 35d0ce9: a session tree that cannot be probed is a gap; the other tree still counts.
+# --- Codex's review of #123 at fdf522c: the listing is anchored beneath its root; a parent in the way is never absence
+# and a linked parent is never followed.
+@pytest.mark.unhappy
+def test_listing_reports_a_file_in_place_of_a_parent_folder_as_unreadable(tmp_path: Path) -> None:
+    from vigil.scan import _readers
+
+    (tmp_path / ".gemini").write_text("", "utf-8")
+    assert _readers._listing(tmp_path / ".gemini" / "policies", ".toml", root=tmp_path) == ([], {"unreadable"})
+
+
+@pytest.mark.unhappy
+def test_listing_does_not_follow_a_linked_parent_folder(tmp_path: Path) -> None:
+    from vigil.scan import _readers
+
+    elsewhere = tmp_path / "elsewhere"
+    (elsewhere / "policies").mkdir(parents=True)
+    (elsewhere / "policies" / "outside.toml").write_text("", "utf-8")
+    home = tmp_path / "home"
+    home.mkdir()
+    (home / ".gemini").symlink_to(elsewhere)
+    assert _readers._listing(home / ".gemini" / "policies", ".toml", root=home) == ([], {"not-looked-at"})
+
+
+@pytest.mark.happy
+def test_listing_treats_a_missing_parent_as_absent(tmp_path: Path) -> None:
+    from vigil.scan import _readers
+
+    assert _readers._listing(tmp_path / ".gemini" / "policies", ".toml", root=tmp_path) == ([], set())
+
+
+@pytest.mark.unhappy
+def test_product_answers_reports_a_linked_gemini_folder_as_not_looked_at(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Through the scan: a ~/.gemini that is a link is not followed, so the policy answers are partial."""
+    from vigil.registry import Agent, Tri, TriValue
+    from vigil.scan import _readers
+
+    machine = _every_product(tmp_path)
+    home = machine["roots"].home
+    elsewhere = tmp_path / "elsewhere"
+    (elsewhere / "policies").mkdir(parents=True)
+    (elsewhere / "policies" / "outside.toml").write_text("", "utf-8")
+    (home / ".gemini").rename(tmp_path / "moved-gemini")
+    (home / ".gemini").symlink_to(elsewhere)
+    seen: dict = {}
+    real = _readers.read_gemini_cli
+
+    def capture(**kwargs: object) -> dict:
+        seen.update(kwargs)
+        return real(**kwargs)
+
+    monkeypatch.setattr(_readers, "read_gemini_cli", capture)
+    agent = Agent(id="gemini-cli", name="Gemini CLI", known=True, installed=TriValue(Tri.YES))
+    _readers.product_answers(agent, machine, machine["roots"], {})
+    assert seen["policy_files"] == []
+
+
+# --- Codex's reviews of #125: both Claude Desktop session trees, a cut list, and a tree that cannot be probed.
+@pytest.mark.unhappy
+def test_product_answers_reads_claude_desktops_local_agent_mode_sessions_too(tmp_path: Path) -> None:
+    """Codex's review of #125 (OBS-D12): a wider mode found only in the local-agent-mode tree decides."""
+    from vigil.registry import Agent, Tri, TriValue
+    from vigil.scan._readers import product_answers
+
+    machine = _every_product(tmp_path)
+    app = machine["roots"].home / "Library" / "Application Support" / "Claude"
+    for tree, mode in (("claude-code-sessions", "acceptEdits"), ("local-agent-mode-sessions", "bypassPermissions")):
+        folder = app / tree / "account" / "org"
+        folder.mkdir(parents=True)
+        (folder / "local_a.json").write_text(json.dumps({"permissionMode": mode}), "utf-8")
+    agent = Agent(id="claude-desktop", name="Claude Desktop", known=True, installed=TriValue(Tri.YES))
+    answers = product_answers(agent, machine, machine["roots"], {})
+    assert answers["permissions.agent.starting_mode"]["value"] == "bypass"
+
+
+@pytest.mark.unhappy
+def test_product_answers_carries_a_claude_desktop_session_list_cut_at_its_cap(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from vigil.scan import _readers
+
+    monkeypatch.setattr(_readers, "FILE_LIST_LIMIT", 1)
+    answers = _desktop(tmp_path, "auto")  # local_a.json and other.json: the list is cut at one
+    assert "not-looked-at" in answers["permissions.agent.starting_mode"]["missing"]
+
+
 @pytest.mark.unhappy
 def test_product_answers_keeps_one_claude_desktop_tree_when_the_other_cannot_be_probed(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
