@@ -420,8 +420,9 @@ def test_read_openclaw_keeps_a_denial_that_no_skipped_layer_can_widen(tmp_path, 
 
 @pytest.mark.unhappy
 def test_read_openclaw_keeps_a_denied_agents_allowlist_configured_but_not_in_force(tmp_path):
-    """Codex's case: a denied agent keeps an interpreter allowlist; it is configured evidence, never in force."""
-    from vigil.readers.openclaw import IN_FORCE_RULE_SETS, read_openclaw
+    """Codex's case: a denied agent keeps an interpreter allowlist; it is configured evidence, never in force. Its
+    rules are their own rule set, marked not in force, so the record itself carries the denial."""
+    from vigil.readers.openclaw import read_openclaw
 
     approvals = {
         "defaults": {"security": "allowlist"},
@@ -433,5 +434,33 @@ def test_read_openclaw_keeps_a_denied_agents_allowlist_configured_but_not_in_for
     _settings(tmp_path, "exec-approvals.json", approvals)
     answers = read_openclaw(home=tmp_path)
     assert answers["permissions.agent.widest_configured"]["value"] == "interpreter-or-shell"
-    in_force = answers[IN_FORCE_RULE_SETS]["value"]
-    assert [shape["program"] for shape in in_force[0]["rule_shapes"]] == ["git"]
+    sets = answers["permissions.agent.rule_sets"]["value"]
+    assert [(s.get("in_force"), [r["program"] for r in s["rule_shapes"]]) for s in sets] == [
+        (None, ["git"]),
+        ("no", ["python3"]),
+    ]
+
+
+@pytest.mark.unhappy
+@pytest.mark.parametrize(
+    ("host", "version", "expected"),
+    [
+        ("sandbox", "2026.5.7", "manual"),  # R17b: a sandbox host defaults to deny, not the gateway's full
+        ("sandbox", "2026.4.1", "manual"),
+        ("gateway", "2026.5.7", "bypass"),
+        ("auto", "2026.5.7", "bypass"),  # auto is the gateway unless a sandbox runtime is active: never narrower
+        ("sandbox", "2026.5.0", None),  # not sourced
+    ],
+)
+def test_read_openclaw_takes_the_hosts_default_when_no_layer_sets_security(tmp_path, host, version, expected):
+    """Codex's review of #120 at 6594431: the version default depends on the exec host."""
+    answer = _exec(tmp_path, {"host": host}, None, version=version)
+    assert answer["value"] == expected
+    if expected is None:
+        assert answer["reason"] == "not-set"
+
+
+@pytest.mark.unhappy
+@pytest.mark.parametrize(("host", "reason"), [("invented", "cannot-be-known-from-disk"), (7, "unreadable")])
+def test_read_openclaw_leaves_an_unknown_exec_host_unknown(tmp_path, host, reason):
+    assert _exec(tmp_path, {"host": host}, None, version="2026.4.1")["reason"] == reason

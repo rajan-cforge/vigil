@@ -425,3 +425,32 @@ def test_rollup_problems_accepts_auto_mode_over_unknown_rule_sets(product: Produ
     )
     line["permissions"]["agent"]["widest_in_force"] = right
     assert not [p for p in product.function("rollup_problems")(line) if "widest_in_force" in p]
+
+
+# --- Codex's review of #120 at 6594431: a rule set the product's own policy denies is configured, never in force.
+@pytest.mark.happy
+def test_install_widest_in_force_leaves_out_a_rule_set_not_in_force(product: Product) -> None:
+    denied = _set("user", {"interpreter-or-shell": 1}) | {"in_force": "no"}
+    answer = _widest(product, _sets(denied, _set("user", {"narrow": 1})))
+    assert answer["value"] == "narrow-rules-only"
+
+
+@pytest.mark.happy
+def test_rollup_problems_accepts_a_line_with_a_rule_set_not_in_force(product: Product) -> None:
+    """widest_configured counts the denied set's rules; widest_in_force does not: the line is consistent."""
+    line = spec.example(1)
+    agent = line["permissions"]["agent"]
+    sets = agent["rule_sets"]["value"]
+    sets.append(_set("user", {"unrestricted-shell": 1}) | {"in_force": "no"})
+    agent["widest_configured"] = agent["widest_configured"] | {"value": "unrestricted-shell"}
+    agent["widest_in_force"] = _widest(product, agent["rule_sets"])
+    assert agent["widest_in_force"]["value"] != "unrestricted-shell"
+    assert product.function("validate_line")(json.dumps(line)) == []
+
+
+@pytest.mark.unhappy
+def test_validate_line_takes_in_force_as_a_yes_no_answer(product: Product) -> None:
+    line = spec.example(1)
+    line["permissions"]["agent"]["rule_sets"]["value"][0]["in_force"] = "maybe"
+    problems = product.function("validate_line")(json.dumps(line))
+    assert any("rule_sets.value[].in_force" in problem for problem in problems), problems

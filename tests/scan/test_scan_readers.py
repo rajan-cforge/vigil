@@ -771,6 +771,23 @@ def test_product_answers_leaves_a_denied_openclaw_agents_allowlist_out_of_force(
     assert not any(key.startswith("openclaw.") for key in answers)
 
 
+@pytest.mark.unhappy
+def test_write_scan_writes_a_denied_openclaw_agents_allowlist(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Codex's review of #120 at 6594431: the writer accepts the line; it never refuses the OpenClaw item."""
+    _discovery_settled(monkeypatch, {"openclaw"})
+    machine = _every_product(tmp_path)
+    folder = machine["roots"].home / ".openclaw"
+    folder.mkdir(parents=True)
+    approvals = {"agents": {"main": {"security": "deny", "allowlist": [{"pattern": "/fixture/bin/python3"}]}}}
+    (folder / "exec-approvals.json").write_text(json.dumps(approvals), "utf-8")
+    (folder / "openclaw.json").write_text(json.dumps({"tools": {"exec": {"security": "allowlist"}}}), "utf-8")
+    claw = [line for line in _scan(tmp_path, machine)[1:] if line["ai_agent"]["uid"] == "openclaw"]
+    assert len(claw) == 1
+    agent = claw[0]["permissions"]["agent"]
+    assert agent["widest_configured"]["value"] == "interpreter-or-shell"
+    assert agent["widest_in_force"]["value"] != "interpreter-or-shell"
+
+
 @pytest.mark.happy
 def test_product_answers_passes_openclaws_version_for_its_default_policy(tmp_path: Path) -> None:
     """R17b: from 2026.5.7 an unset policy is full on gateway and node, so the install-wide answer is bypass."""
