@@ -499,3 +499,8 @@ def test_read_openclaw_lets_a_definite_deny_decide_without_an_approvals_file(tmp
     answers = read_openclaw(home=tmp_path)
     assert answers["permissions.agent.starting_mode"]["value"] == "manual"
     assert answers["permissions.agent.rule_sets"]["value"] == []
+
+
+@pytest.mark.unhappy
+def test_read_openclaw_leaves_an_automatic_host_unknown_with_an_unknown_sandbox_mode(tmp_path):
+    assert _sandboxed(tmp_path, "auto", "invented", "2026.5.7")["reason"] == "cannot-be-known-from-disk"
