@@ -53,6 +53,7 @@ CLAIM_VERDICTS = {
     "X4": "CONFIRMED",
     "X17": "NEW",
     "C1": "CONFIRMED",
+    "C6": "CANNOT CONFIRM",
     "R17": "DIRECT",
     "G5": "CONFIRMED",
     "G6": "CONFIRMED",
@@ -62,8 +63,16 @@ CLAIM_VERDICTS = {
     "AG3": "CONFIRMED",
     "AG4": "CONFIRMED",
 }
-WEAK_VERDICTS = ("PARTLY", "NOT READ", "not reproduced here", "lead", "OBSERVED", "CONFIRMED, in part")
-ANCHORS = 22
+WEAK_VERDICTS = (
+    "PARTLY",
+    "NOT READ",
+    "CANNOT CONFIRM",
+    "not reproduced here",
+    "lead",
+    "OBSERVED",
+    "CONFIRMED, in part",
+)
+ANCHORS = 23
 
 TEAM_IDS = {
     "claude-code": "Q6L2SF6YDW",
@@ -167,12 +176,13 @@ def test_known_agents_weak_or_missing_row_means_provisional(entry):
 
 @pytest.mark.happy
 def test_known_agents_provisional_and_rulings():
-    assert {e.slug for e in KNOWN_AGENTS if e.tier_provisional} == {"ollama", "sculptor", "cluely"}
+    assert {e.slug for e in KNOWN_AGENTS if e.tier_provisional} == {"ollama", "sculptor", "cluely", "grok-build"}
     assert {e.slug: e.tier_ruling for e in KNOWN_AGENTS if e.tier_ruling} == {
         "sculptor": "owner ruled agent, 2026-12-02",
         "ollama": "reviewer accepted ai_app with flags, 2026-12-02",
         "codexbar": "reviewer accepted ai_app with flags, 2026-12-02",
         "cluely": "reviewer accepted as provisional, 2026-12-02",
+        "grok-build": "owner ruled a separate entry, 2026-12-07",
     }
 
 
@@ -226,6 +236,7 @@ def test_known_agents_ocsf_and_default_bind():
         "gemini-cli",
         "claude-in-chrome",
         "antigravity-cli",
+        "grok-build",
     }
     assert {e.slug: e.default_bind for e in KNOWN_AGENTS if e.default_bind} == {
         "ollama": ((11434, "this-machine-only"),),

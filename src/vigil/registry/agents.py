@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from vigil.registry.entry import RegistryEntry
 from vigil.registry.vocab import (
+    BASIS_NOT_READ,
     BASIS_OBSERVED,
     BASIS_VENDOR,
     BIND_LOCAL,
@@ -106,12 +107,11 @@ KNOWN_AGENTS: tuple[RegistryEntry, ...] = (
         features=_CODEX_FEATURES,
     ),
     RegistryEntry(
-        # The vendor renamed Cursor: its site reads "Cursor is now Grok Build." (read 2026-12-02).
+        # Owner ruling 2026-12-07: this is Cursor, the app (bundle and ~/.cursor); xAI's grok CLI is grok-build below.
         slug="cursor",
-        name="Grok Build",
+        name="Cursor",
         install_kind="app",
         bundle_ids=("com.todesktop.230313mzl4w4u92",),
-        extra_aliases=("grok-build",),
         tier=TIER_AGENT,
         tier_reason="Coding agent with a terminal; an allowlist lets terminal commands run without approval.",
         tier_basis=BASIS_VENDOR,
@@ -244,6 +244,24 @@ KNOWN_AGENTS: tuple[RegistryEntry, ...] = (
         tier_claims=("AG3", "AG4"),
         ocsf_type_id=OCSF_NATIVE,
         features=("transcripts",),
+    ),
+    RegistryEntry(
+        # Owner ruling 2026-12-07: xAI's grok CLI, discovery only for now. No claims row names where the program is
+        # installed (docs.x.ai/build redirected to a host that did not resolve, 2026-12-09), so the config file that
+        # claims C6 names stands in as the anchor until one does. The alias keeps the sweep out of ~/.grok.
+        slug="grok-build",
+        name="Grok Build",
+        install_kind="native-program",
+        paths=("{home}/.grok/config.toml",),
+        extra_aliases=("grok",),
+        tier=TIER_AGENT,
+        tier_reason="xAI's coding agent CLI; its config sets permission modes, rules and sandbox profiles.",
+        tier_basis=BASIS_NOT_READ,
+        tier_ruling="owner ruled a separate entry, 2026-12-07",
+        tier_claims=("C6",),
+        tier_provisional=True,
+        tier_provisional_reason="discovery only; install path and permission docs not read",
+        ocsf_type_id=OCSF_NATIVE,
     ),
 )
 """Discovery walks this table, in this order."""
