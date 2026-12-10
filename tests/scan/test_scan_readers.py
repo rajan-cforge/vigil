@@ -804,3 +804,18 @@ def test_product_answers_declares_cursor_clis_fields_when_its_reader_fails(
         "reason": "unreadable",
     }
     assert answers["permissions.agent.starting_mode"]["strength"] == "unknown"
+
+
+@pytest.mark.happy
+def test_product_answers_leaves_cursors_answers_to_the_app_without_a_cli_config(tmp_path: Path) -> None:
+    """No ~/.cursor/cli-config.json, no evidence the CLI is used: Cursor's sandbox is the app's, unjoined."""
+    machine = _every_product(tmp_path)
+    folder = machine["roots"].home / ".cursor"
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "sandbox.json").write_text(json.dumps({"enabled": True}), "utf-8")
+    from vigil.registry import Agent, Tri, TriValue
+    from vigil.scan._readers import product_answers
+
+    agent = Agent(id="cursor", name="Cursor", known=True, installed=TriValue(Tri.YES))
+    answers = product_answers(agent, machine, machine["roots"], {})
+    assert answers["permissions.agent.sandbox"]["value"] == "on"
