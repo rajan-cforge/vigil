@@ -107,6 +107,16 @@ class TestRegistryEntry:
         assert '"' in make(tier_reason='Vendor: "runs agents".').tier_reason
 
     @pytest.mark.happy
+    @pytest.mark.parametrize("relay", ["yes", "no"])
+    def test_registry_entry_records_a_vendor_relay_statement_with_its_claims_row(self, relay):
+        entry = make(remote_relay=relay, remote_relay_claims=("RL1",))
+        assert (entry.remote_relay, entry.remote_relay_claims) == (relay, ("RL1",))
+
+    @pytest.mark.happy
+    def test_registry_entry_without_a_vendor_relay_statement_leaves_it_empty(self):
+        assert (make().remote_relay, make().remote_relay_claims) == ("", ())
+
+    @pytest.mark.happy
     def test_registry_entry_is_frozen(self):
         with pytest.raises(AttributeError):
             make().tier = "ai_app"  # type: ignore[misc]
@@ -182,6 +192,15 @@ class TestRegistryEntry:
             ({"default_bind": (("80", "this-machine-only"),)}, "port"),
             ({"default_bind": ((80, "localhost"),)}, "bind"),
             ({"install_kind": "browser-extension"}, "extension"),
+            ({"remote_relay": "maybe", "remote_relay_claims": ("RL1",)}, "remote_relay"),
+            ({"remote_relay": "unknown", "remote_relay_claims": ("RL1",)}, "remote_relay"),
+            ({"remote_relay": "yes"}, "remote_relay_claims"),
+            ({"remote_relay": "no"}, "remote_relay_claims"),
+            ({"remote_relay_claims": ("RL1",)}, "remote_relay_claims"),
+            ({"remote_relay": "yes", "remote_relay_claims": ("rl1",)}, "claim"),
+            ({"remote_relay": "yes", "remote_relay_claims": ("RL1", "RL1")}, "claim"),
+            ({"remote_relay": "yes", "remote_relay_claims": "RL1"}, "claim"),
+            ({"tier": "ai_app", "remote_relay": "yes", "remote_relay_claims": ("RL1",)}, "agent"),
             ({"bundle_ids": ()}, "anchor"),
             ({"tier_basis": "install-observation", "tier_reason": 'Says "hello".'}, "quote"),
             ({"tier_basis": "install-observation", "tier_reason": "Says “hello”."}, "quote"),

@@ -337,3 +337,43 @@ def test_known_agents_declare_the_features_their_readers_produce(slug: str, feat
 
     entry = next(entry for entry in KNOWN_AGENTS if entry.slug == slug)
     assert set(entry.features) == features
+
+
+# The claims rows a relay statement cites, with the verdict docs/claims.md gives each (draft rows RL1 to RL7).
+RELAY_VERDICTS = {
+    "RL1": "DIRECT",
+    "RL2": "DIRECT",
+    "RL3": "DIRECT",
+    "RL4": "DIRECT",
+    "RL5": "DIRECT",
+    "RL6": "DIRECT",
+    "RL7": "DIRECT",
+}
+
+
+@pytest.mark.happy
+@pytest.mark.parametrize("claim", sorted(RELAY_VERDICTS))
+def test_known_agents_relay_claims_are_rows_in_the_claims_file(claim):
+    assert RELAY_VERDICTS[claim] in claims_row(claim)
+
+
+@pytest.mark.unhappy
+@pytest.mark.parametrize("entry", KNOWN_AGENTS, ids=lambda e: e.slug)
+def test_known_agents_relay_statements_cite_only_direct_rows(entry):
+    """A yes or no rests on a page read directly; a relayed or weak row is no basis for it."""
+    for claim in entry.remote_relay_claims:
+        assert RELAY_VERDICTS.get(claim) == "DIRECT", (entry.slug, claim)
+
+
+@pytest.mark.happy
+def test_known_agents_relay_statements():
+    assert {e.slug: (e.remote_relay, e.remote_relay_claims) for e in KNOWN_AGENTS if e.remote_relay} == {
+        "claude-code": ("yes", ("RL1",)),
+        "claude-in-chrome": ("yes", ("RL2",)),
+        "codex-cli": ("yes", ("RL3",)),
+        "chatgpt-desktop": ("yes", ("RL3",)),
+        "cursor": ("yes", ("RL4",)),
+        "grok-build": ("yes", ("RL5",)),
+        "antigravity-cli": ("yes", ("RL6",)),
+        "openclaw": ("yes", ("RL7",)),
+    }

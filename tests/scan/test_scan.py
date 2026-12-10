@@ -685,3 +685,85 @@ def test_write_scan_finds_grok_build_by_its_config_file(tmp_path: Path) -> None:
     assert "grok-build" not in {line["ai_agent"]["uid"] for line in lines[1:]}
     absent = lines[0]["not_installed"]
     assert "grok-build" not in absent["value"] and absent["coverage"] == "partial" and absent["missing"]
+
+
+# --- Vendor facts from the registry: the cloud relay and the account's connectors (PLAN item 2).
+_AGENT_SLUGS = {entry.slug for entry in KNOWN_AGENTS if entry.tier == "agent"}
+_RELAY_YES = {"value": "yes", "strength": "likely", "basis": ["registry", "vendor-documentation"]}
+_UNDOCUMENTED = {"value": None, "strength": "unknown", "reason": "undocumented-by-vendor"}
+_HELD = {"value": None, "strength": "unknown", "reason": "held-in-vendor-account"}
+EXPECTED_RELAY = {
+    "claude-code": _RELAY_YES,
+    "claude-in-chrome": _RELAY_YES,
+    "codex-cli": _RELAY_YES,
+    "chatgpt-desktop": _RELAY_YES,
+    "cursor": _RELAY_YES,
+    "grok-build": _RELAY_YES,
+    "antigravity-cli": _RELAY_YES,
+    "openclaw": _RELAY_YES,
+    "gemini-cli": _UNDOCUMENTED,
+    "sculptor": _UNDOCUMENTED,
+}
+"""What each vendor's own documentation says about a cloud relay (draft claims rows RL1 to RL9)."""
+
+
+def _every_agent(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, dict]:
+    _discovery_settled(monkeypatch, _AGENT_SLUGS)
+    machine, _program = _plant(tmp_path)
+    lines = _scan(tmp_path, machine)
+    for line in lines:
+        assert validate_line(json.dumps(line)) == []
+    return {line["ai_agent"]["uid"]: line for line in lines[1:]}
+
+
+@pytest.mark.happy
+@pytest.mark.parametrize(("slug", "expected"), sorted(EXPECTED_RELAY.items()))
+def test_write_scan_writes_the_relay_the_vendor_documents(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, slug: str, expected: dict
+) -> None:
+    """With no reader for it, connections.remote_relay is the registry's vendor fact: yes where the vendor documents
+    a relay, unknown undocumented-by-vendor where no vendor page says either way, never no."""
+    item = _every_agent(tmp_path, monkeypatch)[slug]
+    assert item["connections"]["remote_relay"] == expected
+
+
+@pytest.mark.happy
+def test_write_scan_gives_every_agent_a_relay_answer_from_a_reader_or_the_registry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """No agent record leaves the relay at no-reader."""
+    items = _every_agent(tmp_path, monkeypatch)
+    assert set(items) == _AGENT_SLUGS
+    for slug, item in items.items():
+        assert item["connections"]["remote_relay"].get("reason") != "no-reader", slug
+
+
+@pytest.mark.unhappy
+def test_write_scan_keeps_the_relay_answer_its_reader_gave(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Claude Desktop's reader answers from the preferences file; with no application folder that answer is
+    not-looked-at, and the registry does not overwrite it."""
+    relay = _every_agent(tmp_path, monkeypatch)["claude-desktop"]["connections"]["remote_relay"]
+    assert relay["strength"] == "unknown" and relay["reason"] != "no-reader"
+    assert "registry" not in relay.get("basis", [])
+
+
+@pytest.mark.happy
+def test_write_scan_writes_account_connectors_as_held_in_the_vendor_account(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Connectors a user adds in the vendor's account are not on the Mac: every agent record says so."""
+    items = _every_agent(tmp_path, monkeypatch)
+    for slug, item in items.items():
+        assert item["connections"]["account_connectors"] == _HELD, slug
+
+
+@pytest.mark.happy
+def test_write_scan_writes_no_vendor_relay_fact_on_an_ai_app_record(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The relay and the account's connectors are agent fields; an AI-enabled app's record carries neither."""
+    _discovery_settled(monkeypatch, {"claude-code", "ollama"})
+    machine, _program = _plant(tmp_path)
+    item = _item(_scan(tmp_path, machine), "ollama")
+    assert "remote_relay" not in item.get("connections", {})
+    assert "account_connectors" not in item.get("connections", {})
