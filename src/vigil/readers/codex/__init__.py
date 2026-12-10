@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+import hashlib
 from collections import Counter
 from collections.abc import Sequence
 from datetime import datetime
 from pathlib import Path
 from typing import Literal
 
-from vigil.readers._common import _add_evidence, _settings_home
+from vigil.readers._common import _add_evidence, _evidence_file, _settings_home
 from vigil.readers._toml_stream import _Fact, scan_toml
 from vigil.readers.claude_code_transcripts import WINDOW_DAYS, _build_credentials_used
 from vigil.readers.codex._activity import _window
@@ -205,28 +206,60 @@ def _observed_mode(modes: set[str], gaps: set[str], strength: str, vendor_inferr
     return _unknown("cannot-be-known-from-disk")
 
 
-def _trust(gap: str | None, facts: tuple[_Fact, ...]) -> dict[str, object]:
+def _trust(gap: str | None, facts: tuple[_Fact, ...]) -> tuple[set[bytes], str | None]:
     if gap:
-        return _unknown(gap)
+        return set(), gap
     trust = [fact for fact in facts if fact.path == ("projects", "*", "trust_level")]
-    missing = set()
     # An inline table may contain additional projects hidden from key selection.
     for fact in facts:
         if fact.path == ("projects",) and fact.form != "header":
-            return _unknown("not-looked-at" if fact.form == "table" else "unreadable")
+            return set(), "not-looked-at" if fact.form == "table" else "unreadable"
     blocked = {fact.groups for fact in facts if fact.path == ("projects", "*") and fact.form != "header"}
-    if blocked or any(fact.value is None for fact in trust):
-        missing.add("unreadable")
-    count = sum(fact.value == "trusted" and fact.groups not in blocked for fact in trust)
-    return _unknown("unreadable") if missing and not count else _answer(count, missing=missing)
+    trusted = {fact.groups[0] for fact in trust if fact.value == "trusted" and fact.groups not in blocked}
+    return trusted, "unreadable" if blocked or any(fact.value is None for fact in trust) else None
+
+
+def _select_project_configs(
+    candidates: Sequence[Path], trusted: set[bytes], trust_gap: str | None, home: Path | None
+) -> tuple[list[Path], set[str]]:
+    selected = []
+    unseen = trusted.copy()
+    gaps = {trust_gap} if trust_gap else set()
+    for folder in dict.fromkeys(candidates):
+        if _evidence_file(folder, home) is None:
+            gaps.add("not-looked-at")
+            continue
+        fingerprint = hashlib.sha256(str(folder).encode()).digest()
+        if fingerprint not in trusted:
+            continue
+        config = folder / ".codex/config.toml"
+        try:
+            if config.parent.resolve() != config.parent:
+                gaps.add("not-looked-at")
+                continue
+        except (OSError, RuntimeError, ValueError):
+            gaps.add("unreadable")
+            continue
+        unseen.discard(fingerprint)
+        selected.append(config)
+    if unseen:
+        gaps.add("not-looked-at")
+    return selected, gaps
+
+
+def _project_rule_paths(paths: Sequence[Path], home: Path | None) -> list[tuple[Path, str]]:
+    named = []
+    for path in paths:
+        folder = path.parent.parent if path.parent.name == ".codex" else path.parent
+        if (label := _evidence_file(folder, home)) is not None:
+            named.append((path, label))
+    return named
 
 
 def _inventory(
-    layers: Sequence[tuple[str, tuple[str | None, tuple[_Fact, ...]]]], projects_missing: bool
+    layers: Sequence[tuple[str, tuple[str | None, tuple[_Fact, ...]]]], project_missing: set[str]
 ) -> tuple[dict[str, object], dict[str, object]]:
-    gaps = {"held-in-vendor-account"}
-    if projects_missing:
-        gaps.add("not-looked-at")
+    gaps = {"held-in-vendor-account", *project_missing}
     credential_gaps = set()
     credentials: Counter[tuple[str, str | None]] = Counter()
     servers: list[dict[str, str]] = []
@@ -311,16 +344,28 @@ def read_codex(
     legacy_managed: Path | None = None,
     profile: Path | None = None,
     trusted_projects: Sequence[Path] | None = None,
+    project_dirs: Sequence[Path] | None = None,
     sessions: Sequence[Path] | None = None,
     observed_at: datetime | None = None,
     session_missing: Sequence[Literal["unreadable", "not-looked-at"]] = (),
     home: Path | None = None,
 ) -> dict[str, dict[str, object]]:
-    """Return Codex-family settings and attributable session answers from caller-selected paths."""
+    """Return Codex settings and session answers, filtering discovered project folders by stored trust."""
     if agent.id not in _IDS:
         return {}
     user_layer = _read(user)
-    projects = [_read(path) for path in trusted_projects or ()]
+    known_home = home or (_settings_home(user, Path(".codex/config.toml")) if user is not None else None)
+    trusted, trust_gap = _trust(*user_layer)
+    trust_answer = (
+        _unknown(trust_gap)
+        if trust_gap and not trusted
+        else _answer(len(trusted), missing={trust_gap} if trust_gap else None)
+    )
+    project_paths = list(trusted_projects or ())
+    discovery_gaps = {"not-looked-at"} if trusted_projects is None else set()
+    if project_dirs is not None:
+        project_paths, discovery_gaps = _select_project_configs(project_dirs, trusted, trust_gap, known_home)
+    projects = [_read(path) for path in project_paths]
     requirements_status = scan_toml(managed, {})[0] if managed is not None else "not-looked-at"
     legacy_status, legacy_facts = (
         scan_toml(legacy_managed, _FIELDS, key_parts=_CREDENTIAL_PARTS, server_names=True)
@@ -349,12 +394,12 @@ def read_codex(
             ("user", profile_layer),
             *(("project", project) for project in projects),
         ],
-        trusted_projects is None,
+        discovery_gaps,
     )
-    project_gaps = {gap for gap, _ in projects if gap}
+    project_gaps = {gap for gap, _ in projects if gap} | discovery_gaps
     project_answer = (
-        _unknown("not-looked-at")
-        if trusted_projects is None
+        _unknown("unreadable" if "unreadable" in project_gaps else "not-looked-at")
+        if project_gaps and not projects
         else _answer(
             {"known": len(projects), "read": len(projects) - sum(gap is not None for gap, _ in projects)},
             missing=project_gaps,
@@ -375,12 +420,11 @@ def read_codex(
             profile_layers = ()
         elif selected.form != "string":
             profile_layers = ((None, ("unreadable", ())),)
-    known_home = home or (_settings_home(user, Path(".codex/config.toml")) if user is not None else None)
     layers = (
         (system, system_layer),
         (user, user_layer),
         *profile_layers,
-        *zip(trusted_projects or (), projects, strict=True),
+        *zip(project_paths, projects, strict=True),
         (legacy_managed, legacy),
     )
     sandbox = _sandbox(layers, known_home)
@@ -397,7 +441,10 @@ def read_codex(
         sandbox = _answer(mode, strength, "transcript", missing=evidence.gaps)
     elif sessions is not None and evidence.gaps and sandbox["value"] is not None:
         sandbox["missing"] = sorted(set(sandbox["missing"]) | evidence.gaps)
-    rule_sets, widest = _read_rules(user, system, legacy_managed, profile, trusted_projects or ())
+    rule_paths = _project_rule_paths(project_paths, known_home)
+    if len(rule_paths) != len(project_paths):
+        discovery_gaps.add("not-looked-at")
+    rule_sets, widest = _read_rules(user, system, legacy_managed, profile, rule_paths, discovery_gaps)
     return {
         **_activity_answers(evidence, strength, sessions is not None and window is not None),
         "permissions.agent.sandbox": sandbox,
@@ -413,7 +460,7 @@ def read_codex(
         ),
         "permissions.agent.bypass_previously_accepted": _unknown("cannot-be-known-from-disk"),
         "permissions.agent.shared_settings_with": _answer([_IDS[agent.id]], basis="registry"),
-        "permissions.agent.trusted_projects": _trust(*user_layer),
+        "permissions.agent.trusted_projects": trust_answer,
         "permissions.agent.projects": project_answer,
         "connections.tool_servers": servers,
         "credentials.in_settings": credentials,
