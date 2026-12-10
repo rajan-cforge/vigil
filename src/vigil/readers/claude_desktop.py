@@ -33,6 +33,11 @@ _WIDEST_FIRST = ("bypass", "other", "auto", "dont-ask", "accept-edits", "manual"
 """A mode the reader does not know ranks just below bypass: it could be wider than any it knows."""
 _CREDENTIAL_NAME = re.compile(r"(?i)key|token|secret|passw|auth|credential")
 _PREFERENCE_KEYS = ("bypassPermissionsGateByAccount", "ccRemoteControlDefaultEnabled", "remoteControlStayReachable")
+_PREFERENCE_KEYS += ("coworkBrowserToolsEnabled", "coworkScheduledTasksEnabled", "ccdScheduledTasksEnabled")
+_PREFERENCE_KEYS += ("remoteControlPinnedFolders", "remoteChatFolderGrants")
+_SWITCHES = ("connections.browser_tools", "connections.scheduled_tasks", "connections.remote_folders")
+_BROWSER_WIDEST_FIRST = ("skip-approvals", "other", "auto", "manual")
+"""Claims D5 names the browser modes Manual, Auto and Skip; a word the reader does not know ranks just below Skip."""
 
 
 def default_claude_desktop_dir(home: Path) -> Path:
@@ -64,6 +69,10 @@ class _Config:
         self.secret_names = 0
         self.gates: list[bool] = []
         self.relay: list[bool] = []
+        self.browser_tools: list[bool] = []
+        self.scheduled: list[bool] = []
+        self.pinned: int | None = None
+        self.granted: int | None = None
 
 
 def _bool(stream: JsonStream) -> bool:
@@ -110,44 +119,92 @@ def _parse_config(stream: JsonStream) -> _Config:
             stream.scan_object((), lambda _account, _ln: config.gates.append(_bool(stream)))
         elif key in ("ccRemoteControlDefaultEnabled", "remoteControlStayReachable"):
             config.relay.append(_bool(stream))
+        elif key == "coworkBrowserToolsEnabled":
+            config.browser_tools.append(_bool(stream))
+        elif key in ("coworkScheduledTasksEnabled", "ccdScheduledTasksEnabled"):
+            config.scheduled.append(_bool(stream))
+        elif key == "remoteControlPinnedFolders":
+            config.pinned = _count(stream, 2)  # folder names are skipped: counts only (owner, 2026-12-09)
+        elif key == "remoteChatFolderGrants":
+            config.granted = 0
+            stream.scan_object((), lambda _org, _ln: stream.scan_object(("folders",), on_grant))
         else:
             stream.skip_value(2)
+
+    def on_grant(key: str | object, _line: int) -> None:
+        if key == "folders":
+            config.granted = (config.granted or 0) + _count(stream, 4)
+        else:
+            stream.skip_value(4)
 
     stream.scan_object(("mcpServers", "preferences"), on_root)
     return config
 
 
-def _parse_session(stream: JsonStream) -> str | None:
-    found: list[str] = []
+def _count(stream: JsonStream, depth: int) -> int:
+    """The number of entries in a JSON array, each skipped unread."""
+    seen = [0]
+
+    def on_item() -> None:
+        seen[0] += 1
+        stream.skip_value(depth + 1)
+
+    stream.scan_array(on_item)
+    return seen[0]
+
+
+def _browser_word(raw: str) -> str:
+    word = raw.lower()
+    if "skip" in word or "bypass" in word:
+        return "skip-approvals"
+    if "auto" in word:
+        return "auto"
+    return "manual" if word in ("manual", "ask", "default") else "other"
+
+
+def _parse_session(stream: JsonStream) -> dict[str, object]:
+    found: dict[str, object] = {}
 
     def on_root(key: str | object, _line: int) -> None:
         if key == "permissionMode" and stream.ws() == 34:
             raw = stream.match_string(tuple(_MODES))
-            found.append(_MODES.get(raw, "other") if isinstance(raw, str) else "other")
+            found["mode"] = _MODES.get(raw, "other") if isinstance(raw, str) else "other"
+        elif key == "chromePermissionMode" and stream.ws() == 34:
+            raw = stream.capture_string(_SERVER_NAME_LIMIT)
+            found["browser"] = _browser_word(raw) if raw is not None else "other"
+        elif key == "egressAllowedDomains":
+            found["domains"] = _count(stream, 1)  # domain names are skipped: a count only (owner, 2026-12-09)
         else:
             stream.skip_value(1)
 
-    stream.scan_object(("permissionMode",), on_root)
-    return found[-1] if found else None
+    stream.scan_object(("permissionMode", "chromePermissionMode", "egressAllowedDomains"), on_root)
+    return found
 
 
-def _mode(sessions: Sequence[Path] | None) -> dict[str, object]:
-    """The widest permissionMode over the Code sessions (OBS-D11), as Codex reports its widest observed mode."""
+def _sessions(sessions: Sequence[Path] | None) -> dict[str, dict[str, object]]:
+    """Over the Code sessions (OBS-D11): the widest permissionMode, as Codex reports its widest observed mode; the
+    widest browser mode; and the most network domains one session allows (owner, 2026-12-09)."""
+    fields = ("permissions.agent.starting_mode", "permissions.agent.browser_mode", "permissions.agent.network_domains")
     if sessions is None:
-        return _unknown("not-looked-at")
-    modes: set[str] = set()
+        return {field: _unknown("not-looked-at") for field in fields}
+    seen: dict[str, list[object]] = {"mode": [], "browser": [], "domains": []}
     gaps: set[str] = set()
     for path in sessions:
-        status, mode = read_json_file(path, _parse_session)
+        status, found = read_json_file(path, _parse_session)
         if status == "unreadable":
             gaps.add("unreadable")
-        elif mode is not None:
-            modes.add(mode)
-    if not modes:
-        return _unknown("unreadable" if gaps else "cannot-be-known-from-disk")
-    answer = _answer(min(modes, key=_WIDEST_FIRST.index), "likely", missing=gaps)
-    answer["determined_by"] = "settings-file"
-    return answer
+        for key, value in (found or {}).items():
+            seen[key].append(value)
+    empty = _unknown("unreadable" if gaps else "cannot-be-known-from-disk")
+    answers: dict[str, dict[str, object]] = {field: dict(empty) for field in fields}
+    if seen["mode"]:
+        answers[fields[0]] = _answer(min(seen["mode"], key=_WIDEST_FIRST.index), "likely", missing=gaps)
+        answers[fields[0]]["determined_by"] = "settings-file"
+    if seen["browser"]:
+        answers[fields[1]] = _answer(min(seen["browser"], key=_BROWSER_WIDEST_FIRST.index), "likely", missing=gaps)
+    if seen["domains"]:
+        answers[fields[2]] = _answer(max(seen["domains"]), "likely", missing=gaps)  # type: ignore[type-var]
+    return answers
 
 
 def _switch(values: list[bool]) -> dict[str, object]:
@@ -162,7 +219,7 @@ def read_claude_desktop(
     """Return Claude Desktop's answers from its application folder and the Code-session files the caller lists."""
     answers: dict[str, dict[str, object]] = {
         "connections.account_connectors": _unknown("held-in-vendor-account"),
-        "permissions.agent.starting_mode": _mode(sessions),
+        **_sessions(sessions),
     }
     if app_dir is None:
         status, config = "not-looked-at", None
@@ -170,7 +227,7 @@ def read_claude_desktop(
         status, config = read_json_file(app_dir / CONFIG_NAME, _parse_config)
     if status in ("unreadable", "not-looked-at") or (status != "missing" and config is None):
         reason = status if status == "not-looked-at" else "unreadable"
-        for field in ("connections.tool_servers", "credentials.in_settings", "connections.remote_relay"):
+        for field in ("connections.tool_servers", "credentials.in_settings", "connections.remote_relay", *_SWITCHES):
             answers[field] = _unknown(reason)
         answers["permissions.agent.bypass_available"] = _unknown(reason)
         return answers
@@ -196,4 +253,11 @@ def read_claude_desktop(
     }
     answers["permissions.agent.bypass_available"] = _switch(config.gates)
     answers["connections.remote_relay"] = _switch(config.relay)
+    answers["connections.browser_tools"] = _switch(config.browser_tools)
+    answers["connections.scheduled_tasks"] = _switch(config.scheduled)
+    if config.pinned is None or config.granted is None:
+        answers["connections.remote_folders"] = _unknown("cannot-be-known-from-disk")
+    else:
+        folders = {"pinned": config.pinned, "granted": config.granted}
+        answers["connections.remote_folders"] = _answer(folders, "likely", "preferences-file")
     return answers

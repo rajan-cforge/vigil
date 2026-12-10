@@ -346,7 +346,7 @@ def _scalar(path: str, node: object, line: dict) -> list[str]:
     if shape and not _unknown_answer_value(line, path, node):
         if not (isinstance(node, str) and shape.fullmatch(node)):
             problems.append(f"{path}: not of the documented shape")
-    if path in _WHOLE_NUMBERS and not (type(node) is int and node >= 0):
+    if path in _WHOLE_NUMBERS and node is not None and not (type(node) is int and node >= 0):
         problems.append(f"{path}: a whole number, 0 or more")
     if path in ("exposure.listening.value[].port", "exposure.configured.value[].port"):
         if type(node) is not int or not PORT_RANGE[0] <= node <= PORT_RANGE[1]:
