@@ -449,7 +449,7 @@ def test_rollup_problems_accepts_a_line_with_a_rule_set_not_in_force(product: Pr
 
 
 @pytest.mark.unhappy
-@pytest.mark.parametrize("marker", ["maybe", "yes", None, False])
+@pytest.mark.parametrize("marker", ["maybe", "yes", None, False, ["no"], {"no": "no"}, {}, []])
 def test_validate_line_takes_only_no_for_in_force(product: Product, marker: object) -> None:
     """Owner's ruling 2026-12-10: when present, in_force is "no"; any other value, null included, is refused."""
     line = spec.example(1)
