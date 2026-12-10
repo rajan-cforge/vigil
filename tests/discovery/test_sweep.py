@@ -217,7 +217,8 @@ def test_sweep_unlisted_skips_registry_product_folders_without_caller_hints(tmp_
         return open_directory(path, *args)
 
     monkeypatch.setattr(discovery, "_directory_fd", guarded)
-    answer = sweep_unlisted((cursor, _entry()), roots, signed_apps={})
+    grok = next(entry for entry in KNOWN_AGENTS if entry.slug == "grok-build")
+    answer = sweep_unlisted((cursor, grok, _entry()), roots, signed_apps={})
     assert [(hit.name, hit.signal) for hit in answer.hits] == [
         ("different", "tool-server-config"),
         ("unlisted", "tool-server-config"),
