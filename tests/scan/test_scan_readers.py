@@ -762,7 +762,7 @@ def test_product_answers_leaves_a_denied_openclaw_agents_allowlist_out_of_force(
     machine = _every_product(tmp_path)
     folder = machine["roots"].home / ".openclaw"
     folder.mkdir(parents=True)
-    approvals = {"agents": {"main": {"security": "deny", "allowlist": [{"pattern": "/fixture/bin/python3*"}]}}}
+    approvals = {"agents": {"main": {"security": "deny", "allowlist": [{"pattern": "/fixture/bin/python3"}]}}}
     (folder / "exec-approvals.json").write_text(json.dumps(approvals), "utf-8")
     agent = Agent(id="openclaw", name="OpenClaw", known=True, installed=TriValue(Tri.YES), version="2026.4.1")
     answers = product_answers(agent, machine, machine["roots"], {})
