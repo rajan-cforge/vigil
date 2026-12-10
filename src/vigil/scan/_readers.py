@@ -32,9 +32,13 @@ from vigil.readers.claude_code_modes import default_claude_code_mode_paths, read
 from vigil.readers.claude_code_transcripts import default_claude_code_transcripts_dir, read_claude_code_transcripts
 from vigil.readers.claude_desktop import default_claude_desktop_dir, read_claude_desktop
 from vigil.readers.codex import read_codex
-from vigil.readers.credentials import read_agent_login_in_reach, read_developer_credentials_in_reach
+from vigil.readers.credentials import (
+    _file_metadata,
+    _file_protection,
+    read_agent_login_in_reach,
+    read_developer_credentials_in_reach,
+)
 from vigil.readers.credentials.identifiers import read_identified_credentials_in_reach
-from vigil.readers.gemini_cli import _login_files as _gemini_login_files
 from vigil.readers.gemini_cli import read_gemini_cli
 from vigil.readers.grok_build_permissions import default_grok_build_permission_paths, read_grok_build_permissions
 from vigil.readers.openclaw import read_openclaw
@@ -91,7 +95,7 @@ _GEMINI_FIELDS = ("activity.active_days", "activity.tool_uses", "connections.hoo
 _GEMINI_FIELDS += ("connections.tool_servers", "credentials.in_settings", "permissions.agent.bypass_available")
 _GEMINI_FIELDS += ("permissions.agent.rule_sets", "permissions.agent.sandbox", "permissions.agent.starting_mode")
 _GEMINI_FIELDS += ("permissions.agent.widest_configured", "run.ever_used", "run.last_active_at")
-_OAUTH_EVIDENCE = "~/.gemini/oauth_creds.json"
+_OAUTH_FILE = Path(".gemini/oauth_creds.json")
 _DESKTOP_FIELDS = ("connections.tool_servers", "credentials.in_settings", "permissions.agent.bypass_available")
 _DESKTOP_FIELDS += ("connections.remote_relay", "connections.account_connectors", "permissions.agent.starting_mode")
 _AG_CONN_FIELDS = ("connections.tool_servers", "connections.hooks", "connections.plugins", _IN_SETTINGS)
@@ -219,20 +223,73 @@ def _codex_sessions(home: Path) -> tuple[list[Path] | None, list[str]]:
     return (found if listed else None), sorted(missing)
 
 
+def _listing(folder: Path, suffix: str) -> tuple[list[Path], set[str]]:
+    """Regular files under a folder whose names end with suffix, and what the listing could not cover: a link it did
+    not follow or a list cut at the cap is not-looked-at; a folder it could not list is unreadable. An absent folder
+    is an empty list with no gap (Codex's review of #123)."""
+    found: list[Path] = []
+    gaps: set[str] = set()
+    if folder.is_symlink():
+        return [], {"not-looked-at"}
+    if not folder.is_dir():
+        return [], set()
+    try:
+        for parent, folders, names in os.walk(folder, onerror=_raise):
+            linked = [name for name in folders if Path(parent, name).is_symlink()]
+            folders[:] = [name for name in folders if name not in linked]
+            files = [Path(parent, name) for name in names if name.endswith(suffix)]
+            if linked or any(path.is_symlink() for path in files):
+                gaps.add("not-looked-at")
+            found += [path for path in files if not path.is_symlink()]
+            if len(found) >= FILE_LIST_LIMIT:
+                gaps.add("not-looked-at")
+                break
+    except OSError:
+        return [], {"unreadable"}
+    return sorted(path for path in found[:FILE_LIST_LIMIT] if path.is_file()), gaps
+
+
+def _with_gaps(answers: dict[str, object], fields: Sequence[str], gaps: set[str]) -> None:
+    """Mark each known answer partial with the listing gaps it rests on; an unknown answer keeps its own reason."""
+    for field in fields:
+        answer = answers.get(field)
+        if not gaps or not isinstance(answer, dict) or answer.get("strength") == "unknown":
+            continue
+        earlier = answer.get("missing") if answer.get("coverage") == "partial" else []
+        answers[field] = {
+            **answer,
+            "coverage": "partial",
+            "missing": sorted({*(earlier if isinstance(earlier, list) else []), *gaps}),
+        }
+
+
+_GEMINI_FED = {
+    "policies": ("permissions.agent.rule_sets", "permissions.agent.widest_configured"),
+    "extensions": ("connections.tool_servers", "connections.hooks", "connections.plugins"),
+    "chats": ("activity.active_days", "activity.tool_uses", "run.last_active_at", "run.ever_used"),
+}
+"""Which answers each Gemini CLI listing feeds, so its gaps are carried there."""
+
+
 def _gemini(agent: Agent, machine: Mapping, home: Path, observed: datetime, readers: dict) -> dict[str, object]:
     """Gemini CLI (#118): system files from the machine mapping (G1, G11); user policies, extension manifests (G14)
-    and chat files under tmp/<hash>/chats (G17) listed from the home. No trusted folder is known (G9), so trusted
-    projects are not looked at. Its login files are counted by the shared inventory, once per file."""
+    and chat files under tmp/<hash>/chats (G17) listed from the home, each listing's gaps carried to the answers it
+    feeds. No trusted folder is known (G9), so trusted projects are not looked at. Its login files are counted by the
+    shared inventory, once per file."""
     paths = {key: machine.get(f"gemini_{key}") for key in ("system_settings", "system_defaults", "admin_policies")}
     paths = {key: path if isinstance(path, Path) else None for key, path in paths.items()}
     gemini = home / ".gemini"
-    policies = [(path, "user") for path in _files(gemini / "policies", ".toml") or []]
+    user_policies, policy_gaps = _listing(gemini / "policies", ".toml")
+    policies = [(path, "user") for path in user_policies]
     if paths["admin_policies"] is not None:
-        policies += [(path, "managed") for path in _files(paths["admin_policies"], ".toml") or []]
-    extensions = [path for path in _files(gemini / "extensions", ".json") or [] if path.name == "gemini-extension.json"]
-    chats = _files(gemini / "tmp", ".json") or []
-    chats += _files(gemini / "tmp", ".jsonl") or []
-    sessions = sorted(path for path in chats if path.parent.name == "chats")
+        admin, admin_gaps = _listing(paths["admin_policies"], ".toml")
+        policies += [(path, "managed") for path in admin]
+        policy_gaps |= admin_gaps
+    manifests, extension_gaps = _listing(gemini / "extensions", ".json")
+    extensions = [path for path in manifests if path.name == "gemini-extension.json"]
+    chats, chat_gaps = _listing(gemini / "tmp", ".json")
+    more, more_gaps = _listing(gemini / "tmp", ".jsonl")
+    sessions = sorted(path for path in chats + more if path.parent.name == "chats")
     answers = _call(
         readers,
         "agent-settings",
@@ -249,6 +306,8 @@ def _gemini(agent: Agent, machine: Mapping, home: Path, observed: datetime, read
         ),
     )
     answers.pop(_IN_REACH, None)
+    for key, gaps in (("policies", policy_gaps), ("extensions", extension_gaps), ("chats", chat_gaps | more_gaps)):
+        _with_gaps(answers, _GEMINI_FED[key], gaps)
     answers["permissions.agent.widest_in_force"] = install_widest_in_force(
         answers.get("permissions.agent.rule_sets"),
         agent_id=agent.id,
@@ -259,12 +318,16 @@ def _gemini(agent: Agent, machine: Mapping, home: Path, observed: datetime, read
 
 
 def _gemini_oauth(home: Path) -> object:
-    """Gemini CLI's OAuth file (G16), which the inventory does not list: in reach of every agent. The MCP token file
-    beside it is the inventory's, so only this one is taken, and counted once."""
-    found = _gemini_login_files(home)
-    kept = [entry for entry in found.get("value") or [] if _OAUTH_EVIDENCE in str(entry.get("evidence"))]
-    # Only a file found joins the answer: its absence says nothing the inventory does not already say.
-    return {"value": kept, "strength": "exact", "basis": ["file-metadata"], "coverage": "complete"} if kept else None
+    """Gemini CLI's OAuth file (G16), which the inventory does not list: in reach of every agent, counted once (the
+    MCP token file beside it is the inventory's). Absent: nothing to add. Metadata that cannot be inspected: an
+    unreadable gap (Codex's review of #123)."""
+    metadata, gap = _file_metadata(home / _OAUTH_FILE)
+    if gap:
+        return _unknown(gap)
+    if metadata is None:
+        return None
+    entry = {"kind": "agent-login-file", "count": 1, "protection": _file_protection(metadata)}
+    return {"value": [entry], "strength": "exact", "basis": ["file-metadata"], "coverage": "complete"}
 
 
 def product_answers(agent: Agent, machine: Mapping, roots: Roots, readers: dict) -> dict[str, object]:
