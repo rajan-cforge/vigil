@@ -230,3 +230,23 @@ def test_registry_entry_lists_the_server_names_its_app_bundles():
 def test_registry_entry_refuses_a_bundled_server_name_that_is_not_a_plain_name(names):
     with pytest.raises(ValueError, match="bundled_servers"):
         make(bundled_servers=names)
+
+
+@pytest.mark.happy
+def test_registry_entry_accepts_helper_paths_as_the_only_anchor() -> None:
+    """An entry whose program path no claims row names may anchor on evidence of use alone (a config file as a helper
+    path): discovery then says installed unknown, never installed."""
+    from vigil.registry.entry import RegistryEntry
+
+    entry = RegistryEntry(
+        slug="example-cli",
+        name="Example CLI",
+        install_kind="native-program",
+        tier="agent",
+        tier_reason="Example.",
+        tier_basis="install-observation",
+        tier_provisional=True,
+        tier_provisional_reason="example",
+        helper_paths=("{home}/.example/config.toml",),
+    )
+    assert entry.paths == () and entry.helper_paths
