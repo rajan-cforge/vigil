@@ -17,9 +17,12 @@ _DM = {"pairing", "allowlist", "open", "disabled"}
 _GROUP = {"allowlist", "open", "disabled"}
 _BIND = {"loopback": "this-machine-only", "lan": "every-interface", "tailnet": "network-address"}
 _AUTH = {"none", "token", "password", "trusted-proxy"}
-_SECURITY = {"full": "bypass", "allowlist": "manual", "deny": "manual"}
-"""exec-approvals.json defaults.security (claims R17) as a starting mode: full runs anything; allowlist and deny leave
-the allowlist to decide what runs without asking."""
+_STRICTNESS = {"deny": 0, "allowlist": 1, "ask": 1, "auto": 2, "full": 3}
+"""OpenClaw exec policy values, strictest first (exec-approvals docs; reviewer's addendum 2026-12-10): security is deny,
+allowlist or full; tools.exec.mode adds ask and auto. The stricter of two layers wins."""
+_AS_MODE = {"deny": "manual", "allowlist": "manual", "ask": "manual", "auto": "auto", "full": "bypass"}
+"""full runs anything (bypass), auto is auto mode; the rest leave the allowlist to decide (deny allows nothing, so the
+rules can only over-report)."""
 _MISSING = object()
 
 
@@ -219,18 +222,54 @@ def _gateway(document: dict) -> dict[str, object]:
         return _unknown("unreadable")
 
 
-def _exec_mode(approvals: dict | None, gap: str | None) -> dict[str, object]:
-    """The install-wide starting mode from defaults.security; absent, unknown or malformed is unknown."""
-    if approvals is None:
-        return _unknown(gap or "not-looked-at")
-    defaults = approvals.get("defaults", {})
-    security = defaults.get("security") if isinstance(defaults, dict) else _MISSING
-    if security is _MISSING or (security is not None and not isinstance(security, str)):
+class _Unset(Exception):
+    """Neither exec layer sets a policy."""
+
+
+def _word(value: object) -> str | None:
+    if value is _MISSING:
+        return None
+    if not isinstance(value, str):
+        raise _BadSetting
+    if value not in _STRICTNESS:
+        raise LookupError
+    return value
+
+
+def _stricter(*values: str | None) -> str:
+    present = [value for value in values if value is not None]
+    if not present:
+        raise _Unset
+    return min(present, key=_STRICTNESS.__getitem__)
+
+
+def _exec_mode(config: dict | None, config_gap: str | None, approvals: dict | None, gap: str | None) -> dict:
+    """The widest agent's effective exec policy as the starting mode: per agent, the stricter of tools.exec (mode and
+    security) and the approvals file (agents.<id>, else defaults); an omitted value falls back to the other layer.
+    Neither file: not looked at. Unset in both layers: unknown, as the docs give no default. Unreadable or an unknown
+    word in either layer: unknown, since it could be wider."""
+    if config is None and approvals is None:
+        return _unknown(gap or config_gap or "not-looked-at")
+    if "unreadable" in (config_gap, gap):
         return _unknown("unreadable")
-    if security not in _SECURITY:
+    try:
+        tools = _section(_section(config or {}, "tools"), "exec")
+        tools_words = [_word(tools.get(key, _MISSING)) for key in ("mode", "security")]
+        default = _word(_section(approvals or {}, "defaults").get("security", _MISSING))
+        agents = [
+            _word(_object(agent).get("security", _MISSING)) for agent in _section(approvals or {}, "agents").values()
+        ]
+        tools_value = _stricter(*tools_words) if any(tools_words) else None
+        values = [_stricter(tools_value, own if own is not None else default) for own in (default, *agents)]
+    except _Unset:
+        return _unknown("undocumented-by-vendor")
+    except LookupError:
         return _unknown("cannot-be-known-from-disk")
+    except ValueError:
+        return _unknown("unreadable")
+    widest = max(values, key=_STRICTNESS.__getitem__)
     return {
-        "value": _SECURITY[security],
+        "value": _AS_MODE[widest],
         "strength": "likely",
         "basis": ["settings-file"],
         "determined_by": "settings-file",
@@ -247,7 +286,7 @@ def read_openclaw(*, home: Path, gateway_running: bool = False) -> dict[str, dic
         "permissions.agent.sandbox": _sandbox(config) if config is not None else dict(config_unknown),
         "permissions.agent.rule_sets": rule_sets,
         "permissions.agent.widest_configured": widest,
-        "permissions.agent.starting_mode": _exec_mode(approvals, approval_gap),
+        "permissions.agent.starting_mode": _exec_mode(config, config_gap, approvals, approval_gap),
         "connections.remote_control": _remote(config) if config is not None else dict(config_unknown),
         "credentials.in_settings": _credential_counts(config, approvals, {g for g in (config_gap, approval_gap) if g}),
     }
