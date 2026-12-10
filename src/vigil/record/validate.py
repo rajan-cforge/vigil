@@ -301,6 +301,8 @@ def _shaped(path: str, value: object, listed: bool, keys: frozenset[str]) -> lis
     counts = [entry[key] for entry in entries for key in sorted(keys) if path in _COUNT_MAPS]
     if not all(type(count) is int and count >= 0 for count in counts):
         return [f"{path}: each count a whole number, 0 or more, never null"]
+    if path == "exposure.configured" and not all(in_vocabulary("exposure.bound", e["bound"]) for e in entries):
+        return [f"{path}: every listener has a documented scope, never null"]
     return []
 
 
