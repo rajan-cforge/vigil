@@ -709,9 +709,10 @@ def test_write_scan_reports_install_facts_and_direct_instances(tmp_path: Path) -
     install = item["install"]
     assert install["identifier"]["value"] == "claude"
     assert install["state"]["value"] == "cannot-start"
-    assert install["copies"]["value"] == 2
+    assert install["copies"]["value"] == 1
     assert install["versions_on_disk"]["value"] == ["2.1.3", "2.10.0"]
-    assert install["source"]["reason"] == "cannot-be-known-from-disk"
+    assert install["source"]["value"] == "vendor-download"
+    assert install["source"]["strength"] == "likely"
     (instance,) = item["run"]["instances"]["value"]
     assert item["run"]["instances"]["coverage"] == "complete"
     assert instance["instance_uid"] == instance_uid(HARDWARE_UUID, 501, start)
@@ -738,3 +739,18 @@ def test_write_scan_keeps_readable_instances_and_discloses_no_process_paths(tmp_
     assert len(answer["value"]) == 1
     assert answer["coverage"] == "partial" and answer["missing"] == ["unreadable"]
     assert MARKER not in json.dumps(item) and str(program) not in json.dumps(item)
+
+
+@pytest.mark.happy
+def test_write_scan_projects_install_facts_that_belong_on_ai_app_records(tmp_path: Path) -> None:
+    """An AI-enabled app records the identifier and state; the extra install fields belong to agent records."""
+    machine, _program = _plant(tmp_path)
+    app = machine["roots"].applications[0] / "Fixture.app" / "Contents"
+    app.mkdir(parents=True)
+    with (app / "Info.plist").open("wb") as info:
+        plistlib.dump({"CFBundleIdentifier": "com.cluely.app", "CFBundleShortVersionString": "1.0"}, info)
+    item = _item(_scan(tmp_path, machine), "cluely")
+    assert item["install"]["identifier"]["value"] == "com.cluely.app"
+    assert item["install"]["state"]["value"] == "incomplete"
+    assert {"source", "versions_on_disk", "copies"}.isdisjoint(item["install"])
+    assert "instances" not in item["run"]
