@@ -865,11 +865,11 @@ def test_read_codex_counts_project_rules_and_checks_literal_examples(tmp_path):
         'prefix_rule(pattern=["git", ["show", "log"]], match=["git show", ["git", "log"]], '
         'not_match=["git", "git status"])',
     )
-    answers = read_codex(_agent(), **_settings(tmp_path, trusted_projects=(project / "config.toml",)))
+    answers = read_codex(_agent(), **_settings(tmp_path, trusted_projects=(project / "config.toml",)), home=tmp_path)
     assert answers["permissions.agent.rule_sets"]["value"] == [
         {
             "scope": "project",
-            "project": "p1",
+            "project": "~/fixture-project",
             "allow": 1,
             "ask": 0,
             "deny": 0,
@@ -878,7 +878,7 @@ def test_read_codex_counts_project_rules_and_checks_literal_examples(tmp_path):
         }
     ]
     assert answers["permissions.agent.widest_configured"]["value"] == "narrow-rules-only"
-    assert "fixture-project" not in repr(answers)
+    assert str(tmp_path) not in repr(answers)
 
 
 @pytest.mark.unhappy
@@ -1558,3 +1558,69 @@ def test_read_codex_does_not_open_discovered_projects_when_trust_is_unreadable(t
     answer = read_codex(_agent(), **_settings(tmp_path, user=config, trusted_projects=None), project_dirs=(project,))
     assert answer["permissions.agent.projects"]["strength"] == "unknown"
     assert answer["permissions.agent.rule_sets"]["value"] == []
+
+
+@pytest.mark.unhappy
+@pytest.mark.parametrize("case", ["linked", "error", "unlisted", "unsafe"])
+def test_read_codex_records_skipped_trusted_candidates(tmp_path, monkeypatch, case):
+    from pathlib import Path
+
+    project = tmp_path / "project"
+    project.mkdir()
+    user = _file(tmp_path, "user.toml", f'[projects.{json.dumps(str(project))}]\ntrust_level = "trusted"')
+    candidates = (project,)
+    if case == "linked":
+        other = tmp_path / "other"
+        other.mkdir()
+        _file(other, "config.toml", 'sandbox_mode = "danger-full-access"')
+        (project / ".codex").symlink_to(other, target_is_directory=True)
+    elif case == "error":
+        resolve = Path.resolve
+
+        def inaccessible(path, *args, **kwargs):
+            if path == project / ".codex":
+                raise PermissionError
+            return resolve(path, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "resolve", inaccessible)
+    elif case == "unlisted":
+        candidates = ()
+    else:
+        candidates = (Path("relative-project"),)
+    answers = read_codex(
+        _agent(), **_settings(tmp_path, user=user, trusted_projects=None), home=tmp_path, project_dirs=candidates
+    )
+    project_answer = answers["permissions.agent.projects"]
+    assert project_answer["reason"] == ("unreadable" if case == "error" else "not-looked-at")
+    assert answers["permissions.agent.sandbox"]["value"] == "workspace-write"
+
+
+@pytest.mark.unhappy
+def test_read_codex_leaves_unrenderable_legacy_project_rule_paths_out(tmp_path):
+    path = tmp_path / "-Users-fixture-project" / ".codex" / "config.toml"
+    answers = read_codex(_agent(), **_settings(tmp_path, trusted_projects=(path,)), home=tmp_path)
+    assert answers["permissions.agent.rule_sets"]["value"] == []
+    assert answers["permissions.agent.rule_sets"]["missing"] == ["not-looked-at"]
+
+
+@pytest.mark.happy
+def test_read_codex_project_rule_names_follow_record_disclosure(tmp_path):
+    from tests.record.test_record_write import _agent as example_agent
+    from tests.record.test_record_write import _lines, _machine, _scan_fields
+    from vigil.record import write_record
+
+    project = tmp_path / "example-project"
+    (project / ".codex" / "rules").mkdir(parents=True)
+    _file(project / ".codex" / "rules", "default.rules", 'prefix_rule(pattern=["git", "show"])')
+    user = _file(tmp_path, "user.toml", f'[projects.{json.dumps(str(project))}]\ntrust_level = "trusted"')
+    answers = read_codex(_agent(), **_settings(tmp_path, user=user), project_dirs=(project,), home=tmp_path)
+    uid, entry, fields = example_agent(1)
+    fields["run.instances"] = {"value": None, "strength": "unknown", "reason": "not-looked-at"}
+    for key in ("rule_sets", "widest_configured"):
+        field = f"permissions.agent.{key}"
+        fields[field] = answers[field]
+    out = write_record(_machine((uid, entry, fields)), _scan_fields(), {uid: fields}, tmp_path, omit=("project-paths",))
+    scan, item = _lines(out)
+    assert scan["item_refused"] == []
+    assert item["permissions"]["agent"]["rule_sets"]["value"][0]["project"] == "[omitted]"
+    assert "example-project" not in repr(item)
