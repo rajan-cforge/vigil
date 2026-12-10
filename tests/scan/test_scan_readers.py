@@ -705,7 +705,10 @@ def _openclaw_home(home: Path) -> None:
     folder.mkdir(parents=True, exist_ok=True)
     config = {"agents": {"defaults": {"sandbox": {"mode": "non-main"}}}, "channels": {"telegram": {"enabled": False}}}
     (folder / "openclaw.json").write_text(json.dumps(config), "utf-8")
-    approvals = {"agents": {"main": {"allowlist": [{"pattern": "/fixture/bin/git"}]}}}
+    approvals = {
+        "defaults": {"security": "allowlist"},
+        "agents": {"main": {"allowlist": [{"pattern": "/fixture/bin/git"}]}},
+    }
     (folder / "exec-approvals.json").write_text(json.dumps(approvals), "utf-8")
 
 
@@ -1222,6 +1225,93 @@ def test_product_answers_keeps_one_claude_desktop_tree_when_the_other_cannot_be_
     agent = Agent(id="claude-desktop", name="Claude Desktop", known=True, installed=TriValue(Tri.YES))
     answer = _readers.product_answers(agent, machine, machine["roots"], {})["permissions.agent.starting_mode"]
     assert answer["value"] == "bypass" and "unreadable" in answer["missing"]
+
+
+# --- #120: OpenClaw's version defaults, denied agents and a definite deny, through the scan and the writer.
+@pytest.mark.unhappy
+def test_product_answers_leaves_a_denied_openclaw_agents_allowlist_out_of_force(tmp_path: Path) -> None:
+    """Codex's case on #120: a denied agent's interpreter allowlist is configured, never in force."""
+    from vigil.registry import Agent, Tri, TriValue
+    from vigil.scan._readers import product_answers
+
+    machine = _every_product(tmp_path)
+    folder = machine["roots"].home / ".openclaw"
+    folder.mkdir(parents=True)
+    approvals = {"agents": {"main": {"security": "deny", "allowlist": [{"pattern": "/fixture/bin/python3"}]}}}
+    (folder / "exec-approvals.json").write_text(json.dumps(approvals), "utf-8")
+    agent = Agent(id="openclaw", name="OpenClaw", known=True, installed=TriValue(Tri.YES), version="2026.4.1")
+    answers = product_answers(agent, machine, machine["roots"], {})
+    assert answers["permissions.agent.widest_configured"]["value"] == "interpreter-or-shell"
+    assert answers["permissions.agent.widest_in_force"]["value"] == "no-allow-rules"
+    assert not any(key.startswith("openclaw.") for key in answers)
+
+
+@pytest.mark.unhappy
+def test_write_scan_writes_a_denied_openclaw_agents_allowlist(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Codex's review of #120 at 6594431: the writer accepts the line; it never refuses the OpenClaw item."""
+    _discovery_settled(monkeypatch, {"openclaw"})
+    machine = _every_product(tmp_path)
+    folder = machine["roots"].home / ".openclaw"
+    folder.mkdir(parents=True)
+    approvals = {"agents": {"main": {"security": "deny", "allowlist": [{"pattern": "/fixture/bin/python3"}]}}}
+    (folder / "exec-approvals.json").write_text(json.dumps(approvals), "utf-8")
+    (folder / "openclaw.json").write_text(json.dumps({"tools": {"exec": {"security": "allowlist"}}}), "utf-8")
+    claw = [line for line in _scan(tmp_path, machine)[1:] if line["ai_agent"]["uid"] == "openclaw"]
+    assert len(claw) == 1
+    agent = claw[0]["permissions"]["agent"]
+    assert agent["widest_configured"]["value"] == "interpreter-or-shell"
+    assert agent["widest_in_force"]["value"] != "interpreter-or-shell"
+
+
+@pytest.mark.happy
+def test_product_answers_passes_openclaws_version_for_its_default_policy(tmp_path: Path) -> None:
+    """R17b: from 2026.5.7 an unset policy is full on gateway and node, so the install-wide answer is bypass."""
+    from vigil.registry import Agent, Tri, TriValue
+    from vigil.scan._readers import product_answers
+
+    machine = _every_product(tmp_path)
+    agent = Agent(id="openclaw", name="OpenClaw", known=True, installed=TriValue(Tri.YES), version="2026.5.7")
+    answers = product_answers(agent, machine, machine["roots"], {})
+    assert answers["permissions.agent.widest_in_force"]["value"] == "bypass-mode"
+
+
+@pytest.mark.unhappy
+@pytest.mark.parametrize(("security", "in_force"), [("full", "bypass-mode"), (None, None)])
+def test_product_answers_takes_openclaws_exec_security_mode_over_its_allowlist(
+    tmp_path: Path, security: str | None, in_force: str | None
+) -> None:
+    """Full security runs anything (the widest); an absent mode leaves the answer unknown, never the allowlist's."""
+    from vigil.registry import Agent, Tri, TriValue
+    from vigil.scan._readers import product_answers
+
+    machine = _every_product(tmp_path)
+    folder = machine["roots"].home / ".openclaw"
+    folder.mkdir(parents=True)
+    approvals: dict = {"agents": {}}
+    if security:
+        approvals["defaults"] = {"security": security}
+    (folder / "exec-approvals.json").write_text(json.dumps(approvals), "utf-8")
+    agent = Agent(id="openclaw", name="OpenClaw", known=True, installed=TriValue(Tri.YES))
+    widest = product_answers(agent, machine, machine["roots"], {})["permissions.agent.widest_in_force"]
+    assert widest["value"] == in_force
+    if in_force is None:
+        assert widest["strength"] == "unknown"
+
+
+@pytest.mark.unhappy
+def test_write_scan_writes_openclaws_definite_deny_without_an_approvals_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Codex's review of #120 at eae176b: deny decides, so the headline is known, never unknown for want of rules."""
+    _discovery_settled(monkeypatch, {"openclaw"})
+    machine = _every_product(tmp_path)
+    folder = machine["roots"].home / ".openclaw"
+    folder.mkdir(parents=True)
+    (folder / "openclaw.json").write_text(json.dumps({"tools": {"exec": {"security": "deny"}}}), "utf-8")
+    lines = _scan(tmp_path, machine)
+    assert lines[0]["item_refused"] == []
+    (claw,) = [line for line in lines[1:] if line["ai_agent"]["uid"] == "openclaw"]
+    assert claw["permissions"]["agent"]["widest_in_force"]["value"] == "no-allow-rules"
 
 
 # --- Cursor CLI (#124; Codex's reviews of #126): joined to Cursor's answers, never lowering a rank.

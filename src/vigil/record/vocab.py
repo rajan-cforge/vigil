@@ -26,12 +26,12 @@ _VOCABULARY_WORDS = {
     "reader reason in scan_coverage.readers": (
         "not-looked-at-needs-consent not-looked-at-needs-full-disk-access not-looked-at held-in-vendor-account "
         "undocumented-by-vendor unreadable no-reader cannot-be-known-from-disk no-independent-source "
-        "shared-with-another-agent"
+        "shared-with-another-agent not-set"
     ),
     "reason": (
         "not-looked-at-needs-consent not-looked-at-needs-full-disk-access not-looked-at held-in-vendor-account "
         "undocumented-by-vendor unreadable no-reader cannot-be-known-from-disk no-independent-source "
-        "shared-with-another-agent"
+        "shared-with-another-agent not-set"
     ),
     "basis": (
         "code-signature entitlements app-declarations file-metadata settings-file preferences-file "

@@ -101,7 +101,7 @@ _AG_PERM_FIELDS = (
 _IN_REACH = "credentials.in_reach"
 _IN_SETTINGS = "credentials.in_settings"
 _OPENCLAW_FIELDS = ("permissions.agent.sandbox", "permissions.agent.rule_sets", "permissions.agent.widest_configured")
-_OPENCLAW_FIELDS += ("connections.remote_control", "credentials.in_settings")
+_OPENCLAW_FIELDS += ("connections.remote_control", "credentials.in_settings", "permissions.agent.starting_mode")
 _OPENCLAW_FIELDS += ("exposure.configured", "exposure.gateway_auth")
 _GEMINI_FIELDS = ("activity.active_days", "activity.tool_uses", "connections.hooks", "connections.plugins")
 _GEMINI_FIELDS += ("connections.tool_servers", "credentials.in_settings", "permissions.agent.bypass_available")
@@ -589,9 +589,16 @@ def product_answers(agent: Agent, machine: Mapping, roots: Roots, readers: dict)
     if agent.id == "openclaw":
         # The socket table's listening answer comes from the run state; the reader's configured-listener fallback
         # is used only for a gateway known to be running, which the scan does not establish here (#114).
-        claw = _call(readers, "agent-settings", _OPENCLAW_FIELDS, lambda: read_openclaw(home=home))
+        claw = _call(
+            readers, "agent-settings", _OPENCLAW_FIELDS, lambda: read_openclaw(home=home, version=agent.version)
+        )
+        # The exec security mode (R17, R17b) is the install-wide mode: full is the widest; unknown stays unknown. A
+        # denied agent's allowlist is a rule set marked not in force, which the rollup leaves out.
         claw["permissions.agent.widest_in_force"] = install_widest_in_force(
-            claw.get("permissions.agent.rule_sets"), agent_id=agent.id, version=agent.version
+            claw.get("permissions.agent.rule_sets"),
+            agent_id=agent.id,
+            version=agent.version,
+            starting_mode=claw.get("permissions.agent.starting_mode"),
         )
         return claw
     if agent.id == "claude-desktop":

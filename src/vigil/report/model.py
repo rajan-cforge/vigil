@@ -23,6 +23,7 @@ REASON_WORDS: Mapping[str, str] = {
     "cannot-be-known-from-disk": "Cannot be known from the disk",
     "no-independent-source": "No independent source",
     "shared-with-another-agent": "Shared with another agent, so it cannot be told apart",
+    "not-set": "Not set, and the vendor's default for this version is not known",
 }
 WIDEST_WORDS: Mapping[str, str] = {
     "bypass-mode": "Anything, in bypass mode",
