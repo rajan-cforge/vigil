@@ -426,7 +426,7 @@ def test_read_openclaw_keeps_a_denied_agents_allowlist_configured_but_not_in_for
     approvals = {
         "defaults": {"security": "allowlist"},
         "agents": {
-            "main": {"security": "deny", "allowlist": [{"pattern": "/fixture/bin/python3*"}]},
+            "main": {"security": "deny", "allowlist": [{"pattern": "/fixture/bin/python3"}]},
             "helper": {"allowlist": [{"pattern": "/fixture/bin/git"}]},
         },
     }
