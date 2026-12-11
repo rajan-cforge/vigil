@@ -29,6 +29,7 @@ _SERVER_NAME = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}")
 _HTTPS_URL = re.compile(r"https://[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+(/\S*)?")
 _QUOTES = ('"', "“", "”")
 _RELAY_VALUES = ("", "yes", "no")
+_RELAY_STRENGTHS = ("exact", "likely")
 
 
 def _require(ok: bool, message: str) -> None:
@@ -96,6 +97,8 @@ class RegistryEntry:
     between this agent and a client off the Mac; empty where no vendor page says either way."""
     remote_relay_claims: tuple[str, ...] = ()
     """Row ids in docs/claims.md that ``remote_relay`` rests on."""
+    remote_relay_strength: str = "exact"
+    """``likely`` where a cited row infers part of the statement, such as who runs the relay; ``exact`` otherwise."""
 
     def __post_init__(self) -> None:
         _require(bool(_ID.fullmatch(self.slug)), "slug must be a registry id")
@@ -152,8 +155,12 @@ class RegistryEntry:
         _require(isinstance(claims, tuple), "remote_relay_claims must be a tuple of claim ids")
         _require(all(_CLAIM.fullmatch(c) for c in claims), "a remote_relay claim id is a claims row id")
         _require(len(claims) == len(set(claims)), "a remote_relay claim must not be cited twice")
+        _require(
+            self.remote_relay_strength in _RELAY_STRENGTHS, f"remote_relay_strength must be one of {_RELAY_STRENGTHS}"
+        )
         if not self.remote_relay:
             _require(not claims, "remote_relay_claims need a remote_relay statement")
+            _require(self.remote_relay_strength == "exact", "remote_relay_strength needs a remote_relay statement")
             return
         _require(bool(claims), "a remote_relay statement needs remote_relay_claims")
         _require(self.tier == TIER_AGENT, "remote_relay is recorded only on an agent entry")

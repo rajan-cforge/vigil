@@ -115,7 +115,7 @@ KNOWN_AGENTS: tuple[RegistryEntry, ...] = (
     RegistryEntry(
         # Owner ruling 2026-12-07: this is Cursor, the app (bundle and ~/.cursor); xAI's grok CLI is grok-build below.
         slug="cursor",
-        name="Cursor",
+        name="Grok Build desktop (formerly Cursor)",
         install_kind="app",
         bundle_ids=("com.todesktop.230313mzl4w4u92",),
         tier=TIER_AGENT,
@@ -258,6 +258,7 @@ KNOWN_AGENTS: tuple[RegistryEntry, ...] = (
         features=("transcripts",),
         remote_relay="yes",
         remote_relay_claims=("RL6",),
+        remote_relay_strength="likely",
     ),
     RegistryEntry(
         # Owner ruling 2026-12-07: xAI's grok CLI, discovery only for now. No claims row names where the program is
@@ -265,7 +266,7 @@ KNOWN_AGENTS: tuple[RegistryEntry, ...] = (
         # names is evidence of use, not of an install (Codex's review of #116): a helper path, so discovery says
         # installed unknown, never installed. The alias keeps the sweep out of ~/.grok.
         slug="grok-build",
-        name="Grok Build",
+        name="Grok Build terminal",
         install_kind="native-program",
         helper_paths=("{home}/.grok/config.toml",),
         extra_aliases=("grok",),

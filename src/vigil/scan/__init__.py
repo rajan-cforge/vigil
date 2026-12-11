@@ -170,7 +170,8 @@ def _vendor_relay(entry: RegistryEntry) -> dict[str, object]:
     """The relay as the vendor documents it, for an agent no reader answers it for; unknown where no page says."""
     if not entry.remote_relay:
         return _unknown("undocumented-by-vendor")
-    return {"value": entry.remote_relay, "strength": "likely", "basis": ["registry", "vendor-documentation"]}
+    basis = ["registry", "vendor-documentation"]
+    return {"value": entry.remote_relay, "strength": entry.remote_relay_strength, "basis": basis}
 
 
 def _item_fields(entry: RegistryEntry, agent: Agent, found: dict[str, object]) -> dict[str, object]:

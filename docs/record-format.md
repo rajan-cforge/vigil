@@ -548,7 +548,7 @@ the reader knows, is a defect in the writer and is an invalid value. The four co
 | `privacy_grants[].decision` | `allowed`, `denied`, `limited`, `session`, `other` |
 | `remote_control.dm_policy` | `pairing` (a new sender must be approved), `allowlist` (listed senders only), `open` (anyone), `disabled`, `other` |
 | `remote_control.group_policy` | `allowlist`, `open` (anyone in a group may message it), `disabled`, `other` |
-| `remote_control.channel` | `telegram`, `slack`, `discord`, `whatsapp`, `signal`, `email`, `web-relay`, `other` |
+| `remote_control.channel` | `telegram`, `slack`, `discord`, `whatsapp`, `signal`, `email`, `web-relay`, `vendor-relay` (the vendor's own cloud relay, switched on in the agent's settings; owner, 2026-12-10), `other` |
 | `exposure.bound` | `every-interface` (any address), `network-address` (one address other machines can reach), `this-machine-only` |
 | `exposure.gateway_auth` | `none`, `token`, `password`, `trusted-proxy` |
 | tool-use kind | `shell`, `file-read`, `file-write`, `file-edit`, `web-fetch`, `web-search`, `tool-server-call`, `subagent`, `other` |
@@ -792,7 +792,7 @@ Each entry is an answer object unless marked "plain".
 | `connections.native_hosts[]` | On a browser extension's record only: `{peer` (registry id of the agent the link leads to)`, signature}`, where `signature` is that of the native-messaging host executable the browser starts, which may be a small helper and not the agent's main program. The program's own record says `browser_link` |
 | `connections.browser_link` | On the record of a program a browser extension can message: whether that native-messaging link is registered |
 | `connections.remote_control[]` | `{channel, enabled, dm_policy, group_policy, allowed_senders` (count)`, pending_requests` (count)`, credential_present}` |
-| `connections.remote_relay` | Whether the vendor documents a cloud relay for this agent |
+| `connections.remote_relay` | Whether the vendor documents a cloud relay for this agent, and only that (owner, 2026-12-10): never whether it is switched on, which is a `remote_control` channel `vendor-relay` |
 | `connections.browser_tools`, `connections.scheduled_tasks` | Yes/no answers (owner, 2026-12-09): whether the agent's browser tools, and its scheduled tasks, are switched on |
 | `connections.remote_folders` | `{pinned, granted}`: counts of folders pinned for remote control and folders granted to remote chats (owner, 2026-12-09). Counts only, never names |
 | `connections.account_connectors` | Usually `unknown`, `held-in-vendor-account` |
