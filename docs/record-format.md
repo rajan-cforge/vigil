@@ -141,6 +141,10 @@ stable across versions; what this exposes is listed under "Still open".
 - Major version: a field or a vocabulary value changes meaning or is removed. A reader
   refuses a major version it does not know, by name.
 - The fleet report states which versions it read and how many files of each.
+- Before the first tagged release (owner, 2026-12-11): the format stays `1.0`, and fields and
+  vocabulary values added before that release do not raise the minor version, because no
+  released reader exists to read an older record. The rules above apply from the first tagged
+  release onward; the release fixes what `1.0` contains.
 
 ## Two tiers
 
