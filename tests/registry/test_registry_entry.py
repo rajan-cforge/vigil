@@ -114,7 +114,12 @@ class TestRegistryEntry:
 
     @pytest.mark.happy
     def test_registry_entry_without_a_vendor_relay_statement_leaves_it_empty(self):
-        assert (make().remote_relay, make().remote_relay_claims) == ("", ())
+        assert (make().remote_relay, make().remote_relay_claims, make().remote_relay_strength) == ("", (), "exact")
+
+    @pytest.mark.happy
+    def test_registry_entry_relay_statement_resting_on_an_inference_is_likely(self):
+        entry = make(remote_relay="yes", remote_relay_claims=("RL6",), remote_relay_strength="likely")
+        assert entry.remote_relay_strength == "likely"
 
     @pytest.mark.happy
     def test_registry_entry_is_frozen(self):
@@ -201,6 +206,9 @@ class TestRegistryEntry:
             ({"remote_relay": "yes", "remote_relay_claims": ("RL1", "RL1")}, "claim"),
             ({"remote_relay": "yes", "remote_relay_claims": "RL1"}, "claim"),
             ({"tier": "ai_app", "remote_relay": "yes", "remote_relay_claims": ("RL1",)}, "agent"),
+            ({"remote_relay": "yes", "remote_relay_claims": ("RL1",), "remote_relay_strength": "verified"}, "strength"),
+            ({"remote_relay": "yes", "remote_relay_claims": ("RL1",), "remote_relay_strength": "unknown"}, "strength"),
+            ({"remote_relay_strength": "likely"}, "strength"),
             ({"bundle_ids": ()}, "anchor"),
             ({"tier_basis": "install-observation", "tier_reason": 'Says "hello".'}, "quote"),
             ({"tier_basis": "install-observation", "tier_reason": "Says “hello”."}, "quote"),

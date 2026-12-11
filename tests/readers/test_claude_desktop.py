@@ -78,7 +78,13 @@ def test_read_claude_desktop_reads_servers_credentials_gate_relay_and_the_widest
         {"kind": "token-shaped-in-settings", "count": 2, "scope": "user"}
     ]
     assert answers["permissions.agent.bypass_available"]["value"] == "yes"
-    assert answers["connections.remote_relay"]["value"] == "yes"
+    assert answers["connections.remote_control"] == {
+        "value": [{"channel": "vendor-relay", "enabled": "yes"}],
+        "strength": "likely",
+        "basis": ["preferences-file"],
+        "coverage": "complete",
+    }
+    assert "connections.remote_relay" not in answers  # the registry's vendor fact (owner, 2026-12-10)
     assert answers["connections.account_connectors"] == UNKNOWN_HELD
     assert answers["permissions.agent.starting_mode"]["value"] == "bypass"
     assert answers["permissions.agent.starting_mode"]["strength"] == "likely"
@@ -98,7 +104,7 @@ def test_read_claude_desktop_reports_no_relay_and_no_bypass_when_every_switch_is
     }
     answers = read_claude_desktop(_app(tmp_path, config), sessions=[])
     assert answers["permissions.agent.bypass_available"]["value"] == "no"
-    assert answers["connections.remote_relay"]["value"] == "no"
+    assert answers["connections.remote_control"]["value"] == [{"channel": "vendor-relay", "enabled": "no"}]
     assert answers["credentials.in_settings"]["value"] == []
     assert answers["connections.tool_servers"]["value"] == []
 
@@ -110,7 +116,11 @@ def test_read_claude_desktop_without_a_config_or_sessions_says_what_it_could_not
     answers = read_claude_desktop(_app(tmp_path), sessions=[])
     assert answers["connections.tool_servers"]["value"] == []
     assert answers["permissions.agent.bypass_available"]["strength"] == "unknown"
-    assert answers["connections.remote_relay"]["strength"] == "unknown"
+    assert answers["connections.remote_control"] == {
+        "value": None,
+        "strength": "unknown",
+        "reason": "cannot-be-known-from-disk",
+    }
     assert answers["permissions.agent.starting_mode"] == {
         "value": None,
         "strength": "unknown",
@@ -124,8 +134,9 @@ def test_read_claude_desktop_without_a_config_or_sessions_says_what_it_could_not
 )
 def test_read_claude_desktop_marks_a_config_it_cannot_read_and_never_raises(tmp_path: Path, raw: str) -> None:
     answers = read_claude_desktop(_app(tmp_path, raw), sessions=None)
-    for field in ("connections.tool_servers", "credentials.in_settings", "connections.remote_relay"):
+    for field in ("connections.tool_servers", "credentials.in_settings", "connections.remote_control"):
         assert answers[field]["strength"] == "unknown" and answers[field]["reason"] == "unreadable", field
+    assert "connections.remote_relay" not in answers
     assert answers["permissions.agent.starting_mode"]["reason"] == "not-looked-at"
 
 

@@ -689,7 +689,8 @@ def test_write_scan_finds_grok_build_by_its_config_file(tmp_path: Path) -> None:
 
 # --- Vendor facts from the registry: the cloud relay and the account's connectors (PLAN item 2).
 _AGENT_SLUGS = {entry.slug for entry in KNOWN_AGENTS if entry.tier == "agent"}
-_RELAY_YES = {"value": "yes", "strength": "likely", "basis": ["registry", "vendor-documentation"]}
+_RELAY_YES = {"value": "yes", "strength": "exact", "basis": ["registry", "vendor-documentation"]}
+_RELAY_LIKELY = {"value": "yes", "strength": "likely", "basis": ["registry", "vendor-documentation"]}
 _UNDOCUMENTED = {"value": None, "strength": "unknown", "reason": "undocumented-by-vendor"}
 _HELD = {"value": None, "strength": "unknown", "reason": "held-in-vendor-account"}
 EXPECTED_RELAY = {
@@ -699,10 +700,11 @@ EXPECTED_RELAY = {
     "chatgpt-desktop": _RELAY_YES,
     "cursor": _RELAY_YES,
     "grok-build": _RELAY_YES,
-    "antigravity-cli": _RELAY_YES,
+    "antigravity-cli": _RELAY_LIKELY,  # RL6: the operator is inferred, so likely (owner, 2026-12-10)
     "openclaw": _RELAY_YES,
     "gemini-cli": _UNDOCUMENTED,
     "sculptor": _UNDOCUMENTED,
+    "claude-desktop": _UNDOCUMENTED,
 }
 """What each vendor's own documentation says about a cloud relay (draft claims rows RL1 to RL9)."""
 
@@ -739,11 +741,19 @@ def test_write_scan_gives_every_agent_a_relay_answer_from_a_reader_or_the_regist
 
 
 @pytest.mark.unhappy
-def test_write_scan_keeps_the_relay_answer_its_reader_gave(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Claude Desktop's reader answers from the preferences file; with no configuration file there the reader says
-    the switch cannot be known from disk, and the registry's undocumented-by-vendor does not overwrite it."""
-    relay = _every_agent(tmp_path, monkeypatch)["claude-desktop"]["connections"]["remote_relay"]
-    assert relay == {"value": None, "strength": "unknown", "reason": "cannot-be-known-from-disk"}
+def test_write_scan_writes_claude_desktops_relay_switch_as_a_remote_control_channel(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """remote_relay is only what the vendor documents (owner, 2026-12-10): Claude Desktop's switch goes to
+    remote_control as the vendor-relay channel, and its relay answer is the registry's. With no configuration file
+    the switch cannot be known from disk."""
+    connections = _every_agent(tmp_path, monkeypatch)["claude-desktop"]["connections"]
+    assert connections["remote_control"] == {
+        "value": None,
+        "strength": "unknown",
+        "reason": "cannot-be-known-from-disk",
+    }
+    assert connections["remote_relay"] == _UNDOCUMENTED
 
 
 @pytest.mark.happy

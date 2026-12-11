@@ -209,10 +209,10 @@ def test_known_agents_repository_sources_are_pinned_to_a_commit():
 
 @pytest.mark.happy
 def test_known_agents_cursor_keeps_its_id_after_the_rename():
-    """Owner ruling 2026-12-07: slug cursor is Cursor again (bundle com.todesktop.230313mzl4w4u92, ~/.cursor);
-    Grok Build is xAI's own grok CLI, a separate entry."""
+    """Owner rulings 2026-12-07 and 2026-12-10: slug cursor is Grok Build's desktop app, formerly Cursor (bundle
+    com.todesktop.230313mzl4w4u92, ~/.cursor); Grok Build's terminal program is a separate entry. Ids unchanged."""
     cursor = by_slug()["cursor"]
-    assert (cursor.name, cursor.extra_aliases) == ("Cursor", ())
+    assert (cursor.name, cursor.extra_aliases) == ("Grok Build desktop (formerly Cursor)", ())
     assert cursor.bundle_ids == ("com.todesktop.230313mzl4w4u92",)
 
 
@@ -221,7 +221,7 @@ def test_known_agents_grok_build_is_xais_grok_cli_found_by_its_config():
     """Discovery only for now: no claims row names the program's install path, so the config file claims C6 names
     stands in as the anchor; the tier is provisional and cites the ruling."""
     grok = by_slug()["grok-build"]
-    assert (grok.name, grok.install_kind, grok.paths) == ("Grok Build", "native-program", ())
+    assert (grok.name, grok.install_kind, grok.paths) == ("Grok Build terminal", "native-program", ())
     # A config file is evidence of use, not of an install (Codex's review of #116): a helper path, never an install.
     assert grok.helper_paths == ("{home}/.grok/config.toml",)
     assert grok.extra_aliases == ("grok",) and grok.tier_provisional and grok.features == ()
@@ -377,3 +377,5 @@ def test_known_agents_relay_statements():
         "antigravity-cli": ("yes", ("RL6",)),
         "openclaw": ("yes", ("RL7",)),
     }
+    # RL6 infers the operator, so Antigravity CLI's answer is likely (owner, 2026-12-10); the rest are exact.
+    assert {e.slug for e in KNOWN_AGENTS if e.remote_relay_strength == "likely"} == {"antigravity-cli"}
