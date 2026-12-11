@@ -54,7 +54,11 @@ def _write(path: Path, fields: dict):
 def test_discover_reports_manifest_id_and_version(manifest_roots, monkeypatch, install_kind):
     if install_kind == "browser-extension":
         manifest = _chrome(manifest_roots)
-        fields = {"manifest_version": 3, "version": "2.4.1"}
+        fields = {
+            "manifest_version": 3,
+            "version": "2.4.1",
+            "update_url": "https://clients2.google.com/service/update2/crx",
+        }
         extension_id = _CHROME_ID
     else:
         manifest = manifest_roots.home / ".vscode/extensions/fixture-folder/package.json"
@@ -79,6 +83,9 @@ def test_discover_reports_manifest_id_and_version(manifest_roots, monkeypatch, i
     assert result.components[0].kind == install_kind
     assert not result.anchors
     assert "settings.json" not in opened_names
+    assert result.install.identifier == extension_id
+    assert result.install.state == "ok"
+    assert result.install.source == ("browser-store" if install_kind == "browser-extension" else None)
 
 
 @pytest.mark.unhappy
@@ -126,10 +133,15 @@ def test_discover_reads_versions_from_registry_package_locations(manifest_roots,
         template = "{brew}/Cellar/fixture/*"
         install = brew / "Cellar/fixture/4.5.6"
         install.mkdir(parents=True)
+        (install.parent / "3.0").mkdir()
     (result,) = discover((_entry("package", paths=(template,)),), manifest_roots)
     assert result.installed.state is Tri.YES
     assert result.version == "4.5.6"
-    assert result.anchors == (str(install.resolve()),)
+    assert str(install.resolve()) in result.anchors
+    assert result.install.source == "package-manager"
+    assert result.install.identifier == {"npm": "@example/fixture", "pipx": "fixture-tool", "brew": "fixture"}[manager]
+    assert result.install.copies == 1
+    assert result.install.versions == (("3.0", "4.5.6") if manager == "brew" else ("4.5.6",))
 
 
 @pytest.mark.unhappy
@@ -178,3 +190,42 @@ def test_discover_selects_highest_version_from_multiple_chromium_profiles(manife
     assert result.installed.state is Tri.YES
     assert result.version == "12.0.0"
     assert len(result.components) == 2
+
+
+@pytest.mark.happy
+@pytest.mark.parametrize("bin_field", ["bin/fixture", {"fixture": "./bin/fixture", "unrelated": "another"}])
+def test_discover_npm_install_state_checks_declared_program(manifest_roots, bin_field):
+    """A declared command can be checked through executable metadata without running the command."""
+    install = manifest_roots.brew / "lib/node_modules/fixture"
+    _write(install / "package.json", {"name": "fixture", "version": "1.0", "bin": bin_field})
+    program = install / "bin/fixture"
+    program.parent.mkdir()
+    program.touch()
+    program.chmod(0o700)
+    (result,) = discover((_entry("package", paths=("{brew}/lib/node_modules/fixture",)),), manifest_roots)
+    assert result.install.state == "ok"
+    program.unlink()
+    (result,) = discover((_entry("package", paths=("{brew}/lib/node_modules/fixture",)),), manifest_roots)
+    assert result.install.state == "cannot-start"
+
+
+@pytest.mark.unhappy
+@pytest.mark.parametrize("bin_field", ["../not-a-program", {"fixture": False}, {"fixture": "\x00"}])
+def test_discover_npm_install_state_leaves_malformed_program_unknown(manifest_roots, bin_field):
+    """An otherwise attributable copy can have unreadable or unsafe command metadata."""
+    install = manifest_roots.brew / "lib/node_modules/fixture"
+    _write(install / "package.json", {"name": "fixture", "version": "1.0", "bin": bin_field})
+    (result,) = discover((_entry("package", paths=("{brew}/lib/node_modules/fixture",)),), manifest_roots)
+    assert result.install.identifier == "fixture"
+    assert result.install.state is None and result.install.state_reason == "unreadable"
+
+
+@pytest.mark.unhappy
+def test_discover_keeps_browser_install_when_only_source_is_malformed(manifest_roots):
+    """Malformed optional provenance does not erase a confirmed extension or its version."""
+    _write(_chrome(manifest_roots), {"version": "2.0", "update_url": {"fixture-marker": False}})
+    (result,) = discover((_entry("browser-extension", ids=(_CHROME_ID,)),), manifest_roots)
+    assert result.installed.state is Tri.YES
+    assert result.install.versions == ("2.0",)
+    assert result.install.source is None and result.install.source_reason == "unreadable"
+    assert "fixture-marker" not in repr(result.install)

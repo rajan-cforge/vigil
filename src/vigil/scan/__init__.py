@@ -13,14 +13,15 @@ import time
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 
-from vigil.discovery import Roots, discover, sweep_unlisted
+from vigil.discovery import InstallFacts, Roots, _DiscoveredAgent, discover, sweep_unlisted
 from vigil.discovery.projects import discover_claude_projects
 from vigil.readers._common import _unknown
 from vigil.readers.claude_code import USER_SETTINGS_RELPATH, read_claude_code_rules
 from vigil.readers.claude_code_transcripts import default_claude_code_transcripts_dir
-from vigil.record import RecordError, install_widest_in_force, write_record
+from vigil.record import RecordError, install_widest_in_force, instance_uid, write_record
+from vigil.record.rollup import CODEX_INSTALL_MODE_PRODUCTS
 from vigil.registry import FEATURE_FIELDS, KNOWN_AGENTS, REGISTRY_VERSION, TIER_AGENT, Agent, RegistryEntry, Tri
-from vigil.runstate import ProcessInfo, compute_run_states, run_state_answers
+from vigil.runstate import ProcessInfo, compute_run_states, run_instance_answers, run_state_answers
 from vigil.runstate.exposure import listening_answers
 from vigil.scan._readers import credentials_in_reach, product_answers
 
@@ -94,7 +95,26 @@ def _discover(roots: Roots, readers: dict[str, dict]) -> tuple[Agent, ...] | Non
     return agents
 
 
+def _instance_version(agent: Agent, executable: str | None) -> str | None:
+    if not isinstance(agent, _DiscoveredAgent) or executable is None:
+        return None
+    for anchor, version in agent.version_anchors:
+        if executable == anchor or executable.startswith(anchor + "/"):
+            return version
+    return None
+
+
 def _run_states(machine: Mapping, installed: list[Agent], readers: dict[str, dict]) -> dict[str, dict]:
+    hardware_uuid = machine.get("hardware_uuid")
+
+    def identify(pid: int, start: int) -> str | None:
+        if not isinstance(hardware_uuid, str):
+            return None
+        try:
+            return instance_uid(hardware_uuid, pid, start)
+        except ValueError:
+            return None
+
     launchd = machine.get("launchd_pids")
     snapshot = _snapshot(machine.get("processes"))
     try:
@@ -105,10 +125,24 @@ def _run_states(machine: Mapping, installed: list[Agent], readers: dict[str, dic
             self_pid=_whole(machine.get("self_pid")),
             uid=_whole(machine.get("user_id")),
         )
-        answers = {agent.id: run_state_answers(states[agent.id]) for agent in installed}
+        executables = {process.pid: process.executable for process in snapshot or ()}
+        answers = {
+            agent.id: {
+                **run_state_answers(states[agent.id]),
+                "run.instances": run_instance_answers(
+                    states[agent.id],
+                    identify,
+                    lambda pid, owner=agent: _instance_version(owner, executables.get(pid)),
+                ),
+            }
+            for agent in installed
+        }
     except Exception:  # noqa: BLE001 - a package that raises is a failed reader; the scan goes on.
         readers["processes"] = dict(_FAILED)
-        return {agent.id: {"run.running": _unknown("unreadable")} for agent in installed}
+        return {
+            agent.id: {"run.running": _unknown("unreadable"), "run.instances": _unknown("unreadable")}
+            for agent in installed
+        }
     readers["processes"] = dict(_RAN) if snapshot is not None else dict(_FAILED)
     readers["listening-sockets"] = dict(_RAN)
     for agent in installed:
@@ -174,6 +208,65 @@ def _vendor_relay(entry: RegistryEntry) -> dict[str, object]:
     return {"value": entry.remote_relay, "strength": entry.remote_relay_strength, "basis": basis}
 
 
+def _install_answers(facts: InstallFacts, *, is_agent: bool) -> dict[str, object]:
+    def answer(value: object, missing: tuple[str, ...], reason: str, strength: str = "exact") -> dict[str, object]:
+        if value is None:
+            reasons = {reason, *missing}
+            if reasons & {"unreadable", "not-looked-at"}:
+                return _unknown(reasons)
+            return _unknown(reason)
+        basis = [facts.basis]
+        if value == "vendor-download":
+            basis.append("vendor-documentation")
+        result = {"value": value, "strength": strength, "basis": basis}
+        if missing:
+            result.update(coverage="partial", missing=list(missing))
+        elif isinstance(value, list):
+            result["coverage"] = "complete"
+        return result
+
+    # A candidate with no readable version could be newer than the highest version observed.
+    selection_gaps = facts.selection_missing
+    fields = {
+        "install.state": answer(
+            facts.state, selection_gaps, facts.state_reason, "likely" if facts.state == "ok" else "exact"
+        ),
+        "install.identifier": answer(facts.identifier, selection_gaps, "cannot-be-known-from-disk"),
+    }
+    if not is_agent:
+        return fields
+    return {
+        **fields,
+        "install.source": answer(facts.source, selection_gaps, facts.source_reason, "likely"),
+        "install.versions_on_disk": answer(
+            list(facts.versions) if facts.versions or not facts.versions_missing else None,
+            facts.versions_missing,
+            "cannot-be-known-from-disk",
+        ),
+        "install.copies": answer(facts.copies or None, facts.missing, "cannot-be-known-from-disk"),
+    }
+
+
+def _copy_codex_mode(instances: list[dict], mode: dict[str, object]) -> None:
+    value = mode.get("value")
+    for instance in instances:
+        instance["starting_mode"] = dict(mode)
+        if value is not None and value != "bypass":
+            # No claims row says Codex sets aside allow rules in any non-bypass mode.
+            instance["dropped_in_starting_mode"] = {
+                "value": {"low": 0, "high": 0},
+                "strength": "likely",
+                "basis": ["vendor-documentation"],
+            }
+        if value in ("auto", "bypass"):
+            instance["widest_in_force"] = {
+                **{k: mode[k] for k in ("strength", "basis", "coverage", "missing") if k in mode},
+                "value": f"{value}-mode",
+            }
+        elif isinstance(reason := mode.get("reason"), str):
+            instance["widest_in_force"] = _unknown(reason)
+
+
 def _item_fields(entry: RegistryEntry, agent: Agent, found: dict[str, object]) -> dict[str, object]:
     fields: dict[str, object] = {
         "install.kind": {"value": entry.install_kind, "strength": "exact", "basis": ["registry"]}
@@ -182,6 +275,8 @@ def _item_fields(entry: RegistryEntry, agent: Agent, found: dict[str, object]) -
         fields["enabled"] = {"value": "yes", "strength": "exact", "basis": ["registry"]}
     if isinstance(agent.version, str) and _VERSION.fullmatch(agent.version):
         fields["ai_agent.version"] = agent.version
+    if isinstance(agent, _DiscoveredAgent):
+        fields.update(_install_answers(agent.install, is_agent=entry.tier == TIER_AGENT))
     fields.update(found)
     if entry.tier == TIER_AGENT:
         fields["activity.window_days"] = ACTIVITY_WINDOW_DAYS
@@ -191,6 +286,15 @@ def _item_fields(entry: RegistryEntry, agent: Agent, found: dict[str, object]) -
     always += tuple(field for feature in entry.features for field in FEATURE_FIELDS[feature])
     for path in always:
         fields.setdefault(path, _unknown("no-reader"))
+    if entry.tier != TIER_AGENT:
+        fields.pop("run.instances", None)
+    instances_answer = fields.get("run.instances")
+    instances = instances_answer.get("value") if isinstance(instances_answer, dict) else None
+    if isinstance(instances, list) and instances:
+        # The settings readers have finished the install-wide roll-up using the configured mode.
+        mode = fields.pop("permissions.agent.starting_mode", None)
+        if entry.slug in CODEX_INSTALL_MODE_PRODUCTS and isinstance(mode, dict):
+            _copy_codex_mode(instances, mode)
     return fields
 
 

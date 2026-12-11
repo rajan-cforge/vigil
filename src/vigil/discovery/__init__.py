@@ -10,7 +10,7 @@ import stat
 from collections import defaultdict
 from collections.abc import Iterable, Iterator, Mapping
 from contextlib import contextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from fnmatch import fnmatchcase
 from pathlib import Path
 from typing import Literal
@@ -27,6 +27,10 @@ _EDITOR_STORES = (".vscode/extensions", ".vscode-insiders/extensions")
 _CHROMIUM_ID = re.compile(r"[a-p]{32}")
 _EDITOR_ID = re.compile(r"[a-z0-9-]+\.[a-z0-9-]+", re.ASCII | re.IGNORECASE)
 _VERSION = re.compile(r"[0-9][A-Za-z0-9._+-]{0,63}")
+_BUNDLE_VERSION = re.compile(r"[A-Za-z0-9][A-Za-z0-9._+-]{0,63}")
+_BUNDLE_PLIST_LIMIT = 1024 * 1024
+_CHROME_STORE_UPDATE = "https://clients2.google.com/service/update2/crx"
+_PROGRAM_NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._+ -]{0,254}")
 _CLAUDE_NATIVE_PATH = "{home}/.local/share/claude/versions/*"
 _CLAUDE_NATIVE_VERSION = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+(?:[-+][A-Za-z0-9][A-Za-z0-9.+-]*)?")
 
@@ -114,10 +118,43 @@ class _Search:
 
 
 @dataclass(frozen=True)
-class _Bundle:
+class InstallFacts:
+    """The highest observed install's metadata and coverage across distinct copies."""
+
+    copies: int = 0
+    versions: tuple[str, ...] = ()
+    missing: tuple[str, ...] = ()
+    versions_missing: tuple[str, ...] = ()
+    selection_missing: tuple[str, ...] = ()
+    identifier: str | None = None
+    state: str | None = None
+    source: str | None = None
+    state_reason: str = "cannot-be-known-from-disk"
+    source_reason: str = "cannot-be-known-from-disk"
+    basis: str = "file-metadata"
+
+
+@dataclass(frozen=True)
+class _DiscoveredAgent(Agent):
+    """A registry agent with the installation facts discovered for this machine."""
+
+    install: InstallFacts = field(default_factory=InstallFacts)
+    version_anchors: tuple[tuple[str, str | None], ...] = field(default=(), repr=False)
+
+
+@dataclass(frozen=True)
+class _Copy:
     path: Path
-    identifier: str
-    version: str | None
+    version: str | None = None
+    identifier: str | None = None
+    state: str | None = None
+    source: str | None = None
+    state_reason: str = "cannot-be-known-from-disk"
+    source_reason: str = "cannot-be-known-from-disk"
+    version_reason: str = "cannot-be-known-from-disk"
+    basis: str = "file-metadata"
+    install_root: Path | None = None
+    other_versions: tuple[str, ...] = ()
 
 
 @contextmanager
@@ -129,27 +166,85 @@ def _directory_fd(path: str | Path, parent: int | None = None) -> Iterator[int]:
         os.close(fd)
 
 
-def _read_bundle(path: Path) -> _Bundle | None:
+def _program_state(mode: int) -> str:
+    return "ok" if stat.S_ISREG(mode) and mode & 0o111 else "cannot-start"
+
+
+def _bundle_program(contents_fd: int, program: object) -> tuple[str | None, str]:
+    if program is None:
+        return "incomplete", "cannot-be-known-from-disk"
+    if not isinstance(program, str) or not _PROGRAM_NAME.fullmatch(program):
+        return None, "unreadable"
+    try:
+        with _directory_fd("MacOS", contents_fd) as programs_fd:
+            mode = os.stat(program, dir_fd=programs_fd, follow_symlinks=False).st_mode
+    except FileNotFoundError:
+        return "cannot-start", "cannot-be-known-from-disk"
+    except OSError:
+        return None, "unreadable"
+    if stat.S_ISLNK(mode):
+        return None, "not-looked-at"
+    return _program_state(mode), "cannot-be-known-from-disk"
+
+
+def _bundle_source(contents_fd: int) -> tuple[str | None, str]:
+    try:
+        with _directory_fd("_MASReceipt", contents_fd) as receipts_fd:
+            mode = os.stat("receipt", dir_fd=receipts_fd, follow_symlinks=False).st_mode
+    except FileNotFoundError:
+        return None, "cannot-be-known-from-disk"
+    except OSError:
+        return None, "unreadable"
+    if not stat.S_ISREG(mode):
+        return None, "unreadable"
+    return "app-store", "cannot-be-known-from-disk"
+
+
+def _read_bundle(path: Path) -> _Copy | None:
     try:
         with _directory_fd(path) as bundle_fd, _directory_fd("Contents", bundle_fd) as contents_fd:
             flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
             with os.fdopen(os.open("Info.plist", flags, dir_fd=contents_fd), "rb") as source:
-                if not stat.S_ISREG(os.fstat(source.fileno()).st_mode):
+                meta = os.fstat(source.fileno())
+                if not stat.S_ISREG(meta.st_mode) or meta.st_size > _BUNDLE_PLIST_LIMIT:
                     return None
-                try:
-                    info = plistlib.load(source)
-                except Exception:  # XML and binary plist parsers can raise different format errors.
-                    return None
+                data = source.read(_BUNDLE_PLIST_LIMIT + 1)
+            if len(data) > _BUNDLE_PLIST_LIMIT:
+                return None
+            try:
+                info = plistlib.loads(data)
+            except Exception:  # XML and binary plist parsers can raise different format errors.
+                return None
+            if not isinstance(info, dict):
+                return None
+            identifier = info.get("CFBundleIdentifier")
+            if not isinstance(identifier, str) or not identifier.strip():
+                return None
+            version = info.get("CFBundleShortVersionString")
+            if isinstance(version, str):
+                version = version.strip()
+            has_version = isinstance(version, str) and _BUNDLE_VERSION.fullmatch(version) is not None
+            version_reason = "unreadable" if "CFBundleShortVersionString" in info else "cannot-be-known-from-disk"
+            program = info.get("CFBundleExecutable")
+            state, state_reason = (
+                (None, "unreadable")
+                if program is None and "CFBundleExecutable" in info
+                else _bundle_program(contents_fd, program)
+            )
+            distribution, source_reason = _bundle_source(contents_fd)
+            return _Copy(
+                path,
+                version if has_version else None,
+                identifier,
+                state,
+                distribution,
+                state_reason,
+                source_reason,
+                version_reason,
+                "app-declarations",
+            )
     except OSError:
         return None
-    if not isinstance(info, dict):
-        return None
-    identifier = info.get("CFBundleIdentifier")
-    if not isinstance(identifier, str) or not identifier.strip():
-        return None
-    raw_version = info.get("CFBundleShortVersionString")
-    version = raw_version.strip() if isinstance(raw_version, str) else ""
-    return _Bundle(path, identifier, version or None)
 
 
 @dataclass
@@ -260,8 +355,8 @@ def _bundle_candidates(roots: Roots, search: _Search) -> Iterator[Path]:
                 pending.append((candidate, depth + 1))
 
 
-def _scan_bundles(roots: Roots, search: _Search) -> dict[str, list[_Bundle]]:
-    indexed: dict[str, list[_Bundle]] = defaultdict(list)
+def _scan_bundles(roots: Roots, search: _Search) -> dict[str, list[_Copy]]:
+    indexed: dict[str, list[_Copy]] = defaultdict(list)
     seen: set[Path] = set()
     for candidate in _bundle_candidates(roots, search):
         location = search.location(candidate)
@@ -326,9 +421,11 @@ def _installed(found: bool, helpers: bool, searched: bool, search: _Search) -> T
     return TriValue(Tri.NO)
 
 
-def _fields(path: Path, keys: set[str], search: _Search) -> dict[str, str] | None:
+def _fields(
+    path: Path, keys: set[str], search: _Search, *, command: str | None = None, optional: str | None = None
+) -> dict[str, str] | None:
     try:
-        return _manifest_fields(path, keys)
+        return _manifest_fields(path, keys, command=command, optional=optional)
     except (OSError, ValueError):
         search.unreadable = True
         return None
@@ -362,7 +459,7 @@ def _extension_children(directory: Path, search: _Search) -> Iterator[Path]:
                 yield child
 
 
-def _extensions(entry: RegistryEntry, roots: Roots, search: _Search) -> Iterator[tuple[Path, str]]:
+def _extensions(entry: RegistryEntry, roots: Roots, search: _Search) -> Iterator[_Copy]:
     if entry.install_kind == "browser-extension":
         ids = {identifier for identifier in entry.extension_ids if _CHROMIUM_ID.fullmatch(identifier)}
         search.unsearched |= len(ids) != len(set(entry.extension_ids))
@@ -375,11 +472,28 @@ def _extensions(entry: RegistryEntry, roots: Roots, search: _Search) -> Iterator
                     continue
                 for identifier in sorted(ids):
                     for version_dir in _extension_children(extensions / identifier, search):
-                        fields = _fields(version_dir / "manifest.json", {"id", "version"}, search)
+                        fields = _fields(
+                            version_dir / "manifest.json",
+                            {"id", "version", "update_url"},
+                            search,
+                            optional="update_url",
+                        )
                         if fields is not None and fields.get("id", identifier) == identifier:
                             version = _version_field(fields.get("version", ""), search)
                             if version is not None:
-                                yield version_dir, version
+                                update = fields.get("update_url")
+                                source = "browser-store" if update == _CHROME_STORE_UPDATE else None
+                                reason = "unreadable" if update == "" else "cannot-be-known-from-disk"
+                                yield _Copy(
+                                    version_dir,
+                                    version,
+                                    identifier,
+                                    "ok",
+                                    source,
+                                    source_reason=reason,
+                                    basis="browser-profile",
+                                    install_root=version_dir.parent,
+                                )
         return
 
     ids = {identifier.lower() for identifier in entry.extension_ids if _EDITOR_ID.fullmatch(identifier)}
@@ -397,28 +511,70 @@ def _extensions(entry: RegistryEntry, roots: Roots, search: _Search) -> Iterator
             elif identifier.lower() in ids:
                 version = _version_field(fields.get("version", ""), search)
                 if version is not None:
-                    yield directory, version
+                    yield _Copy(
+                        directory,
+                        version,
+                        identifier.lower(),
+                        "ok",
+                        basis="package-metadata",
+                        install_root=directory.parent / identifier.lower(),
+                    )
 
 
-def _package_version(path: Path, template: str, search: _Search) -> tuple[bool, str | None]:
+def _package_program(path: Path, program: str | None, *, declared: bool = False) -> tuple[str | None, str]:
+    if program is None:
+        return None, "cannot-be-known-from-disk"
+    relative = Path(program)
+    if not relative.parts or relative.is_absolute() or ".." in relative.parts or "\x00" in program:
+        return None, "unreadable"
+    try:
+        target = (path / relative).resolve(strict=True)
+        if not target.is_relative_to(path):
+            return None, "not-looked-at"
+        return _program_state(target.stat().st_mode), "cannot-be-known-from-disk"
+    except (FileNotFoundError, NotADirectoryError):
+        return ("cannot-start" if declared else None), "cannot-be-known-from-disk"
+    except (OSError, RuntimeError):
+        return None, "unreadable"
+
+
+def _package_copy(path: Path, template: str, search: _Search) -> _Copy | None:
     parts = Path(template).parts
     if "node_modules" in parts:
         package = parts[parts.index("node_modules") + 1 :]
         expected = "/".join(package) if package else path.name
-        fields = _fields(path / "package.json", {"name", "version"}, search)
+        command = expected.rsplit("/", 1)[-1]
+        fields = _fields(path / "package.json", {"name", "version", "bin"}, search, command=command)
         if fields is None:
-            return False, None
+            return None
         name = fields.get("name", "")
         if not re.fullmatch(r"(?:@[a-z0-9._-]+/)?[a-z0-9._-]+", name):
             search.unreadable = True
-            return False, None
+            return None
         if not fnmatchcase(name, expected):
-            return False, None
+            return None
         version = _version_field(fields.get("version", ""), search)
-        return version is not None, version
+        if version is None:
+            return None
+        state, reason = _package_program(path, fields.get("bin"), declared=True)
+        return _Copy(path, version, name, state, "package-manager", state_reason=reason, basis="package-metadata")
     if "Cellar" in parts:
         version = _version_field(path.name, search)
-        return version is not None, version
+        if version is None:
+            return None
+        formula = parts[parts.index("Cellar") + 1 : -1]
+        identifier = formula[0] if len(formula) == 1 and glob.escape(formula[0]) == formula[0] else None
+        state, reason = _package_program(path, f"bin/{identifier}" if identifier is not None else None)
+        return _Copy(
+            path,
+            version,
+            identifier,
+            state,
+            "package-manager",
+            state_reason=reason,
+            basis="package-metadata",
+            install_root=path.parent,
+        )
     if "pipx" in parts and "venvs" in parts:
         versions = []
         for metadata, mode in search.expand(path, ("lib", "python*", "site-packages", "*.dist-info")):
@@ -429,18 +585,62 @@ def _package_version(path: Path, template: str, search: _Search) -> tuple[bool, 
                 version = _version_field(value, search)
                 if version:
                     versions.append(version)
-        return bool(versions), max(versions, key=_version_key, default=None)
-    return True, None
+        if not versions:
+            return None
+        version = max(versions, key=_version_key)
+        name = parts[-1]
+        identifier = name if re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._-]*", name) else None
+        state, reason = _package_program(path, f"bin/{identifier}" if identifier is not None else None)
+        return _Copy(
+            path,
+            version,
+            identifier,
+            state,
+            "package-manager",
+            state_reason=reason,
+            basis="package-metadata",
+            other_versions=tuple(versions),
+        )
+    return _Copy(path)
+
+
+def _install_facts(copies: dict[Path, _Copy], searched: bool, search: _Search) -> InstallFacts:
+    missing = set()
+    if search.unreadable:
+        missing.add("unreadable")
+    if not searched or search.unsearched:
+        missing.add("not-looked-at")
+    versions_missing = missing | {copy.version_reason for copy in copies.values() if copy.version is None}
+    versions = {copy.version for copy in copies.values() if copy.version is not None}
+    versions.update(version for copy in copies.values() for version in copy.other_versions)
+    highest = max(
+        copies.values(),
+        key=lambda copy: (_version_key(copy.version) if copy.version else (), copy.version or "", copy.path),
+        default=None,
+    )
+    return InstallFacts(
+        copies=len({copy.install_root or copy.path for copy in copies.values()}),
+        versions=tuple(sorted(versions, key=lambda version: (_version_key(version), version))),
+        missing=tuple(sorted(missing)),
+        versions_missing=tuple(sorted(versions_missing)),
+        selection_missing=tuple(sorted(versions_missing if len(copies) > 1 else missing)),
+        identifier=highest.identifier if highest else None,
+        state=highest.state if highest else None,
+        source=highest.source if highest else None,
+        state_reason=highest.state_reason if highest else "cannot-be-known-from-disk",
+        source_reason=highest.source_reason if highest else "cannot-be-known-from-disk",
+        basis=highest.basis if highest else "file-metadata",
+    )
 
 
 def _discover_entry(
-    entry: RegistryEntry, roots: Roots, bundles: dict[str, list[_Bundle]], app_search: _Search, jobs: _LaunchJobs
-) -> Agent:
+    entry: RegistryEntry, roots: Roots, bundles: dict[str, list[_Copy]], app_search: _Search, jobs: _LaunchJobs
+) -> _DiscoveredAgent:
     extension = entry.install_kind in ("browser-extension", "editor-extension")
     search = _Search(unsearched=bool(entry.extension_ids) and not extension)
     anchors: dict[Path, None] = {}
     components: dict[tuple[str, Path], Component] = {}
-    versions: list[str] = []
+    copies: dict[Path, _Copy] = {}
     searched = found = False
 
     if entry.install_kind == "app" and entry.bundle_ids:
@@ -452,8 +652,10 @@ def _discover_entry(
                 found = True
                 anchors[bundle.path] = None
                 components["app", bundle.path] = _component(entry, bundle.path, "app", "Info.plist")
-                if bundle.version is not None:
-                    versions.append(bundle.version)
+                brew_cask = roots.brew / "Caskroom"
+                if bundle.source is None and bundle.source_reason != "unreadable" and brew_cask in bundle.path.parents:
+                    bundle = replace(bundle, source="package-manager")
+                copies[bundle.path] = bundle
                 for pattern in entry.bundle_helpers:
                     relative = Path(pattern)
                     if relative.is_absolute() or ".." in relative.parts:
@@ -469,6 +671,7 @@ def _discover_entry(
             native_claude = entry.slug == "claude-code" and template == _CLAUDE_NATIVE_PATH
             for path, mode in _template_paths((template,), roots, search):
                 version_name = path.name
+                version_store = path.parent if native_claude else None
                 if native_claude and stat.S_ISDIR(mode):
                     program = search.location(path / "claude")
                     if program is None:
@@ -479,27 +682,47 @@ def _discover_entry(
                     path, mode = program
                 if not is_install(mode):
                     continue
-                if (
-                    native_claude
-                    and _VERSION.fullmatch(version_name)
-                    and _CLAUDE_NATIVE_VERSION.fullmatch(version_name)
-                ):
-                    versions.append(version_name)
                 if entry.install_kind == "package":
-                    matches, version = _package_version(path, template, search)
-                    if not matches:
+                    copy = _package_copy(path, template, search)
+                    if copy is None:
                         continue
-                    if version is not None:
-                        versions.append(version)
+                else:
+                    version = (
+                        version_name
+                        if native_claude
+                        and _VERSION.fullmatch(version_name)
+                        and _CLAUDE_NATIVE_VERSION.fullmatch(version_name)
+                        else None
+                    )
+                    basename = Path(template).name
+                    identifier = "claude" if native_claude else basename if glob.escape(basename) == basename else None
+                    # K26 and AG1 identify the vendor installers' default layouts.
+                    vendor_layout = native_claude or (
+                        entry.slug == "antigravity-cli"
+                        and template == "{home}/.local/bin/agy"
+                        and path == roots.home / ".local/bin/agy"
+                    )
+                    copy = _Copy(
+                        path,
+                        version,
+                        identifier,
+                        _program_state(mode),
+                        "vendor-download" if vendor_layout else None,
+                        install_root=version_store,
+                    )
+                copies.setdefault(path, copy)
                 found = True
                 anchors[path] = None
                 components[entry.install_kind, path] = _component(entry, path, entry.install_kind, "install path")
     elif extension and entry.extension_ids:
         searched = True
-        for path, version in _extensions(entry, roots, search):
+        for copy in _extensions(entry, roots, search):
             found = True
-            versions.append(version)
-            components[entry.install_kind, path] = _component(entry, path, entry.install_kind, "extension manifest")
+            copies[copy.path] = copy
+            components[entry.install_kind, copy.path] = _component(
+                entry, copy.path, entry.install_kind, "extension manifest"
+            )
+    install = _install_facts(copies, searched, search)
 
     if entry.install_kind in _SUPPORTED_KINDS:
         for path, mode in _template_paths(entry.helper_paths, roots, search):
@@ -523,13 +746,21 @@ def _discover_entry(
             elif label in jobs.unsearched or label in jobs.ambiguous:
                 search.unsearched = True
 
-    return Agent(
+    if found and not copies and not install.versions_missing:
+        install = replace(install, versions_missing=("cannot-be-known-from-disk",))
+
+    return _DiscoveredAgent(
         id=entry.slug,
         name=entry.name,
         known=True,
         installed=_installed(found, bool(components), searched, search),
         aliases=entry.aliases,
-        version=max(versions, key=_version_key, default=None),
+        version=install.versions[-1] if install.versions else None,
+        install=install,
+        version_anchors=tuple(
+            (str(path), copies[path].version if path in copies else None)
+            for path in sorted(anchors, key=lambda path: (-len(str(path)), path))
+        ),
         components=tuple(components.values()),
         anchors=tuple(str(path) for path in anchors),
         launchd_programs=programs,
@@ -537,7 +768,7 @@ def _discover_entry(
     )
 
 
-def discover(entries: Iterable[RegistryEntry], roots: Roots) -> tuple[Agent, ...]:
+def discover(entries: Iterable[RegistryEntry], roots: Roots) -> tuple[_DiscoveredAgent, ...]:
     """Return installation evidence for each registry entry in input order."""
     entries = tuple(entries)
     app_search = _Search()

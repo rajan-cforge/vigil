@@ -9,12 +9,21 @@ from __future__ import annotations
 
 import base64
 import json
+import plistlib
 from pathlib import Path
 
 import pytest
 
-from tests.scan.test_scan import _discovery_settled, _no_real_machine, _plant, _scan  # noqa: F401 - fixture
+from tests.scan.test_scan import (
+    NOW,
+    USER_ID,
+    _discovery_settled,
+    _no_real_machine,  # noqa: F401 - fixture
+    _plant,
+    _scan,
+)
 from vigil.registry import KNOWN_AGENTS, TIER_AGENT
+from vigil.runstate import ProcessInfo
 
 _CLAUDE = {
     "permissions.agent.rule_sets",
@@ -1540,3 +1549,76 @@ def test_write_scan_carries_a_failed_discovery_to_cursors_unknown_answers_and_he
     for field in ("starting_mode", "sandbox", "sandbox_network", "rule_sets", "widest_in_force"):
         answer = agent[field]
         assert "unreadable" in (answer.get("missing") or [answer.get("reason")]), field
+
+
+@pytest.mark.happy
+@pytest.mark.parametrize(
+    ("policy", "sandbox", "mode", "widest"),
+    [
+        ("on-request", "workspace-write", "auto", "auto-mode"),
+        ("on-request", "danger-full-access", "bypass", "bypass-mode"),
+        ("untrusted", "workspace-write", "manual", "interpreter-or-shell"),
+    ],
+)
+def test_write_scan_keeps_both_codex_modes_when_running(
+    tmp_path: Path, policy: str, sandbox: str, mode: str, widest: str
+) -> None:
+    """Both products keep the install-wide roll-up and each instance carries the shared mode and its source."""
+    machine = _every_product(tmp_path)
+    roots = machine["roots"]
+    config = roots.home / ".codex"
+    (config / "config.toml").write_text(f'approval_policy = "{policy}"\nsandbox_mode = "{sandbox}"\n', encoding="utf-8")
+    _codex_rules(config)
+    cli = roots.brew / "lib/node_modules/@openai/codex"
+    cli.mkdir(parents=True)
+    (cli / "package.json").write_text(json.dumps({"name": "@openai/codex", "version": "0.120.0"}), "utf-8")
+    app = roots.applications[0] / "Fixture.app"
+    (app / "Contents").mkdir(parents=True)
+    (app / "Contents/Info.plist").write_bytes(plistlib.dumps({"CFBundleIdentifier": "com.openai.codex"}))
+    stopped = {item["ai_agent"]["uid"]: item for item in _scan(tmp_path, {**machine, "processes": ()})[1:]}
+    machine["processes"] = (
+        ProcessInfo(510, 1, USER_ID, str(cli / "bin/codex"), NOW),
+        ProcessInfo(511, 1, USER_ID, str(cli / "bin/codex"), NOW - 1),
+        ProcessInfo(512, 1, USER_ID, str(app / "Contents/MacOS/Fixture"), NOW),
+    )
+    lines = _scan(tmp_path, machine)
+    assert lines[0]["item_refused"] == []
+    running = {item["ai_agent"]["uid"]: item for item in lines[1:]}
+    for uid, count in (("codex-cli", 2), ("chatgpt-desktop", 1)):
+        before = stopped[uid]["permissions"]["agent"]
+        after = running[uid]["permissions"]["agent"]
+        assert before["widest_in_force"]["value"] == widest
+        assert after["widest_in_force"] == before["widest_in_force"]
+        assert "starting_mode" not in after
+        instances = running[uid]["run"]["instances"]["value"]
+        assert len(instances) == count
+        for instance in instances:
+            assert instance["starting_mode"] == before["starting_mode"]
+            assert instance["starting_mode"]["value"] == mode
+            assert instance["starting_mode"]["determined_by"] == "settings-file"
+            if mode == "bypass":
+                assert "dropped_in_starting_mode" not in instance
+            else:
+                assert instance["dropped_in_starting_mode"]["value"] == {"low": 0, "high": 0}
+            if mode in ("auto", "bypass"):
+                assert instance["widest_in_force"]["value"] == widest
+
+
+@pytest.mark.happy
+def test_write_scan_keeps_openclaws_install_wide_rollup_with_a_running_instance(tmp_path: Path) -> None:
+    """A configured bypass policy remains an install-wide answer without claiming it for the matched PID."""
+    machine = _every_product(tmp_path)
+    roots = machine["roots"]
+    package = roots.brew / "lib/node_modules/openclaw"
+    package.mkdir(parents=True)
+    (package / "package.json").write_text(json.dumps({"name": "openclaw", "version": "2026.5.7"}), "utf-8")
+    config = roots.home / ".openclaw"
+    config.mkdir()
+    (config / "exec-approvals.json").write_text(json.dumps({"agents": {}, "defaults": {"security": "full"}}), "utf-8")
+    machine["processes"] = (ProcessInfo(510, 1, USER_ID, str(package / "cli"), NOW),)
+    lines = _scan(tmp_path, machine)
+    assert lines[0]["item_refused"] == []
+    item = next(item for item in lines[1:] if item["ai_agent"]["uid"] == "openclaw")
+    assert item["permissions"]["agent"]["widest_in_force"]["value"] == "bypass-mode"
+    assert "starting_mode" not in item["permissions"]["agent"]
+    assert item["run"]["instances"]["value"][0]["starting_mode"]["strength"] == "unknown"

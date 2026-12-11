@@ -456,3 +456,70 @@ def test_validate_line_takes_only_no_for_in_force(product: Product, marker: obje
     line["permissions"]["agent"]["rule_sets"]["value"][0]["in_force"] = marker
     problems = product.function("validate_line")(json.dumps(line))
     assert any("rule_sets.value[].in_force" in problem for problem in problems), problems
+
+
+@pytest.mark.happy
+@pytest.mark.parametrize("uid", ["codex-cli", "chatgpt-desktop"])
+def test_rollup_problems_checks_install_mode_from_codex_instances(product: Product, uid: str) -> None:
+    """Codex records with instances use the shared instance mode to validate the install-wide answer."""
+    line = spec.example(1)
+    line["ai_agent"]["uid"] = uid
+    agent = line["permissions"]["agent"]
+    agent.pop("starting_mode", None)
+    agent["rule_sets"] = _sets(_set("user", CODEX_RULES))
+    mode = _mode("auto")
+    for instance in line["run"]["instances"]["value"]:
+        instance["starting_mode"] = mode
+        instance["rule_sets"] = []
+        instance["widest_in_force"] = {"value": "auto-mode", "strength": "likely", "basis": ["settings-file"]}
+        instance["dropped_in_starting_mode"]["value"] = {"low": 0, "high": 0}
+    agent["widest_in_force"] = product.function("install_widest_in_force")(
+        agent["rule_sets"], agent_id=uid, starting_mode=mode
+    )
+    assert not [p for p in product.function("rollup_problems")(line) if "widest_in_force" in p]
+
+
+@pytest.mark.unhappy
+@pytest.mark.parametrize("problem", ["disagreement", "missing", "understates"])
+def test_rollup_problems_rejects_invalid_codex_instance_install_mode(product: Product, problem: str) -> None:
+    """A known roll-up requires a common readable mode and must agree with it."""
+    line = spec.example(1)
+    line["ai_agent"]["uid"] = "codex-cli"
+    agent = line["permissions"]["agent"]
+    agent.pop("starting_mode", None)
+    agent["rule_sets"] = _sets(_set("user", CODEX_RULES))
+    mode = _mode("auto")
+    first, second = line["run"]["instances"]["value"]
+    first["starting_mode"] = second["starting_mode"] = mode
+    agent["widest_in_force"] = product.function("install_widest_in_force")(
+        agent["rule_sets"], agent_id="codex-cli", starting_mode=mode
+    )
+    if problem == "disagreement":
+        second["starting_mode"] = _mode("manual")
+        expected = "run.instances.value[]: instances disagree on the install-wide starting mode"
+    elif problem == "missing":
+        del first["starting_mode"], second["starting_mode"]
+        expected = "permissions.agent.widest_in_force: not the widest group in force over the rule sets"
+    else:
+        agent["widest_in_force"]["value"] = "interpreter-or-shell"
+        expected = "permissions.agent.widest_in_force: not the widest group in force over the rule sets"
+    assert expected in product.function("rollup_problems")(line)
+
+
+@pytest.mark.unhappy
+def test_rollup_problems_rejects_arbitrary_rollups_with_an_unrecorded_install_mode(product: Product) -> None:
+    """Removing the install-wide mode leaves only its plausible outcomes, never arbitrary rule groups."""
+    line = spec.example(1)
+    line["ai_agent"]["uid"] = "openclaw"
+    agent = line["permissions"]["agent"]
+    agent.pop("starting_mode", None)
+    agent["rule_sets"] = _sets(_set("user", CODEX_RULES))
+    prev = product.function("install_widest_in_force")(
+        agent["rule_sets"], agent_id="openclaw", starting_mode=_mode("bypass")
+    )
+    agent["widest_in_force"] = prev
+    check = product.function("rollup_problems")
+    problem = "permissions.agent.widest_in_force: not the widest group in force over the rule sets"
+    assert problem not in check(line)
+    agent["widest_in_force"] = dict(prev, value="no-allow-rules")
+    assert problem in check(line)

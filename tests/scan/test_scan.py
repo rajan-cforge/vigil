@@ -65,7 +65,7 @@ def _plant(tmp_path: Path, allow: list[str] | None = None, mode: str | None = No
         "processes": (
             ProcessInfo(1, 0, 0, None),
             ProcessInfo(SELF_PID, 1, USER_ID, "/usr/bin/python3"),
-            ProcessInfo(500, 1, USER_ID, str(program), NOW - 60),
+            ProcessInfo(500, 1, USER_ID, str(program)),
         ),
         "launchd_pids": {},
     }
@@ -180,11 +180,17 @@ def test_write_scan_does_not_report_itself(tmp_path: Path) -> None:
 
 # --- Check 2: every gap is recorded.
 @pytest.mark.unhappy
-def test_write_scan_writes_an_always_written_field_no_reader_supplies_as_unknown(tmp_path: Path) -> None:
-    """A field the record always carries, and no reader yet produces, is unknown with reason no-reader."""
+def test_write_scan_writes_an_always_written_field_no_reader_supplies_as_unknown(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A field the record always carries, and no reader yet produces, is unknown with reason no-reader. Install facts
+    (#131) and the vendor relay and account connectors (#130) now all have answers, so the test names two record
+    fields no reader writes for Claude Code."""
+    unanswered = ("connections.remote_control", "connections.scheduled_tasks")
+    monkeypatch.setattr(scan, "ALWAYS_WRITTEN_AGENT", scan.ALWAYS_WRITTEN_AGENT + unanswered)
     machine, _program = _plant(tmp_path)
     item = _item(_scan(tmp_path, machine), "claude-code")
-    for path in ("install.state", "install.identifier", "run.instances"):
+    for path in unanswered:
         node = item
         for key in path.split("."):
             node = node[key]
@@ -776,3 +782,89 @@ def test_write_scan_writes_no_vendor_relay_fact_on_an_ai_app_record(
     item = _item(_scan(tmp_path, machine), "ollama")
     assert "remote_relay" not in item.get("connections", {})
     assert "account_connectors" not in item.get("connections", {})
+
+
+@pytest.mark.happy
+def test_write_scan_reports_install_facts_and_direct_instances(tmp_path: Path) -> None:
+    """The highest install supplies the facts and only direct matches receive an instance identity."""
+    from datetime import UTC, datetime
+
+    from vigil.record import instance_uid
+
+    machine, older = _plant(tmp_path, mode="bypassPermissions")
+    older.chmod(0o700)
+    newer = older.with_name("2.10.0")
+    newer.touch()
+    start = NOW - 60
+    machine["processes"] = (
+        ProcessInfo(501, 1, USER_ID, str(older), start),
+        ProcessInfo(502, 501, USER_ID, "/usr/bin/node", NOW),
+    )
+    lines = _scan(tmp_path, machine)
+    item = _item(lines, "claude-code")
+    assert item["ai_agent"]["version"] == "2.10.0"
+    install = item["install"]
+    assert install["identifier"]["value"] == "claude"
+    assert install["state"]["value"] == "cannot-start"
+    assert install["copies"]["value"] == 1
+    assert install["versions_on_disk"]["value"] == ["2.1.3", "2.10.0"]
+    assert install["source"]["value"] == "vendor-download"
+    assert install["source"]["strength"] == "likely"
+    (instance,) = item["run"]["instances"]["value"]
+    assert item["run"]["instances"]["coverage"] == "complete"
+    assert instance["instance_uid"] == instance_uid(HARDWARE_UUID, 501, start)
+    assert instance["started_on"] == datetime.fromtimestamp(start, UTC).date().isoformat()
+    assert instance["version"] == "2.1.3"
+    assert instance["starting_mode"]["reason"] == "cannot-be-known-from-disk"
+    assert instance["launch_flags"]["reason"] == "not-looked-at"
+    assert "starting_mode" not in item["permissions"]["agent"]
+    assert instance["widest_in_force"]["strength"] == "unknown"
+    assert not any(validate_line(json.dumps(line)) for line in lines)
+
+
+@pytest.mark.unhappy
+def test_write_scan_keeps_readable_instances_and_discloses_no_process_paths(tmp_path: Path) -> None:
+    """Unreadable starts and executable paths yield gaps without leaking the process or install path."""
+    machine, program = _plant(tmp_path)
+    machine["processes"] = (
+        ProcessInfo(500, 1, USER_ID, str(program), NOW),
+        ProcessInfo(501, 1, USER_ID, str(program), None),
+        ProcessInfo(502, 1, USER_ID, None),
+    )
+    item = _item(_scan(tmp_path, machine), "claude-code")
+    answer = item["run"]["instances"]
+    assert len(answer["value"]) == 1
+    assert answer["coverage"] == "partial" and answer["missing"] == ["unreadable"]
+    assert MARKER not in json.dumps(item) and str(program) not in json.dumps(item)
+
+
+@pytest.mark.happy
+def test_write_scan_projects_install_facts_that_belong_on_ai_app_records(tmp_path: Path) -> None:
+    """An AI-enabled app records the identifier and state; the extra install fields belong to agent records."""
+    machine, _program = _plant(tmp_path)
+    app = machine["roots"].applications[0] / "Fixture.app" / "Contents"
+    app.mkdir(parents=True)
+    with (app / "Info.plist").open("wb") as info:
+        plistlib.dump({"CFBundleIdentifier": "com.cluely.app", "CFBundleShortVersionString": "1.0"}, info)
+    item = _item(_scan(tmp_path, machine), "cluely")
+    assert item["install"]["identifier"]["value"] == "com.cluely.app"
+    assert item["install"]["state"]["value"] == "incomplete"
+    assert {"source", "versions_on_disk", "copies"}.isdisjoint(item["install"])
+    assert "instances" not in item["run"]
+
+
+@pytest.mark.happy
+def test_write_scan_keeps_claude_codes_install_wide_auto_mode_with_a_running_instance(tmp_path: Path) -> None:
+    """A live instance does not change the mode roll-up for a new Claude Code session."""
+    machine, program = _plant(tmp_path, mode="auto")
+    stopped = _item(_scan(tmp_path, {**machine, "processes": ()}), "claude-code")
+    machine["processes"] = (ProcessInfo(500, 1, USER_ID, str(program), NOW),)
+    lines = _scan(tmp_path, machine)
+    running = _item(lines, "claude-code")
+    assert lines[0]["item_refused"] == []
+    widest = running["permissions"]["agent"]["widest_in_force"]
+    assert widest == stopped["permissions"]["agent"]["widest_in_force"]
+    assert widest["value"] == "auto-mode"
+    (instance,) = running["run"]["instances"]["value"]
+    assert instance["starting_mode"]["strength"] == "unknown"
+    assert "starting_mode" not in running["permissions"]["agent"]
