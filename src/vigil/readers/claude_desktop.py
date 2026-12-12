@@ -15,8 +15,7 @@ from collections.abc import Collection, Mapping, Sequence
 from datetime import datetime
 from pathlib import Path
 
-from vigil.readers._activity_dates import iso_from_epoch_ms, window_activity
-from vigil.readers._common import _unknown
+from vigil.readers._common import _unknown, iso_from_epoch_ms, window_activity
 from vigil.readers._json_stream import BadJson, JsonStream, read_json_file
 from vigil.readers._toml_stream import _SERVER_NAME_LIMIT
 from vigil.readers.claude_code import _DEFAULT_MODE_MAP
@@ -267,8 +266,9 @@ def _activity(reads: list[_Read] | None, listing_gaps: Collection[str], observed
     days, last = window_activity(times, observed_at)
     missing = gaps | {"held-in-vendor-account"}
     held = _unknown("held-in-vendor-account")
+    no_last = _unknown("unreadable") if "unreadable" in gaps else held
     answers["activity.active_days"] = _answer(days, "likely", "transcript", missing)
-    answers["run.last_active_at"] = _answer(last, "likely", "transcript", missing) if last else held
+    answers["run.last_active_at"] = _answer(last, "likely", "transcript", missing) if last else no_last
     answers["run.ever_used"] = _answer("yes", "likely", "transcript") if used else held
     return answers
 

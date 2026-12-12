@@ -15,13 +15,14 @@ from datetime import datetime
 from pathlib import Path
 
 from vigil.readers._common import (
+    _collect_jsonl_in_dir,
     _read_transcript_activity,
+    _safe_dir_entries,
+    _scan_args,
     _tool_credentials,
     _ToolHit,
 )
-from vigil.readers._json_stream import MAX_TRANSCRIPT_BYTES, JsonStream
-from vigil.readers.antigravity_cli_transcripts import _scan_args
-from vigil.readers.claude_code_transcripts import _collect_jsonl_in_dir, _safe_dir_entries
+from vigil.readers._json_stream import MAX_TRANSCRIPT_BYTES, BadJson, JsonStream
 
 AGENTS_RELPATH = Path(".openclaw/agents")
 _TOOL_KINDS = {
@@ -75,15 +76,20 @@ def _scan_call(stream: JsonStream) -> _ToolHit | None:
     return (tool_id, kind, _tool_credentials(kind, progs, marker))
 
 
-def _scan_message(stream: JsonStream, uses: list[_ToolHit]) -> str | None:
+def _scan_message(stream: JsonStream, uses: list[_ToolHit]) -> tuple[str | None, bool]:
+    """A message's role, if user or assistant, and whether its shape is malformed: a role that is absent or not a
+    string, or a user or assistant content that is neither a list nor a string. Another role's content is not read."""
     role: str | None = None
+    role_ok = False
+    content_ok = True
 
     def on_field(key: str | object, _line: int) -> None:
-        nonlocal role
-        if key == "role" and stream.ws() == 34:
+        nonlocal role, role_ok, content_ok
+        byte = stream.ws()
+        if key == "role" and byte == 34:
             matched = stream.match_string(_ROLES)
-            role = matched if isinstance(matched, str) else None
-        elif key == "content" and stream.ws() == 91:
+            role, role_ok = (matched if isinstance(matched, str) else None), True
+        elif key == "content" and byte == 91:
 
             def on_item() -> None:
                 hit = _scan_call(stream)
@@ -92,32 +98,40 @@ def _scan_message(stream: JsonStream, uses: list[_ToolHit]) -> str | None:
 
             stream.scan_array(on_item)
         else:
+            content_ok = content_ok and (key != "content" or byte == 34)
             stream.skip_value(2)
 
     stream.scan_object(("role", "content"), on_field)
-    return role
+    return role, not role_ok or (role is not None and not content_ok)
 
 
 def _scan_record(stream: JsonStream) -> tuple[str | None, str | None, list[_ToolHit]]:
+    """A `message` entry's role, time and tool calls; one whose message has the wrong shape is a bad line (BadJson),
+    which the transcript core skips and records as unreadable."""
     is_message = False
+    malformed = True
     role: str | None = None
     when: str | None = None
     uses: list[_ToolHit] = []
 
     def on_root(key: str | object, _line: int) -> None:
-        nonlocal is_message, role, when
+        nonlocal is_message, malformed, role, when
         if key == "type" and stream.ws() == 34:
             is_message = stream.match_string(("message",)) == "message"
         elif key == "timestamp":
             stream.ws()
             when = stream.read_iso_timestamp()
         elif key == "message" and stream.ws() == 123:
-            role = _scan_message(stream, uses)
+            role, malformed = _scan_message(stream, uses)
         else:
             stream.skip_value(1)
 
     stream.scan_object(("type", "timestamp", "message"), on_root)
-    return (role if is_message else None, when, uses)
+    if not is_message:
+        return (None, when, uses)
+    if malformed:
+        raise BadJson
+    return (role, when, uses)
 
 
 def _collect_sessions(agents_dir: Path) -> tuple[list[Path], set[str], bool]:

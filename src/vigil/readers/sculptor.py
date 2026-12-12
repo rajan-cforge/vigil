@@ -11,8 +11,7 @@ from collections.abc import Collection, Sequence
 from datetime import datetime
 from pathlib import Path
 
-from vigil.readers._activity_dates import iso_from_epoch_ms, window_activity
-from vigil.readers._common import _unknown
+from vigil.readers._common import _unknown, iso_from_epoch_ms, window_activity
 
 TASKS_RELPATH = Path(".sculptor/logs/tasks")
 _CROCKFORD = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
@@ -55,13 +54,12 @@ def read_sculptor_tasks(
     times = [when for when in map(_created, names) if when is not None]
     if len(times) < len(names):
         gaps.add("unreadable")
+    if names and not times:  # Only names that are not task ULIDs: no evidence of use either way.
+        return {field: _unknown(gaps) for field in _FIELDS}
     days, last = window_activity(times, observed_at)
-    if last is not None:
-        last_active = _answer(last, gaps)
-    else:
-        last_active = _unknown("unreadable" if "unreadable" in gaps else "cannot-be-known-from-disk")
+    last_active = _answer(last, gaps) if last is not None else _unknown("cannot-be-known-from-disk")
     return {
         "activity.active_days": _answer(days, gaps),
         "run.last_active_at": last_active,
-        "run.ever_used": _answer("yes" if names else "no", set()),
+        "run.ever_used": _answer("yes" if times else "no", set()),
     }

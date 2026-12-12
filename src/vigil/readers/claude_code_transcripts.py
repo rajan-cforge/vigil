@@ -14,7 +14,6 @@ Documented layout (docs/claims.md K25 & point 11, docs/record-format.md):
 
 from __future__ import annotations
 
-import os
 import stat
 from datetime import datetime
 from pathlib import Path
@@ -22,7 +21,9 @@ from pathlib import Path
 from vigil.readers._common import (
     _PATH_CRED_KINDS,
     _SHELL_CRED_KINDS,
+    _collect_jsonl_in_dir,
     _read_transcript_activity,
+    _safe_dir_entries,
     _tool_credentials,
     _ToolHit,
 )
@@ -161,44 +162,6 @@ def _scan_record(stream: JsonStream) -> tuple[str | None, str | None, list[_Tool
 
     stream.scan_object(("type", "timestamp", "message"), on_root)
     return (rec_type, rec_ts, uses)
-
-
-def _safe_dir_entries(folder: Path, missing: set[str]) -> tuple[list[tuple[Path, os.stat_result]] | None, bool]:
-    try:
-        st = folder.lstat()
-    except FileNotFoundError:
-        return (None, True)
-    except OSError:
-        missing.add("unreadable")
-        return (None, False)
-    if stat.S_ISLNK(st.st_mode):
-        missing.add("not-looked-at")
-        return (None, False)
-    if not stat.S_ISDIR(st.st_mode):
-        missing.add("unreadable")
-        return (None, False)
-    try:
-        children = sorted(folder.iterdir(), key=lambda p: p.name)
-    except OSError:
-        missing.add("unreadable")
-        return (None, False)
-    out: list[tuple[Path, os.stat_result]] = []
-    for child in children:
-        try:
-            cst = child.lstat()
-        except OSError:
-            missing.add("unreadable")
-            continue
-        out.append((child, cst))
-    return (out, False)
-
-
-def _collect_jsonl_in_dir(entries: list[tuple[Path, os.stat_result]], out: list[Path], missing: set[str]) -> None:
-    for entry, st in entries:
-        if stat.S_ISLNK(st.st_mode):
-            missing.add("not-looked-at")
-        elif not stat.S_ISDIR(st.st_mode) and entry.name.endswith(".jsonl"):
-            out.append(entry)
 
 
 def _collect_transcript_files(transcripts_dir: Path) -> tuple[list[Path], set[str], bool]:

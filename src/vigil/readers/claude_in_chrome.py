@@ -34,11 +34,13 @@ def _mode(path: Path, gaps: set[str]) -> int | None:
 
 
 def _folder(path: Path, gaps: set[str]) -> bool:
-    """Whether path is a folder to look in: a link is not followed (not looked at), and absence is no gap."""
+    """Whether path is a folder to look in: a link is not followed (not looked at), anything else in a folder's place
+    cannot be read (unreadable), and absence is no gap."""
     mode = _mode(path, gaps)
-    if mode is not None and stat.S_ISLNK(mode):
-        gaps.add("not-looked-at")
-    return mode is not None and stat.S_ISDIR(mode)
+    if mode is None or stat.S_ISDIR(mode):
+        return mode is not None
+    gaps.add("not-looked-at" if stat.S_ISLNK(mode) else "unreadable")
+    return False
 
 
 def _log_times(storage: Path, gaps: set[str]) -> list[float]:
