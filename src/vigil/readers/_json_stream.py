@@ -475,17 +475,28 @@ class JsonStream:
         return hit
 
     def _skip_number(self) -> None:
-        if self._peek() == 45:
+        self._number()
+
+    def read_int(self) -> int | None:
+        """Scan a JSON number and return it when it is a whole number of at most 18 digits, else None."""
+        return self._number()
+
+    def _number(self) -> int | None:
+        sign = -1 if self._peek() == 45 else 1
+        if sign < 0:
             self._next()
         first = self._next()
-        if first == 48:
-            if 48 <= self._peek() <= 57:
-                raise BadJson
-        elif 49 <= first <= 57:
-            while 48 <= self._peek() <= 57:
-                self._next()
-        else:
+        if not 48 <= first <= 57 or (first == 48 and 48 <= self._peek() <= 57):
             raise BadJson
+        value, digits = first - 48, 1
+        while 48 <= self._peek() <= 57:
+            digit = self._next() - 48
+            value, digits = (value * 10 + digit if digits < 19 else value), digits + 1  # long numbers cost no work
+        whole = self._peek() not in (46, 101, 69) and digits <= 18
+        self._skip_number_tail()
+        return sign * value if whole else None
+
+    def _skip_number_tail(self) -> None:
         if self._peek() == 46:
             self._next()
             if not 48 <= self._next() <= 57:

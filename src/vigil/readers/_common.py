@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import json
+import os
 import re
+import stat
 from collections import Counter
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from datetime import UTC, datetime, timedelta
@@ -225,6 +227,108 @@ _PATH_CRED_KINDS = {
     "keychains": "other",
 }
 _ToolHit = tuple[bytes | None, str, tuple[tuple[str, str, str], ...]]
+
+
+def _tool_credentials(kind: str, programs: tuple[str, ...], marker: str | None) -> tuple[tuple[str, str, str], ...]:
+    """The (credential kind, how, strength) a tool use gives: one per declared shell program, or the file tool's
+    credential location. Every transcript reader shares it."""
+    if kind == "shell":
+        return tuple((_SHELL_CRED_KINDS[program], "default-use", "likely") for program in programs)
+    if kind in _FILE_TOOL_KINDS and marker is not None:
+        return ((_PATH_CRED_KINDS[marker], "named-in-command", "exact"),)
+    return ()
+
+
+_ARG_CMD_KEYS = ("CommandLine", "command")
+_ARG_PATH_KEYS = ("Path", "TargetFile", "AbsolutePath", "SearchPath", "path", "file_path")
+_ARG_KEYS = (*_ARG_CMD_KEYS, *_ARG_PATH_KEYS)
+
+
+def _scan_args(stream: JsonStream) -> tuple[tuple[str, ...], str | None]:
+    """A tool call's arguments object reduced to the declared programs its command runs and the credential location
+    its path names; the command text itself is never kept. Shared by the Antigravity CLI and OpenClaw readers."""
+    if stream.ws() != 123:
+        stream.skip_value(3)
+        return ((), None)
+    cmd_progs: tuple[str, ...] = ()
+    path_marker: str | None = None
+
+    def on_arg(k: str | object, _ln: int) -> None:
+        nonlocal cmd_progs, path_marker
+        if k in _ARG_CMD_KEYS and stream.ws() == 34:
+            cmd_progs = stream.match_command_programs(_SHELL_CRED_KINDS)
+        elif k in _ARG_PATH_KEYS and stream.ws() == 34:
+            hit = stream.match_path_markers(_PATH_CRED_KINDS)
+            if hit is not None:
+                path_marker = hit
+        else:
+            stream.skip_value(4)
+
+    stream.scan_object(_ARG_KEYS, on_arg)
+    return (cmd_progs, path_marker)
+
+
+def _safe_dir_entries(folder: Path, missing: set[str]) -> tuple[list[tuple[Path, os.stat_result]] | None, bool]:
+    try:
+        st = folder.lstat()
+    except FileNotFoundError:
+        return (None, True)
+    except OSError:
+        missing.add("unreadable")
+        return (None, False)
+    if stat.S_ISLNK(st.st_mode):
+        missing.add("not-looked-at")
+        return (None, False)
+    if not stat.S_ISDIR(st.st_mode):
+        missing.add("unreadable")
+        return (None, False)
+    try:
+        children = sorted(folder.iterdir(), key=lambda p: p.name)
+    except OSError:
+        missing.add("unreadable")
+        return (None, False)
+    out: list[tuple[Path, os.stat_result]] = []
+    for child in children:
+        try:
+            cst = child.lstat()
+        except OSError:
+            missing.add("unreadable")
+            continue
+        out.append((child, cst))
+    return (out, False)
+
+
+def _collect_jsonl_in_dir(entries: list[tuple[Path, os.stat_result]], out: list[Path], missing: set[str]) -> None:
+    for entry, st in entries:
+        if stat.S_ISLNK(st.st_mode):
+            missing.add("not-looked-at")
+        elif not stat.S_ISDIR(st.st_mode) and entry.name.endswith(".jsonl"):
+            out.append(entry)
+
+
+_EARLIEST_MS = 978_307_200_000
+"""2001-01-01T00:00:00Z: an earlier time is not a millisecond timestamp these products write (a seconds value lands
+in 1970), so it is refused rather than read as a date."""
+
+
+def iso_from_epoch_ms(value: int) -> str | None:
+    """A time in milliseconds since the epoch as UTC YYYY-MM-DDTHH:MM:SSZ, or None before 2001 or past year 9999."""
+    if value < _EARLIEST_MS:
+        return None
+    try:
+        moment = datetime.fromtimestamp(value // 1000, UTC)
+    except (OverflowError, OSError, ValueError):
+        return None
+    return moment.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def window_activity(times: Iterable[str], observed_at: datetime) -> tuple[int, str | None]:
+    """The number of window dates that hold any of these UTC timestamps, and the latest timestamp."""
+    end = observed_at.astimezone(UTC).date()
+    start = (end - timedelta(days=WINDOW_DAYS - 1)).isoformat()
+    stamps = list(times)
+    days = {stamp[:10] for stamp in stamps if start <= stamp[:10] <= end.isoformat()}
+    return len(days), max(stamps, default=None)
 
 
 def _build_credentials_used(

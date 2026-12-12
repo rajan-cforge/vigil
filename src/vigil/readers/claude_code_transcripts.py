@@ -14,16 +14,17 @@ Documented layout (docs/claims.md K25 & point 11, docs/record-format.md):
 
 from __future__ import annotations
 
-import os
 import stat
 from datetime import datetime
 from pathlib import Path
 
 from vigil.readers._common import (
-    _FILE_TOOL_KINDS,
     _PATH_CRED_KINDS,
     _SHELL_CRED_KINDS,
+    _collect_jsonl_in_dir,
     _read_transcript_activity,
+    _safe_dir_entries,
+    _tool_credentials,
     _ToolHit,
 )
 from vigil.readers._common import WINDOW_DAYS as WINDOW_DAYS
@@ -112,12 +113,7 @@ def _scan_block(stream: JsonStream) -> _ToolHit | None:
     stream.scan_object(("type", "id", "name", "input"), on_field)
     if not is_tool:
         return None
-    creds: tuple[tuple[str, str, str], ...] = ()
-    if kind == "shell" and cmd_progs:
-        creds = tuple((_SHELL_CRED_KINDS[p], "default-use", "likely") for p in cmd_progs)
-    elif kind in _FILE_TOOL_KINDS and path_marker is not None:
-        creds = ((_PATH_CRED_KINDS[path_marker], "named-in-command", "exact"),)
-    return (tool_id, kind, creds)
+    return (tool_id, kind, _tool_credentials(kind, cmd_progs, path_marker))
 
 
 def _scan_message(stream: JsonStream) -> list[_ToolHit]:
@@ -166,44 +162,6 @@ def _scan_record(stream: JsonStream) -> tuple[str | None, str | None, list[_Tool
 
     stream.scan_object(("type", "timestamp", "message"), on_root)
     return (rec_type, rec_ts, uses)
-
-
-def _safe_dir_entries(folder: Path, missing: set[str]) -> tuple[list[tuple[Path, os.stat_result]] | None, bool]:
-    try:
-        st = folder.lstat()
-    except FileNotFoundError:
-        return (None, True)
-    except OSError:
-        missing.add("unreadable")
-        return (None, False)
-    if stat.S_ISLNK(st.st_mode):
-        missing.add("not-looked-at")
-        return (None, False)
-    if not stat.S_ISDIR(st.st_mode):
-        missing.add("unreadable")
-        return (None, False)
-    try:
-        children = sorted(folder.iterdir(), key=lambda p: p.name)
-    except OSError:
-        missing.add("unreadable")
-        return (None, False)
-    out: list[tuple[Path, os.stat_result]] = []
-    for child in children:
-        try:
-            cst = child.lstat()
-        except OSError:
-            missing.add("unreadable")
-            continue
-        out.append((child, cst))
-    return (out, False)
-
-
-def _collect_jsonl_in_dir(entries: list[tuple[Path, os.stat_result]], out: list[Path], missing: set[str]) -> None:
-    for entry, st in entries:
-        if stat.S_ISLNK(st.st_mode):
-            missing.add("not-looked-at")
-        elif not stat.S_ISDIR(st.st_mode) and entry.name.endswith(".jsonl"):
-            out.append(entry)
 
 
 def _collect_transcript_files(transcripts_dir: Path) -> tuple[list[Path], set[str], bool]:

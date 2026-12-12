@@ -15,14 +15,13 @@ import stat
 from datetime import datetime
 from pathlib import Path
 
+from vigil.readers._common import WINDOW_DAYS as WINDOW_DAYS
 from vigil.readers._common import (
-    _FILE_TOOL_KINDS,
-    _PATH_CRED_KINDS,
-    _SHELL_CRED_KINDS,
     _read_transcript_activity,
+    _scan_args,
+    _tool_credentials,
     _ToolHit,
 )
-from vigil.readers._common import WINDOW_DAYS as WINDOW_DAYS
 from vigil.readers._json_stream import MAX_TRANSCRIPT_BYTES, JsonStream
 
 TRANSCRIPTS_DIR_RELPATH = Path(".gemini/antigravity-cli/brain")
@@ -50,9 +49,6 @@ _TOOL_KINDS = {
 }
 _EXACT_TOOLS = tuple(k for k in _TOOL_KINDS if not k.startswith("mcp_"))
 _TOOL_PREFIXES = ("mcp__", "mcp_")
-_CMD_KEYS = ("CommandLine", "command")
-_PATH_KEYS = ("Path", "TargetFile", "AbsolutePath", "SearchPath", "path", "file_path")
-_ARG_KEYS = (*_CMD_KEYS, *_PATH_KEYS)
 
 
 def default_antigravity_cli_transcripts_dir(home: Path) -> Path:
@@ -60,28 +56,6 @@ def default_antigravity_cli_transcripts_dir(home: Path) -> Path:
     if not isinstance(home, Path):
         raise TypeError("home must be a Path")
     return home / TRANSCRIPTS_DIR_RELPATH
-
-
-def _scan_args(stream: JsonStream) -> tuple[tuple[str, ...], str | None]:
-    if stream.ws() != 123:
-        stream.skip_value(3)
-        return ((), None)
-    cmd_progs: tuple[str, ...] = ()
-    path_marker: str | None = None
-
-    def on_arg(k: str | object, _ln: int) -> None:
-        nonlocal cmd_progs, path_marker
-        if k in _CMD_KEYS and stream.ws() == 34:
-            cmd_progs = stream.match_command_programs(_SHELL_CRED_KINDS)
-        elif k in _PATH_KEYS and stream.ws() == 34:
-            hit = stream.match_path_markers(_PATH_CRED_KINDS)
-            if hit is not None:
-                path_marker = hit
-        else:
-            stream.skip_value(4)
-
-    stream.scan_object(_ARG_KEYS, on_arg)
-    return (cmd_progs, path_marker)
 
 
 def _scan_tool_call(stream: JsonStream) -> _ToolHit | None:
@@ -108,12 +82,7 @@ def _scan_tool_call(stream: JsonStream) -> _ToolHit | None:
             stream.skip_value(3)
 
     stream.scan_object(("id", "name", "args"), on_tc)
-    creds: tuple[tuple[str, str, str], ...] = ()
-    if kind == "shell" and cmd_progs:
-        creds = tuple((_SHELL_CRED_KINDS[p], "default-use", "likely") for p in cmd_progs)
-    elif kind in _FILE_TOOL_KINDS and path_marker is not None:
-        creds = ((_PATH_CRED_KINDS[path_marker], "named-in-command", "exact"),)
-    return (tool_id, kind, creds)
+    return (tool_id, kind, _tool_credentials(kind, cmd_progs, path_marker))
 
 
 def _scan_record(stream: JsonStream) -> tuple[str | None, str | None, list[_ToolHit]]:

@@ -73,6 +73,7 @@ KNOWN_AGENTS: tuple[RegistryEntry, ...] = (
         team_id="Q6L2SF6YDW",
         publisher=PUBLISHER_NOT_CONFIRMED,
         ocsf_type_id=OCSF_NATIVE,
+        features=("transcripts",),  # activity from its session files (OBS-D17, OBS-D22)
     ),
     RegistryEntry(
         slug="chatgpt-desktop",
@@ -152,6 +153,7 @@ KNOWN_AGENTS: tuple[RegistryEntry, ...] = (
         default_bind=((18789, BIND_LOCAL),),
         remote_relay="yes",
         remote_relay_claims=("RL7",),
+        features=("transcripts",),  # its agents' session transcripts (OBS-D19, OBS-D22)
     ),
     RegistryEntry(
         slug="ollama",
@@ -197,6 +199,7 @@ KNOWN_AGENTS: tuple[RegistryEntry, ...] = (
         ocsf_type_id=OCSF_NATIVE,
         remote_relay="yes",
         remote_relay_claims=("RL2",),
+        features=("transcripts",),  # activity held in the account, last active from storage dates (OBS-D21)
     ),
     RegistryEntry(
         slug="sculptor",
@@ -211,6 +214,7 @@ KNOWN_AGENTS: tuple[RegistryEntry, ...] = (
         tier_provisional=True,
         tier_provisional_reason="row is PARTLY: product page only, no permission documentation",
         flags=("runs-agents-in-containers",),
+        features=("transcripts",),  # activity from task file names (OBS-D20, OBS-D22)
         team_id="LDDYAR29MP",
         publisher=PUBLISHER_NOT_CONFIRMED,
     ),

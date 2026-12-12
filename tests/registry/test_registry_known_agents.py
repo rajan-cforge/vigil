@@ -283,6 +283,7 @@ def test_known_agents_claude_code_declares_the_features_its_landed_readers_fill(
     """The rules, modes and transcripts readers fill agent-settings, bypass-mode, projects and transcripts."""
     assert by_slug()["claude-code"].features == ("agent-settings", "bypass-mode", "projects", "transcripts")
     with_readers = {"claude-code", "codex-cli", "chatgpt-desktop", "antigravity-cli", "cursor"}
+    with_readers |= {"claude-desktop", "openclaw", "sculptor", "claude-in-chrome"}  # activity readers, PLAN item 3
     assert all(not e.features for e in KNOWN_AGENTS if e.slug not in with_readers)
 
 
@@ -317,6 +318,11 @@ def test_known_agents_claude_code_declares_the_features_its_landed_readers_fill(
             },
         ),
         ("antigravity-cli", {"transcripts"}),
+        # PLAN item 3: activity readers, so active_days is written for each (as unknown, with its reason, if need be).
+        ("claude-desktop", {"transcripts"}),
+        ("openclaw", {"transcripts"}),
+        ("sculptor", {"transcripts"}),
+        ("claude-in-chrome", {"transcripts"}),
         (
             "cursor",
             {

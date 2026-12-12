@@ -52,7 +52,11 @@ _CODEX = {
 }
 _ANTIGRAVITY = {"activity.active_days", "activity.tool_uses", "run.ever_used", "run.last_active_on", "credentials.used"}
 _ANTIGRAVITY |= {"connections.tool_servers", "connections.hooks", "connections.plugins"}
+_TIMED = {"activity.active_days", "run.ever_used", "run.last_active_at"}
+_HELD_ELSEWHERE = _TIMED | {"activity.tool_uses", "credentials.used"}
 WIRED = {"claude-code": _CLAUDE, "codex-cli": _CODEX, "chatgpt-desktop": _CODEX, "antigravity-cli": _ANTIGRAVITY}
+WIRED |= {"claude-desktop": _HELD_ELSEWHERE, "openclaw": _HELD_ELSEWHERE, "claude-in-chrome": _HELD_ELSEWHERE}
+WIRED |= {"sculptor": _TIMED}  # PLAN item 3: the activity readers
 """Per product, the fields a reader on main produces; every agent also gets credentials.in_reach."""
 
 
@@ -1622,3 +1626,139 @@ def test_write_scan_keeps_openclaws_install_wide_rollup_with_a_running_instance(
     assert item["permissions"]["agent"]["widest_in_force"]["value"] == "bypass-mode"
     assert "starting_mode" not in item["permissions"]["agent"]
     assert item["run"]["instances"]["value"][0]["starting_mode"]["strength"] == "unknown"
+
+
+# --- PLAN item 3 (OBS-D17 to OBS-D22): the activity readers for Claude Desktop, OpenClaw, Sculptor and Claude in
+# Chrome, each given the scan's clock and paths from the home. Grok Build desktop waits for sqlite3 (board request).
+def _activity(tmp_path: Path, slug: str, plant: object = None, readers: dict | None = None) -> dict:
+    from vigil.registry import Agent, Tri, TriValue
+    from vigil.scan._readers import product_answers
+
+    machine = _every_product(tmp_path)
+    if callable(plant):
+        plant(machine["roots"].home)
+    agent = Agent(id=slug, name=slug, known=True, installed=TriValue(Tri.YES))
+    return product_answers(agent, machine, machine["roots"], {} if readers is None else readers)
+
+
+def _desktop_session(home: Path) -> None:
+    folder = home / "Library" / "Application Support" / "Claude" / "local-agent-mode-sessions" / "account"
+    folder.mkdir(parents=True)
+    session = {"createdAt": NOW * 1000 - 86_400_000, "lastActivityAt": NOW * 1000 - 1_000}
+    (folder / "local_a.json").write_text(json.dumps(session), "utf-8")
+
+
+def _claw_session(home: Path) -> None:
+    folder = home / ".openclaw" / "agents" / "main" / "sessions"
+    folder.mkdir(parents=True)
+    call = {"type": "toolCall", "id": "c1", "name": "exec", "arguments": {"command": "ls"}}
+    message = {"role": "assistant", "content": [call]}
+    record = {"type": "message", "timestamp": "2026-11-30T00:00:00Z", "message": message}
+    (folder / "s.jsonl").write_text(json.dumps(record) + "\n", "utf-8")
+
+
+def _sculptor_task(home: Path) -> None:
+    folder = home / ".sculptor" / "logs" / "tasks"
+    folder.mkdir(parents=True)
+    ms, alphabet = NOW * 1000 - 2_000, "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
+    head = "".join(alphabet[(ms >> (5 * shift)) & 31] for shift in range(9, -1, -1))
+    (folder / f"tsk_{head}{'0' * 16}.json").write_text("{", "utf-8")
+
+
+def _chrome_storage(home: Path) -> None:
+    import os
+
+    folder = home / "Library/Application Support/Google/Chrome/Default/Local Extension Settings"
+    folder = folder / "fcoeoabgfenejglbffodgkkbkcdhcgfn"
+    folder.mkdir(parents=True)
+    (folder / "000003.log").write_bytes(b"")
+    os.utime(folder / "000003.log", (NOW - 60, NOW - 60))
+
+
+@pytest.mark.happy
+@pytest.mark.parametrize(
+    ("slug", "plant", "field", "value"),
+    [
+        ("claude-desktop", _desktop_session, "run.last_active_at", "2026-11-30T00:53:19Z"),
+        ("claude-desktop", _desktop_session, "activity.active_days", 2),
+        ("openclaw", _claw_session, "activity.tool_uses", {"shell": 1}),
+        ("sculptor", _sculptor_task, "run.last_active_at", "2026-11-30T00:53:18Z"),
+        ("claude-in-chrome", _chrome_storage, "run.last_active_at", "2026-11-30T00:52:20Z"),
+    ],
+)
+def test_product_answers_reads_each_products_activity_from_its_home(
+    tmp_path: Path, slug: str, plant: object, field: str, value: object
+) -> None:
+    readers: dict = {}
+    answers = _activity(tmp_path, slug, plant, readers)
+    assert answers[field]["value"] == value
+    assert readers and all(state == {"state": "ran"} for state in readers.values())
+
+
+@pytest.mark.happy
+def test_product_answers_keeps_openclaws_settings_beside_its_activity(tmp_path: Path) -> None:
+    def plant(home: Path) -> None:
+        _openclaw_home(home)
+        _claw_session(home)
+
+    answers = _activity(tmp_path, "openclaw", plant)
+    assert answers["permissions.agent.sandbox"]["value"] == "some-sessions"
+    assert answers["run.ever_used"]["value"] == "yes"
+
+
+@pytest.mark.unhappy
+@pytest.mark.parametrize(
+    ("slug", "reader"),
+    [
+        ("openclaw", "read_openclaw_transcripts"),
+        ("sculptor", "read_sculptor_tasks"),
+        ("claude-in-chrome", "read_claude_in_chrome"),
+    ],
+)
+def test_product_answers_declares_the_activity_fields_when_an_activity_reader_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, slug: str, reader: str
+) -> None:
+    from vigil.scan import _readers
+
+    def broken(*_args: object, **_kwargs: object) -> None:
+        raise OSError("zq")
+
+    monkeypatch.setattr(_readers, reader, broken)
+    readers: dict = {}
+    answers = _activity(tmp_path, slug, readers=readers)
+    unknown = {"value": None, "strength": "unknown", "reason": "unreadable"}
+    for field in ("activity.active_days", "run.ever_used", "run.last_active_at"):
+        assert answers[field] == unknown, field
+    assert readers["transcripts"]["state"] == "failed"
+
+
+@pytest.mark.unhappy
+def test_product_answers_carries_a_sculptor_task_listing_it_could_not_follow(tmp_path: Path) -> None:
+    """A tasks folder that is a link is not followed: Sculptor's activity is not looked at, never none."""
+
+    def plant(home: Path) -> None:
+        (home / "elsewhere").mkdir()
+        (home / ".sculptor" / "logs").mkdir(parents=True)
+        (home / ".sculptor" / "logs" / "tasks").symlink_to(home / "elsewhere")
+
+    answers = _activity(tmp_path, "sculptor", plant)
+    assert answers["run.ever_used"] == {"value": None, "strength": "unknown", "reason": "not-looked-at"}
+
+
+@pytest.mark.happy
+def test_write_scan_writes_valid_activity_lines_for_the_new_readers(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Planted activity for all four products: each line is written, valid, and carries active_days."""
+    slugs = {"claude-desktop", "openclaw", "sculptor", "claude-in-chrome"}
+    _discovery_settled(monkeypatch, slugs | {"claude-code"})
+    machine = _every_product(tmp_path)
+    for plant in (_desktop_session, _claw_session, _sculptor_task, _chrome_storage):
+        plant(machine["roots"].home)
+    lines = _scan(tmp_path, machine)
+    assert lines[0]["item_refused"] == []
+    items = {line["ai_agent"]["uid"]: line for line in lines[1:]}
+    for slug in slugs:
+        assert "active_days" in items[slug]["activity"], slug
+    assert items["claude-desktop"]["activity"]["active_days"]["value"] == 2
+    assert items["claude-in-chrome"]["activity"]["active_days"]["reason"] == "held-in-vendor-account"

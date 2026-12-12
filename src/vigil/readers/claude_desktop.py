@@ -12,9 +12,10 @@ from __future__ import annotations
 
 import re
 from collections.abc import Collection, Mapping, Sequence
+from datetime import datetime
 from pathlib import Path
 
-from vigil.readers._common import _unknown
+from vigil.readers._common import _unknown, iso_from_epoch_ms, window_activity
 from vigil.readers._json_stream import BadJson, JsonStream, read_json_file
 from vigil.readers._toml_stream import _SERVER_NAME_LIMIT
 from vigil.readers.claude_code import _DEFAULT_MODE_MAP
@@ -177,14 +178,32 @@ def _parse_session(stream: JsonStream) -> dict[str, object]:
         elif key == "egressAllowedDomains":
             stream.skip_value(1)
             found["domains"] = _BAD
+        elif key in _TIMES:
+            found[key] = _time(stream)
         else:
             stream.skip_value(1)
 
-    stream.scan_object(("permissionMode", "chromePermissionMode", "egressAllowedDomains"), on_root)
+    stream.scan_object(("permissionMode", "chromePermissionMode", "egressAllowedDomains", *_TIMES), on_root)
     return found
 
 
-def _sessions(sessions: Sequence[Path] | None, listing_gaps: Collection[str] = ()) -> dict[str, dict[str, object]]:
+_TIMES = ("createdAt", "lastActivityAt")
+"""OBS-D22: each session file's own times, integers; read as milliseconds since the epoch (an Electron app's clock)."""
+_Read = tuple[str, dict[str, object] | None]
+_NUMBER_START = frozenset(b"-0123456789")
+
+
+def _time(stream: JsonStream) -> object:
+    """A session time as UTC text; a value that is not a whole number of milliseconds since 2001 is _BAD."""
+    if stream.ws() not in _NUMBER_START:
+        stream.skip_value(1)
+        return _BAD
+    value = stream.read_int()
+    when = iso_from_epoch_ms(value) if value is not None else None
+    return _BAD if when is None else when
+
+
+def _sessions(reads: list[_Read] | None, listing_gaps: Collection[str] = ()) -> dict[str, dict[str, object]]:
     """Over the session files (OBS-D11, OBS-D12): the widest permissionMode, as Codex reports its widest observed mode;
     the widest browser mode; and the most network domains one session allows (owner, 2026-12-09). What the caller
     could not list, and a value of the wrong type, are gaps on the answers they touch."""
@@ -193,15 +212,16 @@ def _sessions(sessions: Sequence[Path] | None, listing_gaps: Collection[str] = (
         "browser": "permissions.agent.browser_mode",
         "domains": "permissions.agent.network_domains",
     }
-    if sessions is None:
+    if reads is None:
         return {field: _unknown("not-looked-at") for field in fields.values()}
     seen: dict[str, list] = {key: [] for key in fields}
     gaps: dict[str, set[str]] = {key: set(listing_gaps) for key in fields}
-    for path in sessions:
-        status, found = read_json_file(path, _parse_session)
+    for status, found in reads:
         for key in fields if status in ("unreadable", "not-looked-at") else ():
             gaps[key].add(status)
         for key, value in (found or {}).items():
+            if key not in fields:
+                continue
             if value is _BAD:
                 gaps[key].add("unreadable")
             else:
@@ -222,6 +242,37 @@ def _sessions(sessions: Sequence[Path] | None, listing_gaps: Collection[str] = (
     return answers
 
 
+def _activity(reads: list[_Read] | None, listing_gaps: Collection[str], observed_at: datetime) -> dict[str, object]:
+    """Activity from each session's two times (OBS-D17, OBS-D22): partial, as Desktop's chats are held in the account.
+    Tool uses and credentials stay with Claude Code, whose transcripts the session's cliSessionId names."""
+    shared = _unknown("shared-with-another-agent")
+    answers: dict[str, object] = {"activity.tool_uses": shared, "credentials.used": shared}
+    fields = ("activity.active_days", "run.last_active_at", "run.ever_used")
+    if reads is None:
+        return answers | {field: _unknown("not-looked-at") for field in fields}
+    gaps, times, used = set(listing_gaps), [], False
+    for status, found in reads:
+        if status in ("unreadable", "not-looked-at"):
+            gaps.add(status)
+        used = used or found is not None
+        for key in _TIMES:
+            value = (found or {}).get(key)
+            if value is _BAD:
+                gaps.add("unreadable")
+            elif isinstance(value, str):
+                times.append(value)
+    if not used and gaps:
+        return answers | {field: _unknown("unreadable" if "unreadable" in gaps else min(gaps)) for field in fields}
+    days, last = window_activity(times, observed_at)
+    missing = gaps | {"held-in-vendor-account"}
+    held = _unknown("held-in-vendor-account")
+    no_last = _unknown("unreadable") if "unreadable" in gaps else held
+    answers["activity.active_days"] = _answer(days, "likely", "transcript", missing)
+    answers["run.last_active_at"] = _answer(last, "likely", "transcript", missing) if last else no_last
+    answers["run.ever_used"] = _answer("yes", "likely", "transcript") if used else held
+    return answers
+
+
 def _switch(values: list[bool]) -> dict[str, object]:
     if not values:
         return _unknown("cannot-be-known-from-disk")
@@ -238,14 +289,21 @@ def _relay_channel(values: list[bool]) -> dict[str, object]:
 
 
 def read_claude_desktop(
-    app_dir: Path | None, *, sessions: Sequence[Path] | None = None, session_gaps: Collection[str] = ()
+    app_dir: Path | None,
+    *,
+    sessions: Sequence[Path] | None = None,
+    session_gaps: Collection[str] = (),
+    observed_at: datetime | None = None,
 ) -> dict[str, dict[str, object]]:
     """Return Claude Desktop's answers from its application folder and the session files the caller lists, with what
-    the caller's listing could not cover."""
+    the caller's listing could not cover; with the scan's clock, its activity too. Each session file is read once."""
+    reads = None if sessions is None else [read_json_file(path, _parse_session) for path in sessions]
     answers: dict[str, dict[str, object]] = {
         "connections.account_connectors": _unknown("held-in-vendor-account"),
-        **_sessions(sessions, session_gaps),
+        **_sessions(reads, session_gaps),
     }
+    if observed_at is not None:
+        answers.update(_activity(reads, session_gaps, observed_at))
     if app_dir is None:
         status, config = "not-looked-at", None
     else:

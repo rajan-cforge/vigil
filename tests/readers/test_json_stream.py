@@ -715,3 +715,27 @@ def test_scan_named_object_refuses_what_is_not_an_object(raw: bytes) -> None:
     stream = JsonStream(io.BytesIO(raw))
     with pytest.raises(BadJson):
         stream.scan_named_object(5, lambda name, line: stream.skip_value(1))
+
+
+# --- read_int (PLAN item 3, OBS-D22): Claude Desktop's session timestamps are JSON integers.
+@pytest.mark.happy
+@pytest.mark.parametrize(("raw", "expected"), [(b"0", 0), (b"1796929200000", 1796929200000), (b"-12", -12)])
+def test_JsonStream_read_int_returns_a_whole_number(raw: bytes, expected: int) -> None:
+    assert JsonStream(io.BytesIO(raw)).read_int() == expected
+
+
+@pytest.mark.unhappy
+@pytest.mark.parametrize("raw", [b"1.5", b"2e3", b"7E+1", b"1" * 19])
+def test_JsonStream_read_int_reads_a_fraction_an_exponent_or_too_many_digits_as_none(raw: bytes) -> None:
+    """The number is consumed whole, so the stream goes on after it."""
+    stream = JsonStream(io.BytesIO(b"[" + raw + b", true]"))
+    got: list[object] = []
+    stream.scan_array(lambda: got.append(stream.read_int() if stream.ws() != 116 else stream.read_bool()))
+    assert got == [None, True]
+
+
+@pytest.mark.unhappy
+@pytest.mark.parametrize("raw", [b'"12"', b"-", b"01", b"1.", b"1e", b"true"])
+def test_JsonStream_read_int_refuses_what_is_not_a_json_number(raw: bytes) -> None:
+    with pytest.raises(BadJson):
+        JsonStream(io.BytesIO(raw)).read_int()
