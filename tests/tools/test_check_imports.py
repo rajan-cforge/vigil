@@ -405,3 +405,30 @@ def test_main_returns_one_and_prints_violations(tmp_path: Path, capsys: pytest.C
     captured = capsys.readouterr()
     assert rc == 1
     assert "socket" in captured.out
+
+
+@pytest.mark.happy
+def test_check_file_imports_allows_sqlite3_only_in_the_shared_readers_opener(tmp_path: Path) -> None:
+    src = tmp_path / "src"
+    opener = _write(
+        src / "vigil" / "readers" / "_sqlite.py",
+        "from __future__ import annotations\nimport sqlite3\nfrom sqlite3 import Connection\n",
+    )
+    assert check_file_imports(opener, src, area="src") == []
+
+
+@pytest.mark.unhappy
+def test_check_file_imports_rejects_sqlite3_outside_the_shared_readers_opener(tmp_path: Path) -> None:
+    src = tmp_path / "src"
+    places = (
+        src / "vigil" / "readers" / "grok_build_desktop.py",
+        src / "vigil" / "readers" / "sub" / "_sqlite.py",
+        src / "vigil" / "discovery" / "_sqlite.py",
+        src / "vigil" / "scan" / "runner.py",
+        src / "vigil" / "runstate" / "snapshot.py",
+    )
+    for place in places:
+        path = _write(place, "from __future__ import annotations\nimport sqlite3\nfrom sqlite3 import dbapi2\n")
+        violations = check_file_imports(path, src, area="src")
+        assert len(violations) == 2, (place, violations)
+        assert all("'sqlite3' is only allowed in vigil/readers/_sqlite.py" in v for v in violations)
