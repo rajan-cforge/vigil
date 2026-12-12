@@ -76,6 +76,28 @@ def test_read_claude_in_chrome_follows_no_link_and_records_the_gap(tmp_path: Pat
 
 
 @pytest.mark.unhappy
+@pytest.mark.parametrize(
+    "location",
+    ["Profile 1", "Profile 2/Local Extension Settings", f"Profile 3/Local Extension Settings/{EXTENSION}"],
+)
+def test_read_claude_in_chrome_records_a_file_where_a_folder_belongs_as_unreadable(
+    tmp_path: Path, location: str
+) -> None:
+    """A regular file in place of a profile, its storage folder or the extension's storage is not absence."""
+    chrome = tmp_path / "Chrome"
+    _storage(chrome, "Default", NOW_S - 60)
+    (chrome / location).parent.mkdir(parents=True, exist_ok=True)
+    (chrome / location).write_bytes(b"INVENTED")
+    answers = read_claude_in_chrome(browser_dirs=[chrome], extension_ids=[EXTENSION])
+    assert answers["run.last_active_at"] == {
+        "value": "2026-12-10T18:59:00Z",
+        **LIKELY,
+        "coverage": "partial",
+        "missing": ["unreadable"],
+    }
+
+
+@pytest.mark.unhappy
 def test_read_claude_in_chrome_records_a_folder_it_cannot_list_as_unreadable(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

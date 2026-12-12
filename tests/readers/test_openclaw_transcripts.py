@@ -131,7 +131,7 @@ def test_read_openclaw_transcripts_counts_no_header_result_or_custom_entry_as_ac
             {"type": "custom_message", "timestamp": "2026-12-10T00:00:00Z", "message": {"role": "user"}},
             {"timestamp": "2026-12-10T00:00:00Z", "message": {"role": "toolResult", "toolName": "exec"}},
             {"type": "message", "timestamp": "2026-12-10T00:00:00Z", "message": {"role": "toolResult"}},
-            {"type": "message", "timestamp": "2026-12-10T00:00:00Z", "message": "text"},
+            {"type": "message", "timestamp": "2026-12-10T00:00:00Z", "message": {"role": "toolResult", "content": 7}},
         ],
     )
     answers = read_openclaw_transcripts(agents_dir=tmp_path / "agents", observed_at=NOW)
@@ -214,4 +214,45 @@ def test_read_openclaw_transcripts_skips_a_content_item_that_is_not_an_object(tm
         "basis": ["transcript"],
         "coverage": "complete",
     }
+    assert MARKER not in json.dumps(answers)
+
+
+_UNREADABLE = {"value": None, "strength": "unknown", "reason": "unreadable"}
+
+
+@pytest.mark.unhappy
+@pytest.mark.parametrize(
+    "message",
+    [
+        "text",
+        None,
+        {"role": {"name": "user"}, "content": []},
+        {"role": 7, "content": []},
+        {"content": []},
+        {"role": "assistant", "content": True},
+        {"role": "user", "content": 7},
+        {"role": "assistant", "content": {"type": "text"}},
+    ],
+)
+def test_read_openclaw_transcripts_records_a_malformed_message_as_unreadable(tmp_path: Path, message: object) -> None:
+    """A message entry whose message, role or content has the wrong shape is unreadable, never proof of no use."""
+    record = {"type": "message", "timestamp": "2026-12-10T00:00:00Z", "message": message}
+    if message is None:
+        del record["message"]
+    _write(tmp_path / "agents" / "main" / "sessions" / "s.jsonl", [record])
+    answers = read_openclaw_transcripts(agents_dir=tmp_path / "agents", observed_at=NOW)
+    assert answers["run.ever_used"] == _UNREADABLE
+    assert answers["activity.tool_uses"]["missing"] == ["unreadable"]
+
+
+@pytest.mark.unhappy
+def test_read_openclaw_transcripts_keeps_valid_messages_beside_a_malformed_one(tmp_path: Path) -> None:
+    """A user message's content may be a string; the valid messages still count and the bad one is a gap."""
+    bad = {"type": "message", "timestamp": "2026-12-09T00:00:00Z", "message": {"role": "assistant", "content": 1}}
+    good = {"type": "message", "timestamp": "2026-12-10T00:00:00Z", "message": {"role": "user", "content": MARKER}}
+    _write(tmp_path / "agents" / "main" / "sessions" / "s.jsonl", [good, bad])
+    answers = read_openclaw_transcripts(agents_dir=tmp_path / "agents", observed_at=NOW)
+    assert answers["activity.active_days"]["value"] == 1
+    assert answers["activity.active_days"]["missing"] == ["unreadable"]
+    assert answers["run.ever_used"]["value"] == "yes"
     assert MARKER not in json.dumps(answers)

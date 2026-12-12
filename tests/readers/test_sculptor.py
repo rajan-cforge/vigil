@@ -9,8 +9,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
-from vigil.readers.sculptor import default_sculptor_tasks_dir, read_sculptor_tasks
 
+from vigil.readers.sculptor import default_sculptor_tasks_dir, read_sculptor_tasks
 from vigil.record import validate_line
 
 NOW = datetime(2026, 12, 10, 19, 0, 0, tzinfo=UTC)
@@ -98,9 +98,16 @@ def test_read_sculptor_tasks_says_why_when_the_tasks_could_not_be_listed(tmp_pat
         assert answers[field] == unknown, field
     answers = read_sculptor_tasks(None, observed_at=NOW)
     assert answers["run.ever_used"] == {"value": None, "strength": "unknown", "reason": "not-looked-at"}
-    named = read_sculptor_tasks([_task(tmp_path, "tsk_SHORT.json")], observed_at=NOW)
-    assert named["run.ever_used"] == {"value": "yes", **_LIKELY}
-    assert named["run.last_active_at"] == unknown
+
+
+@pytest.mark.unhappy
+def test_read_sculptor_tasks_takes_no_undatable_name_as_proof_of_use(tmp_path: Path) -> None:
+    """A task-shaped name that is not a ULID is no task evidence: with only such names, all three are unreadable."""
+    unknown = {"value": None, "strength": "unknown", "reason": "unreadable"}
+    files = [_task(tmp_path, "tsk_SHORT.json"), _task(tmp_path, f"tsk_{'0' * 26}.json")]
+    answers = read_sculptor_tasks(files, observed_at=NOW)
+    for field in ("activity.active_days", "run.last_active_at", "run.ever_used"):
+        assert answers[field] == unknown, field
 
 
 @pytest.mark.happy

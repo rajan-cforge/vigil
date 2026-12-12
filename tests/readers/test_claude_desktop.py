@@ -444,6 +444,16 @@ def test_read_claude_desktop_says_why_it_has_no_activity_when_no_session_could_b
 
 
 @pytest.mark.unhappy
+def test_read_claude_desktop_keeps_the_unreadable_reason_when_no_local_time_dates(tmp_path: Path) -> None:
+    """A readable session whose times are all bad: used, but the last-active time is unknown because a local time
+    could not be read, not because it is held in the account."""
+    answers = _timed(tmp_path, [{"createdAt": True, "lastActivityAt": [_NOW_MS]}])
+    assert answers["run.ever_used"]["value"] == "yes"
+    assert answers["run.last_active_at"] == {"value": None, "strength": "unknown", "reason": "unreadable"}
+    assert answers["activity.active_days"]["missing"] == ["held-in-vendor-account", "unreadable"]
+
+
+@pytest.mark.unhappy
 def test_read_claude_desktop_counts_a_session_with_no_time_as_used(tmp_path: Path) -> None:
     """A session file with neither time is still a session: used, with no date to add."""
     answers = _timed(tmp_path, [{"permissionMode": "auto"}])

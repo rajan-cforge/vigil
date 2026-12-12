@@ -1,12 +1,13 @@
-"""The window arithmetic shared by the activity readers that work from timestamps rather than transcripts (PLAN item
-3): Claude Desktop's session times and Sculptor's task names. Values are invented."""
+"""The window arithmetic in readers/_common.py for the activity readers that work from timestamps rather than
+transcripts (PLAN item 3): Claude Desktop's session times and Sculptor's task names. Values are invented."""
 
 from __future__ import annotations
 
 from datetime import UTC, datetime
 
 import pytest
-from vigil.readers._activity_dates import iso_from_epoch_ms, window_activity
+
+from vigil.readers._common import iso_from_epoch_ms, window_activity
 
 NOW = datetime(2026, 12, 3, 19, 0, 0, tzinfo=UTC)
 
