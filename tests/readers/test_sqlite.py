@@ -116,3 +116,21 @@ def test_unread_wal_records_a_probe_it_cannot_make(tmp_path: Path, monkeypatch: 
 
     monkeypatch.setattr(os, "lstat", refuse)
     assert unread_wal(tmp_path / "state.db") == "unreadable"
+
+
+@pytest.mark.unhappy
+def test_read_columns_records_a_database_it_cannot_probe(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    path = _database(tmp_path / "state.db", [(1, 2, MARKER)])
+
+    def refuse(_path: object) -> object:
+        raise PermissionError("invented")
+
+    monkeypatch.setattr(os, "lstat", refuse)
+    assert read_columns(path, "headers", ("createdAt",)) == ("unreadable", None)
+
+
+@pytest.mark.unhappy
+def test_unread_wal_follows_no_link(tmp_path: Path) -> None:
+    (tmp_path / "elsewhere").write_bytes(b"INVENTED")
+    (tmp_path / "state.db-wal").symlink_to(tmp_path / "elsewhere")
+    assert unread_wal(tmp_path / "state.db") == "not-looked-at"
