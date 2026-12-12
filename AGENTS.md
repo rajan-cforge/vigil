@@ -136,7 +136,8 @@ Vigil's first release answers the headline questions for each agent at the right
 can run any shell command, read or write the home folder or a credential folder, or run in bypass
 mode, and which credentials are in reach. Every branch that adds or changes code in
 `vigil.discovery`, `vigil.readers`, `vigil.runstate` or `vigil.record` passes these three checks,
-each shown by tests. The pull request description lists those tests under the number of the check they cover.
+each shown by tests. The pull request description lists those tests under the number of the
+check they cover.
 
 1. **Bad input never raises.** An unreadable, malformed, oversized or deeply nested file, and a
    value of the wrong type anywhere in it (number, boolean, string, list, map, null), gives
@@ -173,8 +174,16 @@ when it is cheap. Group counts in `permissions.agent.rule_sets[].groups` are bes
   `main` or force-pushes a reviewed commit. A fix after review is a new commit on the same
   branch. No agent changes git configuration, repository settings, rulesets, secrets or
   variables.
-- The reviewer merges a pull request only when its latest review is an approval at the current
-  head commit and CI is green, pinned to that commit (owner, 2026-12-12).
+- The reviewer merges a pull request only when its latest review gives the verdict
+  `APPROVED at <commit>` for the current head commit, CI is green, and the merge is pinned to
+  that commit (owner, 2026-12-12). While the builder and the reviewer share the owner's GitHub
+  account, GitHub refuses an approval from the pull request's author, so the verdict is the
+  first line of a comment review.
+- The deterministic gate (`docs/review-gate.md`) still has the last word once it is enforced.
+  Its approval rule counts only an approval from an account other than the author, so before
+  it is switched on the builder works from an account of its own and the reviewer approves as
+  the owner. Until then, a change to dependencies or gate files is merged by the owner, not the
+  reviewer.
 - Run `git branch --show-current` before every commit. Commits carry no AI attribution
   trailers.
 - Code ported from the earlier repository is read line by line, cut to what the scan
@@ -192,8 +201,9 @@ when it is cheap. Group counts in `permissions.agent.rule_sets[].groups` are bes
 ## Reviews
 
 The reviewer reads the pull request at its head commit, line by line where the rules above
-require it, and posts the result as a GitHub review on the pull request: approve, or request
-changes with each finding as P1, P2 or note. The builder answers each point in its next commit
+require it, and posts the result as a GitHub review on the pull request. Its first line is
+`Reviewer verdict: APPROVED at <commit>` or `Reviewer verdict: CHANGES NEEDED at <commit>`,
+and each finding is marked P1, P2 or note. The builder answers each point in its next commit
 or report.
 
 The repository is public. A review, a pull request, a commit or an issue never quotes anything
