@@ -1762,3 +1762,20 @@ def test_write_scan_writes_valid_activity_lines_for_the_new_readers(
         assert "active_days" in items[slug]["activity"], slug
     assert items["claude-desktop"]["activity"]["active_days"]["value"] == 2
     assert items["claude-in-chrome"]["activity"]["active_days"]["reason"] == "held-in-vendor-account"
+
+
+@pytest.mark.unhappy
+def test_scan_readers_import_no_private_name_from_discovery() -> None:
+    import ast
+
+    import vigil.scan._readers
+
+    tree = ast.parse(Path(vigil.scan._readers.__file__).read_text(encoding="utf-8"))
+    private = [
+        alias.name
+        for node in ast.walk(tree)
+        if isinstance(node, ast.ImportFrom) and node.module == "vigil.discovery"
+        for alias in node.names
+        if alias.name.startswith("_")
+    ]
+    assert private == []
