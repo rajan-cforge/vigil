@@ -20,10 +20,10 @@ from datetime import datetime
 from pathlib import Path
 
 from vigil.readers._common import (
-    _FILE_TOOL_KINDS,
     _PATH_CRED_KINDS,
     _SHELL_CRED_KINDS,
     _read_transcript_activity,
+    _tool_credentials,
     _ToolHit,
 )
 from vigil.readers._common import WINDOW_DAYS as WINDOW_DAYS
@@ -112,12 +112,7 @@ def _scan_block(stream: JsonStream) -> _ToolHit | None:
     stream.scan_object(("type", "id", "name", "input"), on_field)
     if not is_tool:
         return None
-    creds: tuple[tuple[str, str, str], ...] = ()
-    if kind == "shell" and cmd_progs:
-        creds = tuple((_SHELL_CRED_KINDS[p], "default-use", "likely") for p in cmd_progs)
-    elif kind in _FILE_TOOL_KINDS and path_marker is not None:
-        creds = ((_PATH_CRED_KINDS[path_marker], "named-in-command", "exact"),)
-    return (tool_id, kind, creds)
+    return (tool_id, kind, _tool_credentials(kind, cmd_progs, path_marker))
 
 
 def _scan_message(stream: JsonStream) -> list[_ToolHit]:

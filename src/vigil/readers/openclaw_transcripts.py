@@ -15,10 +15,8 @@ from datetime import datetime
 from pathlib import Path
 
 from vigil.readers._common import (
-    _FILE_TOOL_KINDS,
-    _PATH_CRED_KINDS,
-    _SHELL_CRED_KINDS,
     _read_transcript_activity,
+    _tool_credentials,
     _ToolHit,
 )
 from vigil.readers._json_stream import MAX_TRANSCRIPT_BYTES, JsonStream
@@ -74,12 +72,7 @@ def _scan_call(stream: JsonStream) -> _ToolHit | None:
     stream.scan_object(("id", "name", "arguments"), on_field)
     if kind is None:
         return None
-    creds: tuple[tuple[str, str, str], ...] = ()
-    if kind == "shell" and progs:
-        creds = tuple((_SHELL_CRED_KINDS[program], "default-use", "likely") for program in progs)
-    elif kind in _FILE_TOOL_KINDS and marker is not None:
-        creds = ((_PATH_CRED_KINDS[marker], "named-in-command", "exact"),)
-    return (tool_id, kind, creds)
+    return (tool_id, kind, _tool_credentials(kind, progs, marker))
 
 
 def _scan_message(stream: JsonStream, uses: list[_ToolHit]) -> str | None:

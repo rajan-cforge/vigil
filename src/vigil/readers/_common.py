@@ -227,6 +227,16 @@ _PATH_CRED_KINDS = {
 _ToolHit = tuple[bytes | None, str, tuple[tuple[str, str, str], ...]]
 
 
+def _tool_credentials(kind: str, programs: tuple[str, ...], marker: str | None) -> tuple[tuple[str, str, str], ...]:
+    """The (credential kind, how, strength) a tool use gives: one per declared shell program, or the file tool's
+    credential location. Every transcript reader shares it."""
+    if kind == "shell":
+        return tuple((_SHELL_CRED_KINDS[program], "default-use", "likely") for program in programs)
+    if kind in _FILE_TOOL_KINDS and marker is not None:
+        return ((_PATH_CRED_KINDS[marker], "named-in-command", "exact"),)
+    return ()
+
+
 def _build_credentials_used(
     cred_counts: Counter[tuple[str, str, str]],
     cred_bounds: dict[tuple[str, str, str], tuple[str, str]],
