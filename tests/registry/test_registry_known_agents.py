@@ -326,6 +326,7 @@ def test_known_agents_claude_code_declares_the_features_its_landed_readers_fill(
         (
             "cursor",
             {
+                "transcripts",
                 "agent-settings",
                 "bypass-mode",
                 "projects",

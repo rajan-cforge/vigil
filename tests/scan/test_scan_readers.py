@@ -56,7 +56,7 @@ _TIMED = {"activity.active_days", "run.ever_used", "run.last_active_at"}
 _HELD_ELSEWHERE = _TIMED | {"activity.tool_uses", "credentials.used"}
 WIRED = {"claude-code": _CLAUDE, "codex-cli": _CODEX, "chatgpt-desktop": _CODEX, "antigravity-cli": _ANTIGRAVITY}
 WIRED |= {"claude-desktop": _HELD_ELSEWHERE, "openclaw": _HELD_ELSEWHERE, "claude-in-chrome": _HELD_ELSEWHERE}
-WIRED |= {"sculptor": _TIMED}  # PLAN item 3: the activity readers
+WIRED |= {"sculptor": _TIMED, "cursor": _TIMED}  # PLAN item 3: the activity readers
 """Per product, the fields a reader on main produces; every agent also gets credentials.in_reach."""
 
 
@@ -1629,7 +1629,7 @@ def test_write_scan_keeps_openclaws_install_wide_rollup_with_a_running_instance(
 
 
 # --- PLAN item 3 (OBS-D17 to OBS-D22): the activity readers for Claude Desktop, OpenClaw, Sculptor and Claude in
-# Chrome, each given the scan's clock and paths from the home. Grok Build desktop waits for sqlite3 (board request).
+# Chrome, each given the scan's clock and paths from the home; and Grok Build desktop through readers/_sqlite.py.
 def _activity(tmp_path: Path, slug: str, plant: object = None, readers: dict | None = None) -> dict:
     from vigil.registry import Agent, Tri, TriValue
     from vigil.scan._readers import product_answers
@@ -1665,6 +1665,18 @@ def _sculptor_task(home: Path) -> None:
     (folder / f"tsk_{head}{'0' * 16}.json").write_text("{", "utf-8")
 
 
+def _grok_state(home: Path) -> None:
+    import sqlite3
+
+    path = home / "Library/Application Support/Cursor/User/globalStorage/state.vscdb"
+    path.parent.mkdir(parents=True)
+    connection = sqlite3.connect(path)
+    connection.execute("CREATE TABLE composerHeaders (composerId, createdAt, lastUpdatedAt, value)")
+    connection.execute("INSERT INTO composerHeaders VALUES ('c', ?, ?, 'invented')", (NOW * 1000 - 90_000, None))
+    connection.commit()
+    connection.close()
+
+
 def _chrome_storage(home: Path) -> None:
     import os
 
@@ -1684,6 +1696,7 @@ def _chrome_storage(home: Path) -> None:
         ("openclaw", _claw_session, "activity.tool_uses", {"shell": 1}),
         ("sculptor", _sculptor_task, "run.last_active_at", "2026-11-30T00:53:18Z"),
         ("claude-in-chrome", _chrome_storage, "run.last_active_at", "2026-11-30T00:52:20Z"),
+        ("cursor", _grok_state, "run.last_active_at", "2026-11-30T00:51:50Z"),
     ],
 )
 def test_product_answers_reads_each_products_activity_from_its_home(
@@ -1713,6 +1726,7 @@ def test_product_answers_keeps_openclaws_settings_beside_its_activity(tmp_path: 
         ("openclaw", "read_openclaw_transcripts"),
         ("sculptor", "read_sculptor_tasks"),
         ("claude-in-chrome", "read_claude_in_chrome"),
+        ("cursor", "read_grok_build_desktop_activity"),
     ],
 )
 def test_product_answers_declares_the_activity_fields_when_an_activity_reader_fails(
@@ -1749,11 +1763,11 @@ def test_product_answers_carries_a_sculptor_task_listing_it_could_not_follow(tmp
 def test_write_scan_writes_valid_activity_lines_for_the_new_readers(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Planted activity for all four products: each line is written, valid, and carries active_days."""
-    slugs = {"claude-desktop", "openclaw", "sculptor", "claude-in-chrome"}
+    """Planted activity for all five products: each line is written, valid, and carries active_days."""
+    slugs = {"claude-desktop", "openclaw", "sculptor", "claude-in-chrome", "cursor"}
     _discovery_settled(monkeypatch, slugs | {"claude-code"})
     machine = _every_product(tmp_path)
-    for plant in (_desktop_session, _claw_session, _sculptor_task, _chrome_storage):
+    for plant in (_desktop_session, _claw_session, _sculptor_task, _chrome_storage, _grok_state):
         plant(machine["roots"].home)
     lines = _scan(tmp_path, machine)
     assert lines[0]["item_refused"] == []
