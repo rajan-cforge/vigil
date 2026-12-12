@@ -3,10 +3,11 @@
 The app keeps one header row per conversation in the `composerHeaders` table of
 `~/Library/Application Support/Cursor/User/globalStorage/state.vscdb`. Only its `createdAt` and `lastUpdatedAt`
 columns are read, through readers/_sqlite.py; the `value` column, which holds the conversation, is never selected.
-The times are taken as milliseconds since 1970, as Claude Desktop's are (OBS-D23); a value that does not date to 2001
-or later is an unreadable gap, never a date. The answers are likely, as two times per conversation do not date its
+The times are integer milliseconds since 1970 (confirmed by the owner's digit count); a value that does not date to
+2001 or later is an unreadable gap, never a date. The answers are likely, as two times per conversation do not date its
 every turn. The agent transcripts under `~/.cursor/projects` (OBS-D18) have no reader yet, so day counts and the
-last-active time are partial with no-reader. A write-ahead log the immutable read cannot see is not looked at.
+last-active time are partial with no-reader, and with no header row use is unknown with no-reader, never no. A
+write-ahead log the immutable read cannot see is not looked at.
 """
 
 from __future__ import annotations
@@ -63,13 +64,8 @@ def read_grok_build_desktop_activity(state_path: Path, *, observed_at: datetime)
                 times.append(when)
     days, last = window_activity(times, observed_at)
     missing = gaps | {_CLI_TRANSCRIPTS}
-    reason = "unreadable" if "unreadable" in gaps else min(gaps, default="cannot-be-known-from-disk")
-    if rows:
-        used = _answer("yes")
-    elif gaps:
-        used = _unknown(reason)
-    else:
-        used = _answer("no")
+    reason = "unreadable" if "unreadable" in gaps else min(gaps, default=_CLI_TRANSCRIPTS)
+    used = _answer("yes") if rows else _unknown(reason)
     return {
         "activity.active_days": _answer(days, missing),
         "run.last_active_at": _answer(last, missing) if last is not None else _unknown(reason),
