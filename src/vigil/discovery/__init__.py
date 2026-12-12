@@ -22,7 +22,7 @@ from vigil.registry import JOIN_EXACT, Agent, Component, RegistryEntry, Tri, Tri
 _PATH_KINDS = {"native-program": stat.S_ISREG, "package": stat.S_ISDIR}
 _SUPPORTED_KINDS = {"app", *_PATH_KINDS}
 _APP_SEARCH_DEPTH = 2  # The application folder itself is at depth zero.
-_CHROMIUM_STORES = ("Google/Chrome", "Chromium", "Microsoft Edge", "BraveSoftware/Brave-Browser")
+CHROMIUM_STORES = ("Google/Chrome", "Chromium", "Microsoft Edge", "BraveSoftware/Brave-Browser")
 _EDITOR_STORES = (".vscode/extensions", ".vscode-insiders/extensions")
 _CHROMIUM_ID = re.compile(r"[a-p]{32}")
 _EDITOR_ID = re.compile(r"[a-z0-9-]+\.[a-z0-9-]+", re.ASCII | re.IGNORECASE)
@@ -465,7 +465,7 @@ def _extensions(entry: RegistryEntry, roots: Roots, search: _Search) -> Iterator
         search.unsearched |= len(ids) != len(set(entry.extension_ids))
         if not ids:
             return
-        for store in _CHROMIUM_STORES:
+        for store in CHROMIUM_STORES:
             for profile in _extension_children(roots.home / "Library/Application Support" / store, search):
                 extensions = profile / "Extensions"
                 if not _extension_dir(extensions, search):

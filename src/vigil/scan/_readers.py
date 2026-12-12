@@ -15,7 +15,7 @@ from collections.abc import Callable, Mapping, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 
-from vigil.discovery import _CHROMIUM_STORES, Roots
+from vigil.discovery import CHROMIUM_STORES, Roots
 from vigil.readers._common import _unknown
 from vigil.readers.antigravity_cli_connections import (
     default_antigravity_cli_connection_paths,
@@ -723,7 +723,7 @@ def product_answers(agent: Agent, machine: Mapping, roots: Roots, readers: dict)
         return _call(readers, "transcripts", _TIMED, named)
     if agent.id == "claude-in-chrome":
         # Every Chromium browser discovery looks in for extensions; the reader reads modified times only (OBS-D21).
-        browsers = [home / "Library/Application Support" / store for store in _CHROMIUM_STORES]
+        browsers = [home / "Library/Application Support" / store for store in CHROMIUM_STORES]
         ids = next(entry.extension_ids for entry in KNOWN_AGENTS if entry.slug == agent.id)
         storage = lambda: read_claude_in_chrome(browser_dirs=browsers, extension_ids=ids)  # noqa: E731
         return _call(readers, "transcripts", _HELD_ELSEWHERE, storage)
