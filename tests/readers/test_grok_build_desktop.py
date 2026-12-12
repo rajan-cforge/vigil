@@ -11,9 +11,9 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
-from vigil.readers.grok_build_desktop import default_grok_build_desktop_state_path, read_grok_build_desktop_activity
 
 from vigil.readers import _sqlite
+from vigil.readers.grok_build_desktop import default_grok_build_desktop_state_path, read_grok_build_desktop_activity
 from vigil.record import validate_line
 
 NOW = datetime(2026, 12, 10, 19, 0, 0, tzinfo=UTC)
@@ -84,8 +84,8 @@ def test_read_grok_build_desktop_activity_selects_no_value_column(
         connection.set_trace_callback(statements.append)
         return connection
 
-    monkeypatch.setattr(_sqlite.sqlite3, "connect", traced)
     path = _state(tmp_path / "state.vscdb", [(_NOW_MS - 1_000, _NOW_MS - 500)])
+    monkeypatch.setattr(_sqlite.sqlite3, "connect", traced)
     answers = read_grok_build_desktop_activity(path, observed_at=NOW)
     assert answers["run.ever_used"]["value"] == "yes"
     selects = [s for s in statements if s.lstrip().upper().startswith("SELECT")]
