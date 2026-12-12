@@ -482,3 +482,17 @@ def test_discover_install_facts_report_unsearched_locations(roots: Roots) -> Non
     assert agent.install.missing == ("not-looked-at",)
     assert agent.install.versions_missing == ("not-looked-at",)
     assert agent.install.identifier is None
+
+
+@pytest.mark.happy
+def test_chromium_stores_is_public_with_the_four_browser_data_folders() -> None:
+    from vigil.discovery import CHROMIUM_STORES
+
+    assert CHROMIUM_STORES == ("Google/Chrome", "Chromium", "Microsoft Edge", "BraveSoftware/Brave-Browser")
+
+
+@pytest.mark.unhappy
+def test_discovery_keeps_no_private_alias_for_the_chromium_stores() -> None:
+    import vigil.discovery
+
+    assert not hasattr(vigil.discovery, "_CHROMIUM_STORES")
