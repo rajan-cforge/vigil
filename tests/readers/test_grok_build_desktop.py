@@ -1,7 +1,7 @@
 """Grok Build desktop's activity from its conversation headers (PLAN item 3; OBS-D18, OBS-D22): the composerHeaders
 table in User/globalStorage/state.vscdb, read through readers/_sqlite.py for the createdAt and lastUpdatedAt columns
 only. The value column, which holds the conversation, is never selected. Databases are made here with invented rows;
-the times are taken as milliseconds, as Claude Desktop's are (OBS-D23)."""
+the times are integer milliseconds since 1970, which the owner's digit count confirmed."""
 
 from __future__ import annotations
 
@@ -94,17 +94,26 @@ def test_read_grok_build_desktop_activity_selects_no_value_column(
 
 
 @pytest.mark.unhappy
-def test_read_grok_build_desktop_activity_with_no_conversation_says_never_used_with_likely(tmp_path: Path) -> None:
-    """No store, or a store with no conversation headers: no active day and not used, as far as the headers show."""
+def test_read_grok_build_desktop_activity_with_no_conversation_leaves_use_to_the_unread_cli_transcripts(
+    tmp_path: Path,
+) -> None:
+    """No store, or a store with no conversation headers: no active day in the headers, but use and the last-active
+    time are unknown with no-reader, since the CLI's unread transcripts under ~/.cursor/projects could hold either."""
     for path in (tmp_path / "absent.vscdb", _state(tmp_path / "empty.vscdb", [])):
         answers = read_grok_build_desktop_activity(path, observed_at=NOW)
         assert answers["activity.active_days"] == {"value": 0, **_LIKELY, "coverage": "partial", "missing": _CLI}
-        assert answers["run.ever_used"] == {"value": "no", **_LIKELY}
-        assert answers["run.last_active_at"] == {
-            "value": None,
-            "strength": "unknown",
-            "reason": "cannot-be-known-from-disk",
-        }
+        assert answers["run.ever_used"] == {"value": None, "strength": "unknown", "reason": "no-reader"}
+        assert answers["run.last_active_at"] == {"value": None, "strength": "unknown", "reason": "no-reader"}
+
+
+@pytest.mark.unhappy
+def test_read_grok_build_desktop_activity_with_undated_headers_says_used_and_last_active_unknown(
+    tmp_path: Path,
+) -> None:
+    """A header row with no times is still a conversation: used yes; last active unknown with no-reader."""
+    answers = read_grok_build_desktop_activity(_state(tmp_path / "state.vscdb", [(None, None)]), observed_at=NOW)
+    assert answers["run.ever_used"] == {"value": "yes", **_LIKELY}
+    assert answers["run.last_active_at"] == {"value": None, "strength": "unknown", "reason": "no-reader"}
 
 
 @pytest.mark.unhappy
