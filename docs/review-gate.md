@@ -2,12 +2,12 @@
 
 **Ruling of 2026-12-03: no AI in the merge path.** The model reviewer, its workflow, prompt
 and output schema are removed. The gate is deterministic: every check below gives the same
-answer for the same commit, and none of them is a model. Agents still review each other
-(`AGENTS.md`, "Review rotation"), but those reviews go to a file and never block a merge.
+answer for the same commit, and none of them is a model. Agent reviews (`AGENTS.md`, "Reviews") are posted on
+the pull request; the gate below does not read them.
 
 **Status:** not enabled. `ci.yml` runs only by hand until the owner switches its triggers
-on. Rows marked *to build* are written by Antigravity on `ci/deterministic-checks`, as
-standard-library scripts under `tools/`, called from `.github/workflows/ci.yml`.
+on. Rows marked *to build* are written by the builder, as standard-library scripts under
+`tools/`, called from `.github/workflows/ci.yml`.
 
 | Tool | Version | Fails on | Dev dependency |
 | --- | --- | --- | --- |
