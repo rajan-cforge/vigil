@@ -1653,7 +1653,7 @@ def _claw_session(home: Path) -> None:
     folder.mkdir(parents=True)
     call = {"type": "toolCall", "id": "c1", "name": "exec", "arguments": {"command": "ls"}}
     message = {"role": "assistant", "content": [call]}
-    record = {"type": "message", "timestamp": "2026-11-29T20:00:00Z", "message": message}
+    record = {"type": "message", "timestamp": "2026-11-30T00:00:00Z", "message": message}
     (folder / "s.jsonl").write_text(json.dumps(record) + "\n", "utf-8")
 
 
@@ -1679,11 +1679,11 @@ def _chrome_storage(home: Path) -> None:
 @pytest.mark.parametrize(
     ("slug", "plant", "field", "value"),
     [
-        ("claude-desktop", _desktop_session, "run.last_active_at", "2026-11-29T22:13:19Z"),
+        ("claude-desktop", _desktop_session, "run.last_active_at", "2026-11-30T00:53:19Z"),
         ("claude-desktop", _desktop_session, "activity.active_days", 2),
         ("openclaw", _claw_session, "activity.tool_uses", {"shell": 1}),
-        ("sculptor", _sculptor_task, "run.last_active_at", "2026-11-29T22:13:18Z"),
-        ("claude-in-chrome", _chrome_storage, "run.last_active_at", "2026-11-29T22:12:20Z"),
+        ("sculptor", _sculptor_task, "run.last_active_at", "2026-11-30T00:53:18Z"),
+        ("claude-in-chrome", _chrome_storage, "run.last_active_at", "2026-11-30T00:52:20Z"),
     ],
 )
 def test_product_answers_reads_each_products_activity_from_its_home(

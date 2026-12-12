@@ -9,8 +9,8 @@ import os
 from pathlib import Path
 
 import pytest
-from vigil.readers.claude_in_chrome import read_claude_in_chrome
 
+from vigil.readers.claude_in_chrome import read_claude_in_chrome
 from vigil.record import validate_line
 
 EXTENSION = "fcoeoabgfenejglbffodgkkbkcdhcgfn"
@@ -109,3 +109,33 @@ def test_read_claude_in_chrome_answers_pass_the_record_validator(tmp_path: Path)
             node = node.setdefault(key, {})
         node[last] = answer
     assert validate_line(json.dumps(line)) == []
+
+
+@pytest.mark.unhappy
+def test_read_claude_in_chrome_records_a_browser_folder_it_cannot_list_or_probe(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A browser folder that cannot be listed, or a path that cannot be probed, is unreadable; a folder named like a
+    .log file is not a storage write."""
+    listed, probed = tmp_path / "Listed", tmp_path / "Probed"
+    _storage(listed, "Default", NOW_S - 60)
+    (_storage(probed, "Default", NOW_S - 60) / "000004.log").mkdir()
+    real_listdir, real_lstat = os.listdir, os.lstat
+
+    def refuse_listing(path: object) -> list[str]:
+        if Path(str(path)) == listed:
+            raise PermissionError("invented")
+        return real_listdir(path)
+
+    def refuse_probe(path: object) -> os.stat_result:
+        if Path(str(path)).name == "Local Extension Settings":
+            raise PermissionError("invented")
+        return real_lstat(path)
+
+    monkeypatch.setattr(os, "listdir", refuse_listing)
+    answers = read_claude_in_chrome(browser_dirs=[listed, probed], extension_ids=[EXTENSION])
+    assert answers["run.last_active_at"]["missing"] == ["unreadable"]
+    assert answers["run.last_active_at"]["value"] == "2026-12-10T18:59:00Z"
+    monkeypatch.setattr(os, "lstat", refuse_probe)
+    answers = read_claude_in_chrome(browser_dirs=[probed], extension_ids=[EXTENSION])
+    assert answers["run.last_active_at"] == {"value": None, "strength": "unknown", "reason": "unreadable"}

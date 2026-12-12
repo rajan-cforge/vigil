@@ -11,8 +11,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
-from vigil.readers.openclaw_transcripts import default_openclaw_agents_dir, read_openclaw_transcripts
 
+from vigil.readers.openclaw_transcripts import default_openclaw_agents_dir, read_openclaw_transcripts
 from vigil.record import validate_line
 
 NOW = datetime(2026, 12, 10, 19, 0, 0, tzinfo=UTC)
@@ -199,3 +199,19 @@ def test_read_openclaw_transcripts_answers_pass_the_record_validator(tmp_path: P
             node = node.setdefault(key, {})
         node[last] = answer
     assert validate_line(json.dumps(line)) == []
+
+
+@pytest.mark.unhappy
+def test_read_openclaw_transcripts_skips_a_content_item_that_is_not_an_object(tmp_path: Path) -> None:
+    _write(
+        tmp_path / "agents" / "main" / "sessions" / "s.jsonl",
+        [_message("2026-12-10T00:00:00Z", "assistant", [MARKER, 7, _call("c", "read", {"path": "notes.md"})])],
+    )
+    answers = read_openclaw_transcripts(agents_dir=tmp_path / "agents", observed_at=NOW)
+    assert answers["activity.tool_uses"] == {
+        "value": {"file-read": 1},
+        "strength": "exact",
+        "basis": ["transcript"],
+        "coverage": "complete",
+    }
+    assert MARKER not in json.dumps(answers)

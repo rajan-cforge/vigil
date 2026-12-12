@@ -15,7 +15,7 @@ from collections.abc import Callable, Mapping, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 
-from vigil.discovery import Roots
+from vigil.discovery import _CHROMIUM_STORES, Roots
 from vigil.readers._common import _unknown
 from vigil.readers.antigravity_cli_connections import (
     default_antigravity_cli_connection_paths,
@@ -33,6 +33,7 @@ from vigil.readers.claude_code_connections import default_claude_code_connection
 from vigil.readers.claude_code_modes import default_claude_code_mode_paths, read_claude_code_modes
 from vigil.readers.claude_code_transcripts import default_claude_code_transcripts_dir, read_claude_code_transcripts
 from vigil.readers.claude_desktop import default_claude_desktop_dir, read_claude_desktop
+from vigil.readers.claude_in_chrome import read_claude_in_chrome
 from vigil.readers.codex import read_codex
 from vigil.readers.credentials import (
     _file_metadata,
@@ -46,7 +47,9 @@ from vigil.readers.gemini_cli import _LIMIT as _GEMINI_READ_LIMIT
 from vigil.readers.gemini_cli import read_gemini_cli
 from vigil.readers.grok_build_permissions import default_grok_build_permission_paths, read_grok_build_permissions
 from vigil.readers.openclaw import read_openclaw
+from vigil.readers.openclaw_transcripts import default_openclaw_agents_dir, read_openclaw_transcripts
 from vigil.readers.rules import compute_widest_configured
+from vigil.readers.sculptor import default_sculptor_tasks_dir, read_sculptor_tasks
 from vigil.record import install_widest_in_force
 from vigil.record.identifiers import identifier_problems
 from vigil.registry import KNOWN_AGENTS, Agent
@@ -113,6 +116,9 @@ _DESKTOP_FIELDS = ("connections.tool_servers", "credentials.in_settings", "permi
 _DESKTOP_FIELDS += ("connections.remote_control", "connections.account_connectors", "permissions.agent.starting_mode")
 _DESKTOP_FIELDS += ("permissions.agent.browser_mode", "permissions.agent.network_domains", "connections.browser_tools")
 _DESKTOP_FIELDS += ("connections.scheduled_tasks", "connections.remote_folders")
+_TIMED = ("activity.active_days", "run.ever_used", "run.last_active_at")
+_HELD_ELSEWHERE = (*_TIMED, "activity.tool_uses", "credentials.used")
+_DESKTOP_FIELDS += _HELD_ELSEWHERE
 _AG_CONN_FIELDS = ("connections.tool_servers", "connections.hooks", "connections.plugins", _IN_SETTINGS)
 _CRED = "credentials-in-reach"
 _ORDER = ("verified", "exact", "likely", "unknown")
@@ -591,6 +597,11 @@ def product_answers(agent: Agent, machine: Mapping, roots: Roots, readers: dict)
         claw = _call(
             readers, "agent-settings", _OPENCLAW_FIELDS, lambda: read_openclaw(home=home, version=agent.version)
         )
+        sessions = default_openclaw_agents_dir(home)
+        activity = lambda: read_openclaw_transcripts(agents_dir=sessions, observed_at=observed)  # noqa: E731
+        # With no session the reader leaves the last-active time out; it ran, so the reason is not no-reader.
+        claw = {"run.last_active_at": _unknown("cannot-be-known-from-disk")} | claw
+        claw.update(_call(readers, "transcripts", _ACTIVITY, activity))
         # The exec security mode (R17, R17b) is the install-wide mode: full is the widest; unknown stays unknown. A
         # denied agent's allowlist is a rule set marked not in force, which the rollup leaves out.
         claw["permissions.agent.widest_in_force"] = install_widest_in_force(
@@ -613,7 +624,9 @@ def product_answers(agent: Agent, machine: Mapping, roots: Roots, readers: dict)
             readers,
             "agent-settings",
             _DESKTOP_FIELDS,
-            lambda: read_claude_desktop(app, sessions=sorted(sessions), session_gaps=listing_gaps),
+            lambda: read_claude_desktop(
+                app, sessions=sorted(sessions), session_gaps=listing_gaps, observed_at=observed
+            ),
         )
         # Its mode is one install-wide setting (OBS-D11); no rule set is read, so only auto or bypass decides.
         desktop["permissions.agent.widest_in_force"] = install_widest_in_force(
@@ -704,4 +717,14 @@ def product_answers(agent: Agent, machine: Mapping, roots: Roots, readers: dict)
             starting_mode=cursor.get("permissions.agent.starting_mode"),
         )
         return cursor
+    if agent.id == "sculptor":
+        tasks, gaps = _listing(default_sculptor_tasks_dir(home), ".json", home)
+        named = lambda: read_sculptor_tasks(tasks, observed_at=observed, listing_gaps=gaps)  # noqa: E731
+        return _call(readers, "transcripts", _TIMED, named)
+    if agent.id == "claude-in-chrome":
+        # Every Chromium browser discovery looks in for extensions; the reader reads modified times only (OBS-D21).
+        browsers = [home / "Library/Application Support" / store for store in _CHROMIUM_STORES]
+        ids = next(entry.extension_ids for entry in KNOWN_AGENTS if entry.slug == agent.id)
+        storage = lambda: read_claude_in_chrome(browser_dirs=browsers, extension_ids=ids)  # noqa: E731
+        return _call(readers, "transcripts", _HELD_ELSEWHERE, storage)
     return {}
