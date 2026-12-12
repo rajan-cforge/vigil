@@ -4,6 +4,7 @@ names only). Fixtures are invented; no real file is read."""
 from __future__ import annotations
 
 import json
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
@@ -354,3 +355,124 @@ def test_read_claude_desktop_carries_the_session_listings_gaps(tmp_path: Path) -
     (folder / "local_a.json").write_text(json.dumps({"permissionMode": "auto"}), encoding="utf-8")
     answers = read_claude_desktop(app, sessions=[folder / "local_a.json"], session_gaps={"not-looked-at"})
     assert answers["permissions.agent.starting_mode"]["missing"] == ["not-looked-at"]
+
+
+# --- PLAN item 3 (OBS-D17, OBS-D22): activity from each session's createdAt and lastActivityAt, in milliseconds.
+NOW = datetime(2026, 12, 10, 19, 0, 0, tzinfo=UTC)
+_DAY_MS = 86_400_000
+_NOW_MS = 1796929200000
+"""NOW in milliseconds since the epoch."""
+_HELD = ["held-in-vendor-account"]
+_SHARED = {"value": None, "strength": "unknown", "reason": "shared-with-another-agent"}
+
+
+def _timed(tmp_path: Path, sessions: list[dict], gaps: set[str] | frozenset[str] = frozenset()) -> dict:
+    app = _app(tmp_path, {"mcpServers": {}})
+    folder = app / "local-agent-mode-sessions" / "account"
+    folder.mkdir(parents=True)
+    paths = []
+    for index, session in enumerate(sessions):
+        path = folder / f"local_{index}.json"
+        path.write_text(session if isinstance(session, str) else json.dumps(session), encoding="utf-8")
+        paths.append(path)
+    return read_claude_desktop(app, sessions=paths, session_gaps=gaps, observed_at=NOW)
+
+
+@pytest.mark.happy
+def test_read_claude_desktop_dates_activity_from_each_sessions_created_and_last_activity_times(tmp_path: Path) -> None:
+    """Both times of each session are active dates; the latest is the last-active time. Desktop's chats are held in
+    the account, so the answers are partial; tool uses and credentials stay with Claude Code (cliSessionId)."""
+    answers = _timed(
+        tmp_path,
+        [
+            {"createdAt": _NOW_MS - 3 * _DAY_MS, "lastActivityAt": _NOW_MS - 1_000, "cliSessionId": "invented"},
+            {"createdAt": _NOW_MS - 20 * _DAY_MS, "lastActivityAt": _NOW_MS - 19 * _DAY_MS},
+        ],
+    )
+    partial = {"strength": "likely", "basis": ["transcript"], "coverage": "partial", "missing": _HELD}
+    assert answers["activity.active_days"] == {"value": 2, **partial}
+    assert answers["run.last_active_at"] == {"value": "2026-12-10T18:59:59Z", **partial}
+    assert answers["run.ever_used"] == {"value": "yes", "strength": "likely", "basis": ["transcript"]}
+    assert answers["activity.tool_uses"] == _SHARED and answers["credentials.used"] == _SHARED
+    assert "invented" not in json.dumps(answers)
+
+
+@pytest.mark.unhappy
+def test_read_claude_desktop_with_no_session_leaves_use_to_the_account(tmp_path: Path) -> None:
+    """No session file: no active day here, and whether the app was used is held in the account, never no."""
+    answers = _timed(tmp_path, [])
+    assert answers["activity.active_days"] == {
+        "value": 0,
+        "strength": "likely",
+        "basis": ["transcript"],
+        "coverage": "partial",
+        "missing": _HELD,
+    }
+    for field in ("run.ever_used", "run.last_active_at"):
+        assert answers[field] == {"value": None, "strength": "unknown", "reason": "held-in-vendor-account"}, field
+
+
+@pytest.mark.unhappy
+@pytest.mark.parametrize(
+    "session",
+    [
+        {"createdAt": "2026-12-10T00:00:00Z"},
+        {"lastActivityAt": 1796929200},  # seconds, not milliseconds: 1970, refused
+        {"lastActivityAt": 1.5},
+        "{",
+    ],
+)
+def test_read_claude_desktop_reads_a_session_time_it_cannot_date_as_an_unreadable_gap(
+    tmp_path: Path, session: object
+) -> None:
+    good = {"createdAt": _NOW_MS - _DAY_MS, "lastActivityAt": _NOW_MS - _DAY_MS}
+    answers = _timed(tmp_path, [good, session])
+    assert answers["activity.active_days"]["value"] == 1
+    assert answers["activity.active_days"]["missing"] == ["held-in-vendor-account", "unreadable"]
+    assert answers["run.last_active_at"]["missing"] == ["held-in-vendor-account", "unreadable"]
+
+
+@pytest.mark.unhappy
+def test_read_claude_desktop_says_why_it_has_no_activity_when_no_session_could_be_read(tmp_path: Path) -> None:
+    """Sessions that could not be listed or read leave the activity unknown with that reason, never zero."""
+    unreadable = {"value": None, "strength": "unknown", "reason": "unreadable"}
+    answers = _timed(tmp_path, ["{"])
+    for field in ("activity.active_days", "run.last_active_at", "run.ever_used"):
+        assert answers[field] == unreadable, field
+    answers = _timed(tmp_path / "second", [], {"not-looked-at"})
+    assert answers["activity.active_days"] == {"value": None, "strength": "unknown", "reason": "not-looked-at"}
+
+
+@pytest.mark.unhappy
+def test_read_claude_desktop_counts_a_session_with_no_time_as_used(tmp_path: Path) -> None:
+    """A session file with neither time is still a session: used, with no date to add."""
+    answers = _timed(tmp_path, [{"permissionMode": "auto"}])
+    assert answers["run.ever_used"]["value"] == "yes"
+    assert answers["activity.active_days"]["value"] == 0
+    assert answers["run.last_active_at"] == {"value": None, "strength": "unknown", "reason": "held-in-vendor-account"}
+
+
+@pytest.mark.unhappy
+def test_read_claude_desktop_without_a_clock_or_a_session_list_answers_no_activity(tmp_path: Path) -> None:
+    """Without the scan's clock there is no window, so no activity answer; with no session list, not looked at."""
+    assert "activity.active_days" not in read_claude_desktop(_app(tmp_path), sessions=[])
+    answers = read_claude_desktop(None, sessions=None, observed_at=NOW)
+    assert answers["run.ever_used"] == {"value": None, "strength": "unknown", "reason": "not-looked-at"}
+
+
+@pytest.mark.happy
+def test_read_claude_desktop_activity_answers_pass_the_record_validator(tmp_path: Path) -> None:
+    from tests.record import spec
+    from vigil.record import validate_line
+
+    answers = _timed(tmp_path, [{"createdAt": _NOW_MS - _DAY_MS, "lastActivityAt": _NOW_MS - 5}])
+    line = spec.example(1)
+    del line["run"]["instances"]
+    line["run"].pop("last_active_on", None)
+    for path, answer in answers.items():
+        node = line
+        *parents, last = path.split(".")
+        for key in parents:
+            node = node.setdefault(key, {})
+        node[last] = answer
+    assert validate_line(json.dumps(line)) == []
