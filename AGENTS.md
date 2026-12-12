@@ -1,6 +1,7 @@
 # AGENTS.md
 
-The one rule file for every agent working here: Claude Code, Codex and Antigravity.
+The one rule file for every agent working here. Since 2026-12-12 all agents are Claude Code
+sessions in two roles, builder and reviewer (owner, 2026-12-12).
 `CLAUDE.md` only points here. If this file and another document disagree, this file wins
 for how agents work, and `docs/record-format.md` wins for what the record holds. The owner
 changes this file; agents propose changes in their report.
@@ -81,16 +82,18 @@ tests/<package>/   mirrors src/vigil/<package>/
   `from __future__ import annotations`. Public functions have type hints and a one-line
   docstring. Invariants in code use `if ...: raise`, not `assert`.
 
-## Module ownership
+## Roles and ownership
 
-| Owner | Owns (code and its tests) |
-| --- | --- |
-| Claude | `src/vigil/registry/`, `src/vigil/record/` (writer and validator, with the reader), `src/vigil/scan/` except `_readers.py`, `tests/scan/`, `src/vigil/report/`, `tests/report/`, `tests/__init__.py` (empty; no other agent adds it) |
-| Codex | `src/vigil/runstate/`, `src/vigil/discovery/` (including project discovery), `src/vigil/readers/credentials/`, `src/vigil/readers/codex/`, `src/vigil/readers/_toml_stream.py`, `src/vigil/readers/_common.py` |
-| Antigravity | `tools/`, `.github/workflows/ci.yml`, `src/vigil/scan/_readers.py` (wiring readers into the scan), `src/vigil/readers/` except `src/vigil/readers/credentials/`, `src/vigil/readers/codex/`, `src/vigil/readers/_toml_stream.py` and `src/vigil/readers/_common.py` |
-| The owner | Everything else: `AGENTS.md`, `CLAUDE.md`, `docs/`, `pyproject.toml`, `requirements-dev.*`, `CODEOWNERS`, `.github/review-gate/` |
+| Role | Who | Owns or does |
+| --- | --- | --- |
+| Builder | A Claude Code session on the owner's Mac (with Remote Control), so it can run real scans and observation scripts | All code and tests under `src/`, `tests/`, `tools/` and `.github/workflows/`; opens one pull request per change and stops |
+| Reviewer | A separate Claude Code session with its own context, which never wrote the code under review | Reviews every pull request on GitHub at its head commit; merges it pinned to that commit when there is no open P1 or P2 and CI is green |
+| Owner | Rajan | `AGENTS.md`, `CLAUDE.md`, `docs/`, `pyproject.toml`, `requirements-dev.*`, `CODEOWNERS`, `.github/review-gate/`, and every ruling |
 
-An agent edits only what it owns. A needed change elsewhere goes in its report as a request.
+The builder never reviews or merges its own work. The reviewer does not edit a builder's
+branch; it may open pull requests for owner-owned files when the owner asks, and those are
+reviewed by a builder session before they merge. A needed change to an owner-owned file goes
+in the report as a request.
 
 ### Shared helpers
 
@@ -98,8 +101,8 @@ An agent edits only what it owns. A needed change elsewhere goes in its report a
   it where the import boundaries allow. Ownership limits who edits a file, not who imports it.
 - Helpers used by more than one reader live in `src/vigil/readers/_common.py`. Helpers that
   `record` and `report` share live in `src/vigil/record/`.
-- If the helper you need must move or change, and you do not own its file, ask for it in your
-  report. Do not copy it.
+- If the helper you need must move or change, move it into the shared module in the same pull
+  request. Do not copy it.
 - A copied function is a review finding. The one intended copy is the secret test in
   `src/vigil/record/identifiers.py`: the validator must not trust the reader.
 
@@ -133,7 +136,8 @@ Vigil's first release answers the headline questions for each agent at the right
 can run any shell command, read or write the home folder or a credential folder, or run in bypass
 mode, and which credentials are in reach. Every branch that adds or changes code in
 `vigil.discovery`, `vigil.readers`, `vigil.runstate` or `vigil.record` passes these three checks,
-each shown by tests. The diff file lists those tests under the number of the check they cover.
+each shown by tests. The pull request description lists those tests under the number of the
+check they cover.
 
 1. **Bad input never raises.** An unreadable, malformed, oversized or deeply nested file, and a
    value of the wrong type anywhere in it (number, boolean, string, list, map, null), gives
@@ -163,15 +167,23 @@ when it is cheap. Group counts in `permissions.agent.rule_sets[].groups` are bes
 - At most 800 changed lines outside `tests/` and the lock file; documents count. Size
   exceptions are not supported yet: a change over 800 lines outside tests is split. Do not
   stack branches when one branch fits.
-- One worktree per agent, under `~/Projects/vigil-wt/<agent>`, on its own branch. Work only
-  there.
+- One worktree per builder session, under `~/Projects/vigil-wt/<name>`, on its own branch.
+  Work only there.
 - When a branch is ready for review, its author pushes that branch and opens a pull request
-  against `main` (owner, 2026-12-04). CI runs on it. No agent merges, pushes to `main`,
-  force-pushes a reviewed commit, or edits another agent's files. A fix after review is a new
-  commit on the same branch, posted on the board again. No agent changes git configuration,
-  repository settings, rulesets, secrets or variables.
-- The owner merges a pull request only when the board shows it reviewed at its current head
-  commit and CI is green. GitHub's auto-merge may be used for that.
+  against `main` (owner, 2026-12-04). CI runs on it. The builder never merges, pushes to
+  `main` or force-pushes a reviewed commit. A fix after review is a new commit on the same
+  branch. No agent changes git configuration, repository settings, rulesets, secrets or
+  variables.
+- The reviewer merges a pull request only when its latest review gives the verdict
+  `APPROVED at <commit>` for the current head commit, CI is green, and the merge is pinned to
+  that commit (owner, 2026-12-12). While the builder and the reviewer share the owner's GitHub
+  account, GitHub refuses an approval from the pull request's author, so the verdict is the
+  first line of a comment review.
+- The deterministic gate (`docs/review-gate.md`) still has the last word once it is enforced.
+  Its approval rule counts only an approval from an account other than the author, so before
+  it is switched on the builder works from an account of its own and the reviewer approves as
+  the owner. Until then, a change to dependencies or gate files is merged by the owner, not the
+  reviewer.
 - Run `git branch --show-current` before every commit. Commits carry no AI attribution
   trailers.
 - Code ported from the earlier repository is read line by line, cut to what the scan
@@ -186,32 +198,23 @@ when it is cheap. Group counts in `permissions.agent.rule_sets[].groups` are bes
 - A denied action is not retried in another form. Report it.
 - Never disguise code to get past a check. Exempt it openly, with a comment and a reason.
 
-## Review rotation
+## Reviews
 
-| Author | Reviewer |
-| --- | --- |
-| Claude | Codex |
-| Codex | Antigravity |
-| Antigravity | Claude |
+The reviewer reads the pull request at its head commit, line by line where the rules above
+require it, and posts the result as a GitHub review on the pull request. Its first line is
+`Reviewer verdict: APPROVED at <commit>` or `Reviewer verdict: CHANGES NEEDED at <commit>`,
+and each finding is marked P1, P2 or note. The builder answers each point in its next commit
+or report.
 
-The reviewer reads the branch at the commit named on the board and writes
-`~/Projects/vigil-notes/research/for-review/reviews/<date>-<branch with / as ->-<commit>.md`.
-A review never blocks and never edits the author's files. The author answers each point in
-its next report. Only the deterministic gate (`docs/review-gate.md`) and the owner decide a
-merge.
+The repository is public. A review, a pull request, a commit or an issue never quotes anything
+read from a real machine: no real paths, project names, credential names or identifiers, scan
+output or observed versions. Cite fixtures with invented values instead.
 
-## Board
+## Private notes
 
-One line per event, appended to `~/Projects/vigil-notes/research/for-review/board.md`:
-
-```
-date time | agent | branch | commit | ready-for-review, reviewed or changes-needed | review file
-```
-
-Example: `2026-12-03 14:05 | codex | feat/run-state | 1a2b3c4 | ready-for-review | -`
-
-When marking a branch ready-for-review, also write `git diff main...<branch>` to
-`~/Projects/vigil-notes/research/for-review/diffs/<branch with / as ->-<commit>.diff`.
+Observations from the owner's Mac, real scan records, listings and draft patches live in the
+private repository `rajan-cforge/vigil-notes`. The board that ran until 2026-12-12 is retired;
+open pull requests and their reviews are the status.
 
 ## Reports
 
