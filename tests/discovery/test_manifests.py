@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 
+from vigil import discovery
 from vigil.discovery import Roots, discover
 from vigil.registry import RegistryEntry, Tri
 
@@ -47,6 +48,17 @@ def _chrome(roots: Roots, extension_id: str = _CHROME_ID) -> Path:
 def _write(path: Path, fields: dict):
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(fields), encoding="utf-8")
+
+
+@pytest.mark.happy
+@pytest.mark.parametrize("store", ["Google/Chrome", "Chromium", "Microsoft Edge", "BraveSoftware/Brave-Browser"])
+def test_discover_uses_the_public_chromium_store_list(manifest_roots: Roots, store: str) -> None:
+    """Each supported browser root is public and is searched by extension discovery."""
+    assert store in discovery.CHROMIUM_STORES
+    profile = manifest_roots.home / "Library/Application Support" / store / "Default"
+    _write(profile / "Extensions" / _CHROME_ID / "1.0_0/manifest.json", {"version": "1.0"})
+    (agent,) = discover((_entry("browser-extension", ids=(_CHROME_ID,)),), manifest_roots)
+    assert agent.installed.state is Tri.YES
 
 
 @pytest.mark.happy
