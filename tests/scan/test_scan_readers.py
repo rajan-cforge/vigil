@@ -107,9 +107,12 @@ def _no_reader(node: object, path: str = "") -> set[str]:
 
 @pytest.mark.happy
 def test_write_scan_wires_every_reader_on_main(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """With every product installed, no field a reader produces reads no reader, and no item is refused."""
+    """With every product installed, no field a reader produces reads no reader, and no item is refused. Cursor's
+    headers are planted: without one, its use is unknown with no-reader for the unread CLI transcripts."""
     _discovery_settled(monkeypatch, {entry.slug for entry in KNOWN_AGENTS})
-    lines = _scan(tmp_path, _every_product(tmp_path))
+    machine = _every_product(tmp_path)
+    _grok_state(machine["roots"].home)
+    lines = _scan(tmp_path, machine)
     scan_line, items = lines[0], {line["ai_agent"]["uid"]: line for line in lines[1:]}
     assert scan_line["item_refused"] == []
     assert set(items) == {entry.slug for entry in KNOWN_AGENTS}
