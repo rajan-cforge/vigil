@@ -45,6 +45,7 @@ from vigil.readers.credentials.identifiers import read_identified_credentials_in
 from vigil.readers.cursor_cli import read_cursor_cli
 from vigil.readers.gemini_cli import _LIMIT as _GEMINI_READ_LIMIT
 from vigil.readers.gemini_cli import read_gemini_cli
+from vigil.readers.grok_build_desktop import default_grok_build_desktop_state_path, read_grok_build_desktop_activity
 from vigil.readers.grok_build_permissions import default_grok_build_permission_paths, read_grok_build_permissions
 from vigil.readers.openclaw import read_openclaw
 from vigil.readers.openclaw_transcripts import default_openclaw_agents_dir, read_openclaw_transcripts
@@ -687,6 +688,10 @@ def product_answers(agent: Agent, machine: Mapping, roots: Roots, readers: dict)
             project_dirs=machine.get("project_dirs"),
         )
         app = _call(readers, "agent-settings", _GROK_PERM_FIELDS, grok)
+        # Activity from the conversation headers' two times, through the read-only SQLite opener (OBS-D18, OBS-D22).
+        state = default_grok_build_desktop_state_path(home)
+        headers = lambda: read_grok_build_desktop_activity(state, observed_at=observed)  # noqa: E731
+        app |= _call(readers, "transcripts", _TIMED, headers)
         cli_dirs = machine.get("project_dirs")
         cli_dirs = [path for path in cli_dirs if isinstance(path, Path)] if isinstance(cli_dirs, list) else None
         project_gaps = machine.get("project_gaps")

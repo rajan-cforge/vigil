@@ -8,6 +8,7 @@ import sqlite3
 from pathlib import Path
 
 import pytest
+
 from vigil.readers._sqlite import read_columns, unread_wal
 
 MARKER = "INVENTED_VALUE_TEXT_5"

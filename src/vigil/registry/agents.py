@@ -127,6 +127,7 @@ KNOWN_AGENTS: tuple[RegistryEntry, ...] = (
         publisher=PUBLISHER_NOT_CONFIRMED,
         ocsf_type_id=OCSF_NATIVE,
         features=(
+            "transcripts",  # activity from the conversation headers' times (OBS-D18, OBS-D22)
             "agent-settings",
             "bypass-mode",
             "projects",
