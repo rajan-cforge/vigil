@@ -180,11 +180,17 @@ def test_write_scan_does_not_report_itself(tmp_path: Path) -> None:
 
 # --- Check 2: every gap is recorded.
 @pytest.mark.unhappy
-def test_write_scan_writes_an_always_written_field_no_reader_supplies_as_unknown(tmp_path: Path) -> None:
-    """A field the record always carries, and no reader yet produces, is unknown with reason no-reader."""
+def test_write_scan_writes_an_always_written_field_no_reader_supplies_as_unknown(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A field the record always carries, and no reader yet produces, is unknown with reason no-reader. Install facts
+    (#131) and the vendor relay and account connectors (#130) now all have answers, so the test names two record
+    fields no reader writes for Claude Code."""
+    unanswered = ("connections.remote_control", "connections.scheduled_tasks")
+    monkeypatch.setattr(scan, "ALWAYS_WRITTEN_AGENT", scan.ALWAYS_WRITTEN_AGENT + unanswered)
     machine, _program = _plant(tmp_path)
     item = _item(_scan(tmp_path, machine), "claude-code")
-    for path in ("connections.remote_relay", "connections.account_connectors"):
+    for path in unanswered:
         node = item
         for key in path.split("."):
             node = node[key]
@@ -685,6 +691,97 @@ def test_write_scan_finds_grok_build_by_its_config_file(tmp_path: Path) -> None:
     assert "grok-build" not in {line["ai_agent"]["uid"] for line in lines[1:]}
     absent = lines[0]["not_installed"]
     assert "grok-build" not in absent["value"] and absent["coverage"] == "partial" and absent["missing"]
+
+
+# --- Vendor facts from the registry: the cloud relay and the account's connectors (PLAN item 2).
+_AGENT_SLUGS = {entry.slug for entry in KNOWN_AGENTS if entry.tier == "agent"}
+_RELAY_YES = {"value": "yes", "strength": "exact", "basis": ["registry", "vendor-documentation"]}
+_RELAY_LIKELY = {"value": "yes", "strength": "likely", "basis": ["registry", "vendor-documentation"]}
+_UNDOCUMENTED = {"value": None, "strength": "unknown", "reason": "undocumented-by-vendor"}
+_HELD = {"value": None, "strength": "unknown", "reason": "held-in-vendor-account"}
+EXPECTED_RELAY = {
+    "claude-code": _RELAY_YES,
+    "claude-in-chrome": _RELAY_YES,
+    "codex-cli": _RELAY_YES,
+    "chatgpt-desktop": _RELAY_YES,
+    "cursor": _RELAY_YES,
+    "grok-build": _RELAY_YES,
+    "antigravity-cli": _RELAY_LIKELY,  # RL6: the operator is inferred, so likely (owner, 2026-12-10)
+    "openclaw": _RELAY_YES,
+    "gemini-cli": _UNDOCUMENTED,
+    "sculptor": _UNDOCUMENTED,
+    "claude-desktop": _UNDOCUMENTED,
+}
+"""What each vendor's own documentation says about a cloud relay (draft claims rows RL1 to RL9)."""
+
+
+def _every_agent(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, dict]:
+    _discovery_settled(monkeypatch, _AGENT_SLUGS)
+    machine, _program = _plant(tmp_path)
+    lines = _scan(tmp_path, machine)
+    for line in lines:
+        assert validate_line(json.dumps(line)) == []
+    return {line["ai_agent"]["uid"]: line for line in lines[1:]}
+
+
+@pytest.mark.happy
+@pytest.mark.parametrize(("slug", "expected"), sorted(EXPECTED_RELAY.items()))
+def test_write_scan_writes_the_relay_the_vendor_documents(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, slug: str, expected: dict
+) -> None:
+    """With no reader for it, connections.remote_relay is the registry's vendor fact: yes where the vendor documents
+    a relay, unknown undocumented-by-vendor where no vendor page says either way, never no."""
+    item = _every_agent(tmp_path, monkeypatch)[slug]
+    assert item["connections"]["remote_relay"] == expected
+
+
+@pytest.mark.happy
+def test_write_scan_gives_every_agent_a_relay_answer_from_a_reader_or_the_registry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """No agent record leaves the relay at no-reader."""
+    items = _every_agent(tmp_path, monkeypatch)
+    assert set(items) == _AGENT_SLUGS
+    for slug, item in items.items():
+        assert item["connections"]["remote_relay"].get("reason") != "no-reader", slug
+
+
+@pytest.mark.unhappy
+def test_write_scan_writes_claude_desktops_relay_switch_as_a_remote_control_channel(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """remote_relay is only what the vendor documents (owner, 2026-12-10): Claude Desktop's switch goes to
+    remote_control as the vendor-relay channel, and its relay answer is the registry's. With no configuration file
+    the switch cannot be known from disk."""
+    connections = _every_agent(tmp_path, monkeypatch)["claude-desktop"]["connections"]
+    assert connections["remote_control"] == {
+        "value": None,
+        "strength": "unknown",
+        "reason": "cannot-be-known-from-disk",
+    }
+    assert connections["remote_relay"] == _UNDOCUMENTED
+
+
+@pytest.mark.happy
+def test_write_scan_writes_account_connectors_as_held_in_the_vendor_account(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Connectors a user adds in the vendor's account are not on the Mac: every agent record says so."""
+    items = _every_agent(tmp_path, monkeypatch)
+    for slug, item in items.items():
+        assert item["connections"]["account_connectors"] == _HELD, slug
+
+
+@pytest.mark.happy
+def test_write_scan_writes_no_vendor_relay_fact_on_an_ai_app_record(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The relay and the account's connectors are agent fields; an AI-enabled app's record carries neither."""
+    _discovery_settled(monkeypatch, {"claude-code", "ollama"})
+    machine, _program = _plant(tmp_path)
+    item = _item(_scan(tmp_path, machine), "ollama")
+    assert "remote_relay" not in item.get("connections", {})
+    assert "account_connectors" not in item.get("connections", {})
 
 
 @pytest.mark.happy

@@ -228,6 +228,15 @@ def _switch(values: list[bool]) -> dict[str, object]:
     return _answer("yes" if any(values) else "no", "likely", "preferences-file")
 
 
+def _relay_channel(values: list[bool]) -> dict[str, object]:
+    """The vendor relay's switch as a remote-control channel (owner, 2026-12-10)."""
+    switch = _switch(values)
+    if switch["strength"] == "unknown":
+        return switch
+    channel = {"channel": "vendor-relay", "enabled": switch["value"]}
+    return {**switch, "value": [channel], "coverage": "complete"}
+
+
 def read_claude_desktop(
     app_dir: Path | None, *, sessions: Sequence[Path] | None = None, session_gaps: Collection[str] = ()
 ) -> dict[str, dict[str, object]]:
@@ -243,7 +252,7 @@ def read_claude_desktop(
         status, config = read_json_file(app_dir / CONFIG_NAME, _parse_config)
     if status in ("unreadable", "not-looked-at") or (status != "missing" and config is None):
         reason = status if status == "not-looked-at" else "unreadable"
-        for field in ("connections.tool_servers", "credentials.in_settings", "connections.remote_relay", *_SWITCHES):
+        for field in ("connections.tool_servers", "credentials.in_settings", "connections.remote_control", *_SWITCHES):
             answers[field] = _unknown(reason)
         answers["permissions.agent.bypass_available"] = _unknown(reason)
         return answers
@@ -268,7 +277,7 @@ def read_claude_desktop(
         "coverage": "complete"  # a list answer always says how much of it was read
     }
     answers["permissions.agent.bypass_available"] = _switch(config.gates)
-    answers["connections.remote_relay"] = _switch(config.relay)
+    answers["connections.remote_control"] = _relay_channel(config.relay)
     answers["connections.browser_tools"] = _switch(config.browser_tools)
     answers["connections.scheduled_tasks"] = _switch(config.scheduled)
     if config.folders_bad:

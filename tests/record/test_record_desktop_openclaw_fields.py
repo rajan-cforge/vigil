@@ -118,3 +118,15 @@ def test_validate_line_requires_the_documented_shape_of_the_new_answers(field: s
     path = field.replace("__", ".")
     problems = validate_line(json.dumps(_line(**{field: answer})))
     assert any(problem.startswith(path) for problem in problems), problems
+
+
+@pytest.mark.happy
+def test_validate_line_accepts_a_vendor_relay_remote_control_channel() -> None:
+    """Owner's ruling (2026-12-10): Claude Desktop's relay switch is a remote_control channel, vendor-relay."""
+    line = spec.example(1)
+    line["connections"]["remote_control"] = {
+        "value": [{"channel": "vendor-relay", "enabled": "no"}],
+        **LIKELY,
+        "coverage": "complete",
+    }
+    assert validate_line(json.dumps(line)) == []

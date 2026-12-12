@@ -58,6 +58,8 @@ KNOWN_AGENTS: tuple[RegistryEntry, ...] = (
         # Filled by the rules reader (agent-settings, projects) and the modes reader (sandbox, bypass-mode).
         features=("agent-settings", "bypass-mode", "projects", "transcripts"),
         ocsf_type_id=OCSF_NATIVE,
+        remote_relay="yes",
+        remote_relay_claims=("RL1",),
     ),
     RegistryEntry(
         slug="claude-desktop",
@@ -88,6 +90,8 @@ KNOWN_AGENTS: tuple[RegistryEntry, ...] = (
         publisher_source=_OPENAI_TEAM_SOURCE,
         ocsf_type_id=OCSF_NATIVE,
         features=_CODEX_FEATURES,
+        remote_relay="yes",
+        remote_relay_claims=("RL3",),
     ),
     RegistryEntry(
         slug="codex-cli",
@@ -105,11 +109,13 @@ KNOWN_AGENTS: tuple[RegistryEntry, ...] = (
         publisher_source=_OPENAI_TEAM_SOURCE,
         ocsf_type_id=OCSF_NATIVE,
         features=_CODEX_FEATURES,
+        remote_relay="yes",
+        remote_relay_claims=("RL3",),
     ),
     RegistryEntry(
         # Owner ruling 2026-12-07: this is Cursor, the app (bundle and ~/.cursor); xAI's grok CLI is grok-build below.
         slug="cursor",
-        name="Cursor",
+        name="Grok Build desktop (formerly Cursor)",
         install_kind="app",
         bundle_ids=("com.todesktop.230313mzl4w4u92",),
         tier=TIER_AGENT,
@@ -128,6 +134,8 @@ KNOWN_AGENTS: tuple[RegistryEntry, ...] = (
             "tool-servers",
             "credentials-in-settings",
         ),
+        remote_relay="yes",
+        remote_relay_claims=("RL4",),
     ),
     RegistryEntry(
         slug="openclaw",
@@ -142,6 +150,8 @@ KNOWN_AGENTS: tuple[RegistryEntry, ...] = (
         tier_claims=("R17",),
         # Vendor (read 2026-12-02): `bind`: ... `loopback` (default on regular hosts); port falls back to `18789`.
         default_bind=((18789, BIND_LOCAL),),
+        remote_relay="yes",
+        remote_relay_claims=("RL7",),
     ),
     RegistryEntry(
         slug="ollama",
@@ -185,6 +195,8 @@ KNOWN_AGENTS: tuple[RegistryEntry, ...] = (
         tier_basis=BASIS_OBSERVED,
         tier_claims=("D5", "D6"),
         ocsf_type_id=OCSF_NATIVE,
+        remote_relay="yes",
+        remote_relay_claims=("RL2",),
     ),
     RegistryEntry(
         slug="sculptor",
@@ -244,6 +256,9 @@ KNOWN_AGENTS: tuple[RegistryEntry, ...] = (
         tier_claims=("AG3", "AG4"),
         ocsf_type_id=OCSF_NATIVE,
         features=("transcripts",),
+        remote_relay="yes",
+        remote_relay_claims=("RL6",),
+        remote_relay_strength="likely",
     ),
     RegistryEntry(
         # Owner ruling 2026-12-07: xAI's grok CLI, discovery only for now. No claims row names where the program is
@@ -251,7 +266,7 @@ KNOWN_AGENTS: tuple[RegistryEntry, ...] = (
         # names is evidence of use, not of an install (Codex's review of #116): a helper path, so discovery says
         # installed unknown, never installed. The alias keeps the sweep out of ~/.grok.
         slug="grok-build",
-        name="Grok Build",
+        name="Grok Build terminal",
         install_kind="native-program",
         helper_paths=("{home}/.grok/config.toml",),
         extra_aliases=("grok",),
@@ -263,6 +278,8 @@ KNOWN_AGENTS: tuple[RegistryEntry, ...] = (
         tier_provisional=True,
         tier_provisional_reason="discovery only; install path and permission docs not read",
         ocsf_type_id=OCSF_NATIVE,
+        remote_relay="yes",
+        remote_relay_claims=("RL5",),
     ),
 )
 """Discovery walks this table, in this order."""

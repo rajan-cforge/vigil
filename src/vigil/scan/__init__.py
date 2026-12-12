@@ -200,6 +200,14 @@ def _with_gaps(answers: dict[str, object], gaps: Sequence[str]) -> None:
         answer["coverage"] = "partial"
 
 
+def _vendor_relay(entry: RegistryEntry) -> dict[str, object]:
+    """The relay as the vendor documents it, for an agent no reader answers it for; unknown where no page says."""
+    if not entry.remote_relay:
+        return _unknown("undocumented-by-vendor")
+    basis = ["registry", "vendor-documentation"]
+    return {"value": entry.remote_relay, "strength": entry.remote_relay_strength, "basis": basis}
+
+
 def _install_answers(facts: InstallFacts, *, is_agent: bool) -> dict[str, object]:
     def answer(value: object, missing: tuple[str, ...], reason: str, strength: str = "exact") -> dict[str, object]:
         if value is None:
@@ -272,6 +280,8 @@ def _item_fields(entry: RegistryEntry, agent: Agent, found: dict[str, object]) -
     fields.update(found)
     if entry.tier == TIER_AGENT:
         fields["activity.window_days"] = ACTIVITY_WINDOW_DAYS
+        fields.setdefault("connections.remote_relay", _vendor_relay(entry))
+        fields.setdefault("connections.account_connectors", _unknown("held-in-vendor-account"))
     always = ALWAYS_WRITTEN_ITEM + (ALWAYS_WRITTEN_AGENT if entry.tier == TIER_AGENT else ())
     always += tuple(field for feature in entry.features for field in FEATURE_FIELDS[feature])
     for path in always:

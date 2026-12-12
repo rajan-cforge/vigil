@@ -209,10 +209,10 @@ def test_known_agents_repository_sources_are_pinned_to_a_commit():
 
 @pytest.mark.happy
 def test_known_agents_cursor_keeps_its_id_after_the_rename():
-    """Owner ruling 2026-12-07: slug cursor is Cursor again (bundle com.todesktop.230313mzl4w4u92, ~/.cursor);
-    Grok Build is xAI's own grok CLI, a separate entry."""
+    """Owner rulings 2026-12-07 and 2026-12-10: slug cursor is Grok Build's desktop app, formerly Cursor (bundle
+    com.todesktop.230313mzl4w4u92, ~/.cursor); Grok Build's terminal program is a separate entry. Ids unchanged."""
     cursor = by_slug()["cursor"]
-    assert (cursor.name, cursor.extra_aliases) == ("Cursor", ())
+    assert (cursor.name, cursor.extra_aliases) == ("Grok Build desktop (formerly Cursor)", ())
     assert cursor.bundle_ids == ("com.todesktop.230313mzl4w4u92",)
 
 
@@ -221,7 +221,7 @@ def test_known_agents_grok_build_is_xais_grok_cli_found_by_its_config():
     """Discovery only for now: no claims row names the program's install path, so the config file claims C6 names
     stands in as the anchor; the tier is provisional and cites the ruling."""
     grok = by_slug()["grok-build"]
-    assert (grok.name, grok.install_kind, grok.paths) == ("Grok Build", "native-program", ())
+    assert (grok.name, grok.install_kind, grok.paths) == ("Grok Build terminal", "native-program", ())
     # A config file is evidence of use, not of an install (Codex's review of #116): a helper path, never an install.
     assert grok.helper_paths == ("{home}/.grok/config.toml",)
     assert grok.extra_aliases == ("grok",) and grok.tier_provisional and grok.features == ()
@@ -337,3 +337,45 @@ def test_known_agents_declare_the_features_their_readers_produce(slug: str, feat
 
     entry = next(entry for entry in KNOWN_AGENTS if entry.slug == slug)
     assert set(entry.features) == features
+
+
+# The claims rows a relay statement cites, with the verdict docs/claims.md gives each (draft rows RL1 to RL7).
+RELAY_VERDICTS = {
+    "RL1": "DIRECT",
+    "RL2": "DIRECT",
+    "RL3": "DIRECT",
+    "RL4": "DIRECT",
+    "RL5": "DIRECT",
+    "RL6": "DIRECT",
+    "RL7": "DIRECT",
+}
+
+
+@pytest.mark.happy
+@pytest.mark.parametrize("claim", sorted(RELAY_VERDICTS))
+def test_known_agents_relay_claims_are_rows_in_the_claims_file(claim):
+    assert RELAY_VERDICTS[claim] in claims_row(claim)
+
+
+@pytest.mark.unhappy
+@pytest.mark.parametrize("entry", KNOWN_AGENTS, ids=lambda e: e.slug)
+def test_known_agents_relay_statements_cite_only_direct_rows(entry):
+    """A yes or no rests on a page read directly; a relayed or weak row is no basis for it."""
+    for claim in entry.remote_relay_claims:
+        assert RELAY_VERDICTS.get(claim) == "DIRECT", (entry.slug, claim)
+
+
+@pytest.mark.happy
+def test_known_agents_relay_statements():
+    assert {e.slug: (e.remote_relay, e.remote_relay_claims) for e in KNOWN_AGENTS if e.remote_relay} == {
+        "claude-code": ("yes", ("RL1",)),
+        "claude-in-chrome": ("yes", ("RL2",)),
+        "codex-cli": ("yes", ("RL3",)),
+        "chatgpt-desktop": ("yes", ("RL3",)),
+        "cursor": ("yes", ("RL4",)),
+        "grok-build": ("yes", ("RL5",)),
+        "antigravity-cli": ("yes", ("RL6",)),
+        "openclaw": ("yes", ("RL7",)),
+    }
+    # RL6 infers the operator, so Antigravity CLI's answer is likely (owner, 2026-12-10); the rest are exact.
+    assert {e.slug for e in KNOWN_AGENTS if e.remote_relay_strength == "likely"} == {"antigravity-cli"}
