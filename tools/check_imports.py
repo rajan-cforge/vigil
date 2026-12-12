@@ -15,6 +15,8 @@ SRC_STDLIB_ALLOWLIST = frozenset(
     ).split()
 )
 RUNSTATE_ONLY_MODULES = frozenset({"subprocess", "ctypes"})
+SQLITE_OPENER = "vigil/readers/_sqlite.py"
+"""The one src/ file that may import sqlite3 (owner, 2026-12-11): a read-only opener the readers share."""
 FORBIDDEN_SRC_AREAS = frozenset({"tools", "tests"})
 FORBIDDEN_TOOLS_AREAS = frozenset({"src", "vigil", "tests"})
 FORBIDDEN_CALLS = frozenset({"eval", "exec", "compile", "__import__"})
@@ -87,6 +89,10 @@ def _check_src_target(rel: Path, lineno: int, target: str, current_pkg: str | No
     top = parts[0]
     if top in FORBIDDEN_SRC_AREAS:
         return f"{rel}:{lineno}: src/ may not import '{top}'"
+    if top == "sqlite3":
+        return (
+            None if rel.as_posix() == SQLITE_OPENER else f"{rel}:{lineno}: 'sqlite3' is only allowed in {SQLITE_OPENER}"
+        )
     if target in RUNSTATE_ONLY_MODULES:
         return (
             None if current_pkg == "vigil.runstate" else f"{rel}:{lineno}: '{target}' is only allowed in vigil.runstate"
