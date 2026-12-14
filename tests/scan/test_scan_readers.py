@@ -57,6 +57,7 @@ _HELD_ELSEWHERE = _TIMED | {"activity.tool_uses", "credentials.used"}
 WIRED = {"claude-code": _CLAUDE, "codex-cli": _CODEX, "chatgpt-desktop": _CODEX, "antigravity-cli": _ANTIGRAVITY}
 WIRED |= {"claude-desktop": _HELD_ELSEWHERE, "openclaw": _HELD_ELSEWHERE, "claude-in-chrome": _HELD_ELSEWHERE}
 WIRED |= {"sculptor": _TIMED, "cursor": _TIMED}  # PLAN item 3: the activity readers
+WIRED |= {"gemini-cli": {"permissions.agent.managed_settings"}}  # PLAN item 4: the documented system layers
 """Per product, the fields a reader on main produces; every agent also gets credentials.in_reach."""
 
 
@@ -772,7 +773,9 @@ def test_product_answers_declares_openclaws_fields_when_the_reader_fails(
 
 # --- Gemini CLI (#118; board 2026-12-09): the reader in the scan, its documented paths, fields on failure, and its
 # login files reconciled with the credentials inventory by file.
-def _gemini_call(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, session: str = "{}") -> tuple[dict, dict]:
+def _gemini_call(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, session: str = "{}", admin: Path | None = None
+) -> tuple[dict, dict]:
     from vigil.registry import Agent, Tri, TriValue
     from vigil.scan import _readers
 
@@ -793,6 +796,8 @@ def _gemini_call(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, session: str =
     (home / ".gemini" / "tmp" / "abc" / "chats" / "session-1.json").write_text(session, "utf-8")
     (home / ".gemini" / "tmp" / "abc" / "logs.json").write_text("{}", "utf-8")
     machine["gemini_system_settings"] = tmp_path / "GeminiCli" / "settings.json"
+    if admin is not None:
+        machine["gemini_admin_policies"] = admin
     agent = Agent(id="gemini-cli", name="Gemini CLI", known=True, installed=TriValue(Tri.YES))
     return seen, _readers.product_answers(agent, machine, machine["roots"], {})
 
@@ -846,8 +851,59 @@ def test_product_answers_declares_gemini_clis_fields_when_the_reader_fails(
         "connections.tool_servers",
         "activity.tool_uses",
         "permissions.agent.widest_in_force",
+        "permissions.agent.managed_settings",
     ):
         assert answers[field] == unknown, field
+
+
+@pytest.mark.happy
+def test_product_answers_reads_gemini_clis_admin_policy_folder_as_managed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """PLAN item 4: a policy file in the documented admin folder (G11) is managed; the folder's listing gaps go to
+    the reader, which alone decides the answer."""
+    admin = tmp_path / "GeminiCli" / "policies"
+    admin.mkdir(parents=True)
+    (admin / "team.toml").write_text("", "utf-8")
+    seen, answers = _gemini_call(tmp_path, monkeypatch, admin=admin)
+    assert ("team.toml", "managed") in [(path.name, scope) for path, scope in seen["policy_files"]]
+    assert seen["admin_policy_gaps"] == set()
+    assert answers["permissions.agent.managed_settings"] == {
+        "value": "yes",
+        "strength": "exact",
+        "basis": ["settings-file"],
+    }
+
+
+@pytest.mark.unhappy
+def test_product_answers_leaves_gemini_clis_managed_settings_unknown_when_its_admin_folder_cannot_be_listed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An admin policy folder that cannot be listed is unknown unreadable, never not managed; without an admin
+    path in the machine mapping, the folder is not looked at."""
+    from vigil.scan import _readers
+
+    seen, answers = _gemini_call(tmp_path, monkeypatch)
+    assert seen["admin_policy_gaps"] is None
+    assert answers["permissions.agent.managed_settings"]["reason"] == "not-looked-at"
+    admin = tmp_path / "GeminiCli" / "policies"
+    admin.mkdir(parents=True)
+    real = _readers.os.walk
+
+    def walk(folder: object, *args: object, **kwargs: object) -> object:
+        if Path(str(folder)) == admin:
+            kwargs["onerror"](PermissionError("denied"))
+            return iter(())
+        return real(folder, *args, **kwargs)
+
+    monkeypatch.setattr(_readers.os, "walk", walk)
+    seen, answers = _gemini_call(tmp_path / "second", monkeypatch, admin=admin)
+    assert seen["admin_policy_gaps"] == {"unreadable"}
+    assert answers["permissions.agent.managed_settings"] == {
+        "value": None,
+        "strength": "unknown",
+        "reason": "unreadable",
+    }
 
 
 # --- Codex's review of #123: listing gaps reach the answers they feed; an unreadable OAuth file keeps its gap.
