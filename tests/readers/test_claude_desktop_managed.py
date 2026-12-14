@@ -6,6 +6,7 @@ Files are made here with invented keys and values; only key names decide, and no
 from __future__ import annotations
 
 import json
+import os
 import plistlib
 from pathlib import Path
 
@@ -103,6 +104,11 @@ def _folder(path: Path) -> None:
     path.mkdir(parents=True)
 
 
+def _pipe(path: Path) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    os.mkfifo(path)
+
+
 def _garbage(path: Path) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(b"bplist00\xff\xff not a plist")
@@ -115,13 +121,19 @@ def _array(path: Path) -> None:
 @pytest.mark.unhappy
 @pytest.mark.parametrize(
     ("make", "reason"),
-    [(_linked, "not-looked-at"), (_folder, "unreadable"), (_garbage, "unreadable"), (_array, "unreadable")],
+    [
+        (_linked, "not-looked-at"),
+        (_folder, "unreadable"),
+        (_pipe, "unreadable"),
+        (_garbage, "unreadable"),
+        (_array, "unreadable"),
+    ],
 )
 def test_read_claude_desktop_managed_never_says_not_managed_over_a_file_it_could_not_read(
     tmp_path: Path, make: object, reason: str
 ) -> None:
-    """A link (not followed), a folder, a file that is not a property list, or one whose top is not a dictionary:
-    unknown with the reason, never no."""
+    """A link (not followed), a folder, a named pipe, a file that is not a property list, or one whose top is not a
+    dictionary: unknown with the reason, never no."""
     paths = _paths(tmp_path)
     make(paths[1])  # type: ignore[operator]
     assert read_claude_desktop_managed(paths) == {_FIELD: {"value": None, "strength": "unknown", "reason": reason}}
@@ -157,3 +169,22 @@ def test_read_claude_desktop_managed_leaves_paths_not_given_not_looked_at() -> N
 def test_read_claude_desktop_managed_refuses_paths_that_are_not_absolute_paths(paths: object) -> None:
     with pytest.raises(TypeError):
         read_claude_desktop_managed(paths)  # type: ignore[arg-type]
+
+
+@pytest.mark.unhappy
+@pytest.mark.parametrize("call", ["lstat", "open"])
+def test_read_claude_desktop_managed_takes_a_failed_probe_or_open_as_unreadable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, call: str
+) -> None:
+    """A Managed Preferences file the scan may not probe or open is unreadable, never absent."""
+    paths = _paths(tmp_path)
+    _plist(paths[0], {_MARKER_KEY: 1})
+    real = getattr(claude_desktop.os, call)
+
+    def denied(path: object, *args: object, **kwargs: object) -> object:
+        if Path(str(path)) == paths[0]:
+            raise PermissionError("denied")
+        return real(path, *args, **kwargs)
+
+    monkeypatch.setattr(claude_desktop.os, call, denied)
+    assert read_claude_desktop_managed(paths)[_FIELD] == {"value": None, "strength": "unknown", "reason": "unreadable"}
