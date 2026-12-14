@@ -498,6 +498,29 @@ def _activity(paths: Sequence[Path] | None, observed: datetime | None) -> dict[s
     }
 
 
+def _managed_settings(
+    system: _Layer, policy_files: Sequence[tuple[Path, _POLICY_SCOPE]] | None, admin_gaps: set[str] | None
+) -> _ANSWER:
+    """PLAN item 4 (G1, G2, G11): managed when the system settings file holds a key or the admin policy folder holds a
+    policy. System defaults rank below the user's file, so they manage nothing. An environment variable can move both
+    system paths (G2) and is never read, so no is partial. A layer not read is unknown with its reason, never no."""
+    gaps = set(admin_gaps) if admin_gaps is not None else {"not-looked-at"}
+    if system.gap:
+        gaps.add(system.gap)
+    if system.document or any(scope == "managed" for _path, scope in policy_files or ()):
+        answer: _ANSWER = {"value": "yes", "strength": "exact", "basis": ["settings-file"]}
+        return answer | ({"coverage": "partial", "missing": sorted(gaps)} if gaps else {})
+    if gaps:
+        return _unknown("unreadable" if "unreadable" in gaps else min(gaps))
+    return {
+        "value": "no",
+        "strength": "exact",
+        "basis": ["settings-file"],
+        "coverage": "partial",
+        "missing": ["not-looked-at"],
+    }
+
+
 def read_gemini_cli(
     *,
     home: Path,
@@ -509,8 +532,10 @@ def read_gemini_cli(
     extensions: Sequence[Path] | None = None,
     sessions: Sequence[Path] | None = None,
     observed_at: datetime | None = None,
+    admin_policy_gaps: set[str] | None = None,
 ) -> dict[str, _ANSWER]:
-    """Return reduced Gemini CLI answers from caller-selected settings, policies, manifests and sessions."""
+    """Return reduced Gemini CLI answers from caller-selected settings, policies, manifests and sessions. Admin policy
+    gaps are what the caller's listing of the admin policy folder could not cover; None when it was not listed."""
     # G1/G2/G12: system settings override the project and user. Environment and flags are never read.
     user_layer = _read_layer("user", user or home / ".gemini/settings.json", home)
     managed = _read_layer("managed", system, home)
@@ -528,5 +553,6 @@ def read_gemini_cli(
         "permissions.agent.starting_mode": _selection(layers, "general", "defaultApprovalMode", _MODES),
         "permissions.agent.sandbox": _sandbox(layers),
         "permissions.agent.bypass_available": _selection(layers, "security", "disableYoloMode"),
+        "permissions.agent.managed_settings": _managed_settings(managed, policy_files, admin_policy_gaps),
         "credentials.in_reach": _login_files(home),
     }
