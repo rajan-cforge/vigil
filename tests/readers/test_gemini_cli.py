@@ -409,3 +409,100 @@ def test_read_gemini_cli_record_preserves_trust_shape_and_obeys_server_name_disc
     assert item["connections"]["tool_servers"]["value"][0]["name"] == name
     assert item["permissions"]["agent"]["rule_sets"]["value"][0]["rule_shapes"][0]["program"] == name
     assert "invented-private" not in repr(item)
+
+
+# --- PLAN item 4: managed_settings from the documented system layers (G1, G2, G11). System settings override every
+# other file; the admin policy folder holds the administrator's policies. System defaults sit below the user's own
+# file (G1), so they are not managed. An environment variable can move the system paths (G2) and is never read.
+_MANAGED = "permissions.agent.managed_settings"
+_MARKER_KEY = "zqInventedManagedKey"
+
+
+def _managed(tmp_path, *, system=None, defaults=None, admin=(), admin_gaps=frozenset()):
+    from vigil.readers.gemini_cli import read_gemini_cli
+
+    system_path = _write(tmp_path, "GeminiCli/settings.json", system) if system is not None else tmp_path / "none.json"
+    defaults_path = _write(tmp_path, "GeminiCli/system-defaults.json", defaults) if defaults is not None else None
+    policies = [(_write(tmp_path, f"GeminiCli/policies/{name}", ""), "managed") for name in admin]
+    return read_gemini_cli(
+        home=tmp_path,
+        system=system_path,
+        system_defaults=defaults_path or tmp_path / "none-defaults.json",
+        policy_files=policies,
+        admin_policy_gaps=None if admin_gaps is None else set(admin_gaps),
+    )[_MANAGED]
+
+
+@pytest.mark.happy
+@pytest.mark.parametrize(
+    ("system", "admin"),
+    [({"security": {_MARKER_KEY: True}}, ()), (None, ("team.toml",)), ({"general": {}}, ("team.toml",))],
+)
+def test_read_gemini_cli_says_managed_when_system_settings_or_an_admin_policy_exist(tmp_path, system, admin):
+    """A system settings file with a key, or a file in the admin policy folder: managed, exact, from settings files.
+    The answer names no key and no value."""
+    answer = _managed(tmp_path, system=system, admin=admin)
+    assert answer == {"value": "yes", "strength": "exact", "basis": ["settings-file"]}
+    assert _MARKER_KEY not in json.dumps(answer)
+
+
+@pytest.mark.unhappy
+@pytest.mark.parametrize("system", [None, {}])
+def test_read_gemini_cli_says_not_managed_with_the_moved_paths_unread(tmp_path, system):
+    """No system settings key and no admin policy: no, exact, but partial, since an environment variable can move
+    both system paths (G2) and none is read."""
+    answer = _managed(tmp_path, system=system)
+    assert answer == {
+        "value": "no",
+        "strength": "exact",
+        "basis": ["settings-file"],
+        "coverage": "partial",
+        "missing": ["not-looked-at"],
+    }
+
+
+@pytest.mark.unhappy
+def test_read_gemini_cli_does_not_count_system_defaults_as_managed(tmp_path):
+    """System defaults rank below the user's file (G1): the user overrides them, so they manage nothing."""
+    assert _managed(tmp_path, defaults={"security": {"disableYoloMode": True}})["value"] == "no"
+
+
+@pytest.mark.unhappy
+@pytest.mark.parametrize(
+    ("system", "admin_gaps", "reason"),
+    [
+        ("{not json", frozenset(), "unreadable"),
+        ([], frozenset(), "unreadable"),
+        (None, {"unreadable"}, "unreadable"),
+        (None, {"not-looked-at"}, "not-looked-at"),
+        (None, None, "not-looked-at"),
+        ("{not json", {"not-looked-at"}, "unreadable"),
+    ],
+)
+def test_read_gemini_cli_never_says_not_managed_over_a_layer_it_could_not_read(tmp_path, system, admin_gaps, reason):
+    """An unreadable system file, an admin folder that could not be listed, or one not looked at: unknown with the
+    reason, never no."""
+    answer = _managed(tmp_path, system=system, admin_gaps=admin_gaps)
+    assert answer == {"value": None, "strength": "unknown", "reason": reason}
+
+
+@pytest.mark.unhappy
+def test_read_gemini_cli_keeps_managed_yes_partial_beside_a_layer_it_could_not_read(tmp_path):
+    """An admin policy exists, so it is managed; the system file that could not be read is the gap."""
+    answer = _managed(tmp_path, system="{not json", admin=("team.toml",), admin_gaps={"not-looked-at"})
+    assert answer == {
+        "value": "yes",
+        "strength": "exact",
+        "basis": ["settings-file"],
+        "coverage": "partial",
+        "missing": ["not-looked-at", "unreadable"],
+    }
+
+
+@pytest.mark.unhappy
+def test_read_gemini_cli_leaves_managed_not_looked_at_without_a_system_path(tmp_path):
+    """A caller that names no system settings path has not looked at the managed layer."""
+    from vigil.readers.gemini_cli import read_gemini_cli
+
+    answers = read_gemini_cli(home=tmp_path, admin_policy_gaps=set())
+    assert answers[_MANAGED] == {"value": None, "strength": "unknown", "reason": "not-looked-at"}
