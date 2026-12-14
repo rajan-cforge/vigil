@@ -112,6 +112,7 @@ _GEMINI_FIELDS = ("activity.active_days", "activity.tool_uses", "connections.hoo
 _GEMINI_FIELDS += ("connections.tool_servers", "credentials.in_settings", "permissions.agent.bypass_available")
 _GEMINI_FIELDS += ("permissions.agent.rule_sets", "permissions.agent.sandbox", "permissions.agent.starting_mode")
 _GEMINI_FIELDS += ("permissions.agent.widest_configured", "run.ever_used", "run.last_active_at")
+_GEMINI_FIELDS += ("permissions.agent.managed_settings",)
 _OAUTH_FILE = Path(".gemini/oauth_creds.json")
 _DESKTOP_FIELDS = ("connections.tool_servers", "credentials.in_settings", "permissions.agent.bypass_available")
 _DESKTOP_FIELDS += ("connections.remote_control", "connections.account_connectors", "permissions.agent.starting_mode")
@@ -431,6 +432,7 @@ def _gemini(agent: Agent, machine: Mapping, home: Path, observed: datetime, read
     gemini = home / ".gemini"
     user_policies, policy_gaps = _listing(gemini / "policies", ".toml", home)
     policies = [(path, "user") for path in user_policies]
+    admin_gaps: set[str] | None = None
     if paths["admin_policies"] is not None:
         admin, admin_gaps = _listing(paths["admin_policies"], ".toml")
         policies += [(path, "managed") for path in admin]
@@ -457,6 +459,7 @@ def _gemini(agent: Agent, machine: Mapping, home: Path, observed: datetime, read
             extensions=extensions,
             sessions=sessions,
             observed_at=observed,
+            admin_policy_gaps=admin_gaps,
         ),
     )
     answers.pop(_IN_REACH, None)
