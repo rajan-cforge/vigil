@@ -58,6 +58,9 @@ WIRED = {"claude-code": _CLAUDE, "codex-cli": _CODEX, "chatgpt-desktop": _CODEX,
 WIRED |= {"claude-desktop": _HELD_ELSEWHERE, "openclaw": _HELD_ELSEWHERE, "claude-in-chrome": _HELD_ELSEWHERE}
 WIRED |= {"sculptor": _TIMED, "cursor": _TIMED}  # PLAN item 3: the activity readers
 WIRED |= {"gemini-cli": {"permissions.agent.managed_settings"}}  # PLAN item 4: the documented system layers
+_MANAGED = "permissions.agent.managed_settings"
+for _slug in ("claude-desktop", "claude-in-chrome", "openclaw", "sculptor"):  # PLAN item 4: MD1 to MD4
+    WIRED[_slug] = WIRED[_slug] | {_MANAGED}
 """Per product, the fields a reader on main produces; every agent also gets credentials.in_reach."""
 
 
@@ -714,6 +717,69 @@ def test_product_answers_declares_claude_desktops_fields_when_the_reader_fails(
     unknown = {"value": None, "strength": "unknown", "reason": "unreadable"}
     for field in ("connections.tool_servers", "permissions.agent.starting_mode", "permissions.agent.widest_in_force"):
         assert answers[field] == unknown, field
+
+
+@pytest.mark.unhappy
+def test_product_answers_declares_claude_desktops_managed_settings_when_its_reader_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from vigil.registry import Agent, Tri, TriValue
+    from vigil.scan import _readers
+
+    def broken(*_args: object, **_kwargs: object) -> None:
+        raise OSError("zq")
+
+    monkeypatch.setattr(_readers, "read_claude_desktop_managed", broken)
+    machine = _every_product(tmp_path)
+    agent = Agent(id="claude-desktop", name="Claude Desktop", known=True, installed=TriValue(Tri.YES))
+    answers = _readers.product_answers(agent, machine, machine["roots"], {})
+    assert answers[_MANAGED] == {"value": None, "strength": "unknown", "reason": "unreadable"}
+
+
+# --- PLAN item 4 (MD1 to MD4): managed_settings for Claude Desktop, Claude in Chrome, OpenClaw and Sculptor.
+@pytest.mark.happy
+def test_product_answers_reads_claude_desktops_managed_preferences_from_the_machine_mapping(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """MD1: the two Managed Preferences files come from the machine mapping; without them, not looked at."""
+    import plistlib
+
+    from vigil.registry import Agent, Tri, TriValue
+    from vigil.scan import _readers
+
+    agent = Agent(id="claude-desktop", name="Claude Desktop", known=True, installed=TriValue(Tri.YES))
+    machine = _every_product(tmp_path)
+    answers = _readers.product_answers(agent, machine, machine["roots"], {})
+    assert answers[_MANAGED] == {"value": None, "strength": "unknown", "reason": "not-looked-at"}
+    managed = tmp_path / "Managed Preferences" / "com.anthropic.claudefordesktop.plist"
+    managed.parent.mkdir(parents=True)
+    managed.write_bytes(plistlib.dumps({"zqInventedManagedKey": True}))
+    machine["claude_desktop_managed_preferences"] = (managed, managed.parent / "zq-user" / managed.name)
+    answers = _readers.product_answers(agent, machine, machine["roots"], {})
+    assert answers[_MANAGED] == {"value": "yes", "strength": "exact", "basis": ["preferences-file"]}
+
+
+@pytest.mark.happy
+@pytest.mark.parametrize(
+    ("slug", "name", "reason"),
+    [
+        ("claude-in-chrome", "Claude in Chrome", "held-in-vendor-account"),
+        ("openclaw", "OpenClaw", "undocumented-by-vendor"),
+        ("sculptor", "Sculptor", "undocumented-by-vendor"),
+    ],
+)
+def test_product_answers_gives_the_vendors_managed_settings_reason(
+    tmp_path: Path, slug: str, name: str, reason: str
+) -> None:
+    """MD2: Claude in Chrome's controls are in the vendor's organisation settings. MD3: OpenClaw's Policy plugin
+    reports and does not enforce, and no managed location is documented. MD4: Sculptor documents none."""
+    from vigil.registry import Agent, Tri, TriValue
+    from vigil.scan import _readers
+
+    machine = _every_product(tmp_path)
+    agent = Agent(id=slug, name=name, known=True, installed=TriValue(Tri.YES))
+    answers = _readers.product_answers(agent, machine, machine["roots"], {})
+    assert answers[_MANAGED] == {"value": None, "strength": "unknown", "reason": reason}
 
 
 # --- OpenClaw (#114; board 2026-12-07): the reader in the scan, fields declared on failure, the install-wide answer.

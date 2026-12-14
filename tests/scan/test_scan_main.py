@@ -57,6 +57,18 @@ def test_machine_mapping_supplies_the_documented_managed_settings_path(tmp_path:
 
 
 @pytest.mark.happy
+def test_machine_mapping_supplies_claude_desktops_two_managed_preferences_files(tmp_path: Path) -> None:
+    """MD1: the machine file and this user's file for the domain com.anthropic.claudefordesktop."""
+    machine = cli.machine_mapping(tmp_path, identity=IDENTITY)
+    folder = Path("/" + "Library/Managed Preferences")
+    user = pwd.getpwuid(os.getuid()).pw_name
+    assert machine["claude_desktop_managed_preferences"] == (
+        folder / "com.anthropic.claudefordesktop.plist",
+        folder / user / "com.anthropic.claudefordesktop.plist",
+    )
+
+
+@pytest.mark.happy
 def test_machine_mapping_gives_this_user_its_folders_and_the_snapshots(tmp_path: Path) -> None:
     """The user, the process, the clock, the discovery roots and both snapshots are this Mac's."""
     machine = cli.machine_mapping(tmp_path, identity=IDENTITY)
