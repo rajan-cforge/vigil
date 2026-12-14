@@ -389,3 +389,22 @@ agent can use one, not that it is switched on.
 | RL7 | new | OpenClaw: the bundled `mcp-relay` plugin, off by default, links the Gateway to a hosted relay | DIRECT | `https://raw.githubusercontent.com/openclaw/openclaw/main/docs/plugins/mcp-relay.md` | "The bundled `mcp-relay` plugin connects your Gateway to `https://mcp.openclaw.ai` over an outbound WebSocket. Remote MCP clients such as ChatGPT, Codex, and Claude connect to `https://mcp.openclaw.ai/mcp`; you do not need to expose a Gateway port to the internet." and "The plugin is **disabled by default**." No operator is named. |
 | RL8 | new | Gemini CLI: a relay to a remote client | NOT FOUND | every `.md` under `GH/docs/` | The only "relay" text is a local bridge into a container (`ide-integration/index.md`). Remote agents are calls out from the CLI. |
 | RL9 | new | Sculptor: a relay to a remote client | NOT FOUND | `github.com/imbue-ai/sculptor` README.md, SECURITY.md, every file under `docs/help/` | SECURITY.md: "Sculptor runs a local web server (HTTP and WebSockets) bound to `127.0.0.1`." No page names a vendor relay; none says there is none. |
+
+## Managed settings (read on 2026-12-14)
+
+Whether an organisation can lock an agent's settings, and where the lock can be seen on the Mac (PLAN item 4,
+`permissions.agent.managed_settings`). Rulings by the owner on 2026-12-14. MD1 was fetched as the page's own
+Markdown; MD2 and MD3 came back through the fetch tool's extraction step, so their quotes should be spot-checked
+before they are printed anywhere a reader relies on them.
+
+| # | Replaces | Claim | Verdict | Source | Exact text |
+|---|---|---|---|---|---|
+| MD1 | new | Claude Desktop reads an organisation's configuration from two Managed Preferences files, and a managed key other than the app-behaviour keys makes the whole configuration managed | DIRECT | `https://claude.com/docs/third-party/claude-desktop/mdm`, section "4. Deploy the configuration" (stored copy of 2026-10-29) | Paths: "`/Library/Managed Preferences/<user>/com.anthropic.claudefordesktop.plist`" (highest) and "`/Library/Managed Preferences/com.anthropic.claudefordesktop.plist`". "When a managed source sets any key other than the app-behavior keys listed below, the managed configuration takes effect, the in-app configuration window becomes read-only, and locally authored values in `configLibrary/` are ignored." "When a managed source sets only keys from this group (any of them), the device keeps its locally authored configuration". The group: the update keys, `relaunchEnforcementHours`, `configRecheckIntervalMinutes`, `egressProxyUrl`, `egressProxyPacUrl`. Ruling: `yes` when either file sets a key outside that group. A file holding only that group does not manage the configuration. A bootstrap server "replaces them wholesale", and the scan does not read it, so `no` stays `partial`. |
+| MD2 | new | Claude in Chrome: the main admin controls live in the vendor's organisation settings; one documented control is a Chrome enterprise policy on the device | DIRECT, through extraction | `https://support.claude.com/en/articles/13065128-claude-in-chrome-admin-controls` | Console: "Under **Browser access**, use the **Claude in Chrome** toggle to turn it on or off for your entire organization." Device: "To limit which organization the extension can be used with, deploy the `forceLoginOrgUUID` Chrome enterprise policy." No device key is documented for the toggle or for site permissions. Ruling: `held-in-vendor-account`. See the note under this table on the device policy. |
+| MD3 | new | OpenClaw: the bundled Policy plugin reports drift and does not enforce | DIRECT, through extraction | `https://docs.openclaw.ai/cli/policy` | "an enterprise conformance layer over existing OpenClaw settings, not a second configuration system." "Policy does not enforce tool calls or rewrite runtime behavior at request time." Ruling: a policy file is not managed settings. |
+| MD4 | new | Sculptor: a documented managed-settings location | NOT FOUND | `https://docs.imbue.com/configuration`, read by the builder on 2026-12-14 | No page names an organisation-managed location. Ruling: `undocumented-by-vendor`. |
+
+Note on MD2. The `forceLoginOrgUUID` policy would sit in Chrome's own managed preferences on the Mac, so a scan
+could see that an organisation pins the extension to its account. That shows management of the extension, not of
+its permissions. The owner's ruling of 2026-12-14 is `held-in-vendor-account`. Reading the Chrome policy is a
+separate decision for the owner.
