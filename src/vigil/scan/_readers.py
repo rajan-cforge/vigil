@@ -32,7 +32,7 @@ from vigil.readers.antigravity_cli_transcripts import (
 from vigil.readers.claude_code_connections import default_claude_code_connection_paths, read_claude_code_connections
 from vigil.readers.claude_code_modes import default_claude_code_mode_paths, read_claude_code_modes
 from vigil.readers.claude_code_transcripts import default_claude_code_transcripts_dir, read_claude_code_transcripts
-from vigil.readers.claude_desktop import default_claude_desktop_dir, read_claude_desktop
+from vigil.readers.claude_desktop import default_claude_desktop_dir, read_claude_desktop, read_claude_desktop_managed
 from vigil.readers.claude_in_chrome import read_claude_in_chrome
 from vigil.readers.codex import read_codex
 from vigil.readers.credentials import (
@@ -104,6 +104,7 @@ _AG_PERM_FIELDS = (
     "credentials.in_settings",
 )
 _IN_REACH = "credentials.in_reach"
+_MANAGED = "permissions.agent.managed_settings"
 _IN_SETTINGS = "credentials.in_settings"
 _OPENCLAW_FIELDS = ("permissions.agent.sandbox", "permissions.agent.rule_sets", "permissions.agent.widest_configured")
 _OPENCLAW_FIELDS += ("connections.remote_control", "credentials.in_settings", "permissions.agent.starting_mode")
@@ -606,6 +607,8 @@ def product_answers(agent: Agent, machine: Mapping, roots: Roots, readers: dict)
         # With no session the reader leaves the last-active time out; it ran, so the reason is not no-reader.
         claw = {"run.last_active_at": _unknown("cannot-be-known-from-disk")} | claw
         claw.update(_call(readers, "transcripts", _ACTIVITY, activity))
+        # Claims MD3: the Policy plugin reports drift and enforces nothing; no managed location is documented.
+        claw[_MANAGED] = _unknown("undocumented-by-vendor")
         # The exec security mode (R17, R17b) is the install-wide mode: full is the widest; unknown stays unknown. A
         # denied agent's allowlist is a rule set marked not in force, which the rollup leaves out.
         claw["permissions.agent.widest_in_force"] = install_widest_in_force(
@@ -632,6 +635,11 @@ def product_answers(agent: Agent, machine: Mapping, roots: Roots, readers: dict)
                 app, sessions=sorted(sessions), session_gaps=listing_gaps, observed_at=observed
             ),
         )
+        # Claims MD1: the machine and user Managed Preferences files, from the machine mapping.
+        preferences = machine.get("claude_desktop_managed_preferences")
+        preferences = preferences if isinstance(preferences, tuple) else None
+        managed = lambda: read_claude_desktop_managed(preferences)  # noqa: E731
+        desktop.update(_call(readers, "agent-settings", (_MANAGED,), managed))
         # Its mode is one install-wide setting (OBS-D11); no rule set is read, so only auto or bypass decides.
         desktop["permissions.agent.widest_in_force"] = install_widest_in_force(
             _unknown("no-reader"),
@@ -728,11 +736,14 @@ def product_answers(agent: Agent, machine: Mapping, roots: Roots, readers: dict)
     if agent.id == "sculptor":
         tasks, gaps = _listing(default_sculptor_tasks_dir(home), ".json", home)
         named = lambda: read_sculptor_tasks(tasks, observed_at=observed, listing_gaps=gaps)  # noqa: E731
-        return _call(readers, "transcripts", _TIMED, named)
+        # Claims MD4: no managed-settings location is documented.
+        return {_MANAGED: _unknown("undocumented-by-vendor")} | _call(readers, "transcripts", _TIMED, named)
     if agent.id == "claude-in-chrome":
         # Every Chromium browser discovery looks in for extensions; the reader reads modified times only (OBS-D21).
         browsers = [home / "Library/Application Support" / store for store in CHROMIUM_STORES]
         ids = next(entry.extension_ids for entry in KNOWN_AGENTS if entry.slug == agent.id)
         storage = lambda: read_claude_in_chrome(browser_dirs=browsers, extension_ids=ids)  # noqa: E731
-        return _call(readers, "transcripts", _HELD_ELSEWHERE, storage)
+        # Claims MD2: the admin controls are in the vendor's organisation settings.
+        held = {_MANAGED: _unknown("held-in-vendor-account")}
+        return held | _call(readers, "transcripts", _HELD_ELSEWHERE, storage)
     return {}

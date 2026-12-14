@@ -29,11 +29,15 @@ _CODEX_ETC = Path("/etc/codex")
 _GEMINI_SYSTEM = Path("/Library/Application Support/GeminiCli")
 """Claims G1 (system settings and system defaults) and G11 (admin policies)."""
 """Claims X1 (system config) and X2 (requirements, and the legacy managed file)."""
+_MANAGED_PREFERENCES = Path("/Library/Managed Preferences")
+_DESKTOP_DOMAIN_FILE = "com.anthropic.claudefordesktop.plist"
+"""Claims MD1: the Managed Preferences folder and Claude Desktop's domain file in it."""
 
 
 def machine_mapping(home: Path, *, identity: HardwareIdentity) -> dict[str, object]:
     """Return write_scan's machine mapping for this Mac, with the documented managed settings path (claims K2)."""
     arch = platform.machine()
+    account = pwd.getpwuid(os.getuid()).pw_name
     return {
         "hardware_uuid": identity.hardware_uuid,
         "serial_number": identity.serial_number,
@@ -41,7 +45,7 @@ def machine_mapping(home: Path, *, identity: HardwareIdentity) -> dict[str, obje
         # The two names System Settings shows (Codex's #74): MDM tools show the computer name first.
         "computer_name": identity.computer_name,
         "local_host_name": identity.local_host_name,
-        "account_name": pwd.getpwuid(os.getuid()).pw_name,
+        "account_name": account,
         "codex_system_config": _CODEX_ETC / "config.toml",
         "codex_requirements": _CODEX_ETC / "requirements.toml",
         "codex_legacy_managed": _CODEX_ETC / "managed_config.toml",
@@ -60,6 +64,11 @@ def machine_mapping(home: Path, *, identity: HardwareIdentity) -> dict[str, obje
             system_launch_agents=_SYSTEM_LAUNCH_AGENTS,
         ),
         "claude_code_managed_settings": MANAGED_SETTINGS_PATH,
+        # Claims MD1: the machine file, then this user's file, for the domain com.anthropic.claudefordesktop.
+        "claude_desktop_managed_preferences": (
+            _MANAGED_PREFERENCES / _DESKTOP_DOMAIN_FILE,
+            _MANAGED_PREFERENCES / account / _DESKTOP_DOMAIN_FILE,
+        ),
         "processes": snapshot_processes(),
         "launchd_pids": snapshot_launchd_pids(),
     }
