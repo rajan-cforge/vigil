@@ -339,6 +339,20 @@ def _exec_policy(
     return answer, denied, widest == "deny"
 
 
+def _acknowledged(document: dict | None, gap: str | None) -> dict[str, object]:
+    """Claims HL3: the setup wizard stores the risk acknowledgement in wizard.securityAcknowledgedAt, so the key's
+    presence is yes, from its name alone; its value is never examined. Likely: it covers full system access in
+    general, not the exec setting. What an absent key means is not documented, so it is never no."""
+    if document is None:
+        return _unknown(gap or "not-looked-at")  # as this reader answers every field of an absent file
+    try:
+        if "securityAcknowledgedAt" not in _section(document, "wizard"):
+            return _unknown("cannot-be-known-from-disk")
+    except _BadSetting:
+        return _unknown("unreadable")
+    return {"value": "yes", "strength": "likely", "basis": ["settings-file"]}
+
+
 def _configured(document: dict) -> dict[str, object]:
     """The gateway listener the settings configure, port and scope (owner, 2026-12-09), running or not."""
     try:
@@ -385,6 +399,7 @@ def read_openclaw(*, home: Path, gateway_running: bool = False, version: object 
         "permissions.agent.rule_sets": rule_sets,
         "permissions.agent.widest_configured": widest,
         "permissions.agent.starting_mode": starting_mode,
+        "permissions.agent.bypass_previously_accepted": _acknowledged(config, config_gap),
         "connections.remote_control": _remote(config) if config is not None else dict(config_unknown),
         "exposure.configured": _configured(config) if config is not None else dict(config_unknown),
         "exposure.gateway_auth": _gateway_auth(config) if config is not None else dict(config_unknown),

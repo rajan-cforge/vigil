@@ -82,6 +82,7 @@ _GROK_PERM_FIELDS = (
     "permissions.agent.managed_settings",
     "permissions.agent.starting_mode",
     "permissions.agent.bypass_available",
+    "permissions.agent.bypass_previously_accepted",
     "permissions.agent.sandbox",
     "permissions.agent.projects",
     "permissions.agent.rule_sets",
@@ -105,10 +106,13 @@ _AG_PERM_FIELDS = (
 )
 _IN_REACH = "credentials.in_reach"
 _MANAGED = "permissions.agent.managed_settings"
+_BYPASS = "permissions.agent.bypass_available"
+_ACCEPTED = "permissions.agent.bypass_previously_accepted"
+_STARTING = "permissions.agent.starting_mode"
 _IN_SETTINGS = "credentials.in_settings"
 _OPENCLAW_FIELDS = ("permissions.agent.sandbox", "permissions.agent.rule_sets", "permissions.agent.widest_configured")
 _OPENCLAW_FIELDS += ("connections.remote_control", "credentials.in_settings", "permissions.agent.starting_mode")
-_OPENCLAW_FIELDS += ("exposure.configured", "exposure.gateway_auth")
+_OPENCLAW_FIELDS += ("exposure.configured", "exposure.gateway_auth", _ACCEPTED)
 _GEMINI_FIELDS = ("activity.active_days", "activity.tool_uses", "connections.hooks", "connections.plugins")
 _GEMINI_FIELDS += ("connections.tool_servers", "credentials.in_settings", "permissions.agent.bypass_available")
 _GEMINI_FIELDS += ("permissions.agent.rule_sets", "permissions.agent.sandbox", "permissions.agent.starting_mode")
@@ -611,6 +615,8 @@ def product_answers(agent: Agent, machine: Mapping, roots: Roots, readers: dict)
         claw.update(_call(readers, "transcripts", _ACTIVITY, activity))
         # Claims MD3: the Policy plugin reports drift and enforces nothing; no managed location is documented.
         claw[_MANAGED] = _unknown("undocumented-by-vendor")
+        # Claims R17b: exec security full, documented in every version the row quotes, turns approvals off.
+        claw[_BYPASS] = {"value": "yes", "strength": "exact", "basis": ["vendor-documentation"]}
         # The exec security mode (R17, R17b) is the install-wide mode: full is the widest; unknown stays unknown. A
         # denied agent's allowlist is a rule set marked not in force, which the rollup leaves out.
         claw["permissions.agent.widest_in_force"] = install_widest_in_force(
@@ -642,6 +648,8 @@ def product_answers(agent: Agent, machine: Mapping, roots: Roots, readers: dict)
         preferences = preferences if isinstance(preferences, tuple) else None
         managed = lambda: read_claude_desktop_managed(preferences)  # noqa: E731
         desktop.update(_call(readers, "agent-settings", (_MANAGED,), managed))
+        # Claims HL6: an acceptance dialog is reported; no vendor page says where its answer is kept.
+        desktop[_ACCEPTED] = _unknown("undocumented-by-vendor")
         # Its mode is one install-wide setting (OBS-D11); no rule set is read, so only auto or bypass decides.
         desktop["permissions.agent.widest_in_force"] = install_widest_in_force(
             _unknown("no-reader"),
@@ -746,6 +754,11 @@ def product_answers(agent: Agent, machine: Mapping, roots: Roots, readers: dict)
         ids = next(entry.extension_ids for entry in KNOWN_AGENTS if entry.slug == agent.id)
         storage = lambda: read_claude_in_chrome(browser_dirs=browsers, extension_ids=ids)  # noqa: E731
         # Claims MD2: the admin controls are in the vendor's organisation settings.
-        held = {_MANAGED: _unknown("held-in-vendor-account")}
+        held: dict[str, object] = {_MANAGED: _unknown("held-in-vendor-account")}
+        # Claims D5 and HL2: Skip turns approvals off, unless the organisation's account withholds it (MD2); the mode
+        # in use is on disk in no place the docs name. No acceptance step is documented, so that field is not written.
+        skip = {"value": "yes", "strength": "exact", "basis": ["vendor-documentation"]}
+        held[_BYPASS] = {**skip, "coverage": "partial", "missing": ["held-in-vendor-account"]}
+        held[_STARTING] = _unknown("undocumented-by-vendor")
         return held | _call(readers, "transcripts", _HELD_ELSEWHERE, storage)
     return {}

@@ -553,13 +553,14 @@ def test_read_openclaw_takes_the_recorded_risk_acknowledgement_from_its_name_alo
 
 
 @pytest.mark.unhappy
-@pytest.mark.parametrize("document", [None, {}, {"wizard": {}}, {"wizard": {"lastRunAt": "invented"}}])
+@pytest.mark.parametrize("document", [{}, {"wizard": {}}, {"wizard": {"lastRunAt": "invented"}}])
 def test_read_openclaw_never_reads_a_missing_acknowledgement_as_no(tmp_path, document):
     """The vendor documents what the key's presence means, not its absence."""
     from vigil.readers.openclaw import read_openclaw
 
-    if document is not None:
-        _settings(tmp_path, "openclaw.json", document)
+    absent = read_openclaw(home=tmp_path)["permissions.agent.bypass_previously_accepted"]
+    assert absent == {"value": None, "strength": "unknown", "reason": "not-looked-at"}
+    _settings(tmp_path, "openclaw.json", document)
     answer = read_openclaw(home=tmp_path)["permissions.agent.bypass_previously_accepted"]
     assert answer == {"value": None, "strength": "unknown", "reason": "cannot-be-known-from-disk"}
 
