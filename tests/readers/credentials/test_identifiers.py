@@ -695,3 +695,18 @@ def test_read_identified_credentials_in_reach_does_not_double_count_a_file_alias
     answer = read_identified_credentials_in_reach(tmp_path, ssh_paths=())["credentials.in_reach"]
     assert len(answer["value"]) == 1
     assert answer["value"][0]["count"] == 1
+
+
+@pytest.mark.unhappy
+def test_npm_identifiers_raise_no_exception_that_names_a_setting():
+    """Found by the no-repeat harness: reading the settings through the section view made the standard library
+    raise, and catch, a KeyError whose text was the setting's key, which holds the registry's host (check 3)."""
+    from tests.robustness.harness import Raised
+    from vigil.readers.credentials._identifiers import _npm
+
+    source = (
+        "//npm.example.invalid/private/:username=fixture-user\n@fixture-scope:registry=https://npm.example.invalid/\n"
+    )
+    with Raised() as raised:
+        assert _npm(source) == ([{"host": "npm.example.invalid", "user": "fixture-user"}], False)
+    assert [text for text, _where in raised.texts if "example.invalid" in text or "fixture" in text] == []
