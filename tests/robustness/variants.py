@@ -229,12 +229,14 @@ def variants(path: Path, data: bytes, limit: int, outside: Path) -> list[tuple[s
     """Every hostile variant of one opened file (the catalogue of the mission brief, item 3)."""
     kind = kind_of(path, data)
     blank = VALID if kind in ("jsonl", "toml", "text") else ""
+    # A JSONL file cut short is what a session being written looks like: the readers take it as it is, by design.
+    live = VALID if kind == "jsonl" else ""
     found: list[tuple[str, Change]] = [
         ("empty file" + blank, _write(path, b"")),
         ("whitespace only" + blank, _write(path, b" \n\t \r\n")),
         ("invalid UTF-8", _write(path, b"\xff\xfe\xc3\x28" + data[: len(data) // 3] + b"\xed\xa0\x80")),
         ("NUL and binary bytes", _write(path, bytes(range(256)) * 4 + b"\x00" * 64)),
-        ("seed content cut in half", _write(path, data[: len(data) // 2])),
+        ("seed content cut in half" + live, _write(path, data[: len(data) // 2])),
         ("one byte over the size limit", _oversize(path, data, limit)),
     ]
     if kind != "sqlite":
