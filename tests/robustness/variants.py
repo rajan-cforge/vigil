@@ -279,3 +279,74 @@ def variants(path: Path, data: bytes, limit: int, outside: Path) -> list[tuple[s
     if kind == "sqlite":
         found += list(_sqlite(path, data))
     return found
+
+
+MANY_ENTRIES = 10_001
+"""One more than the scan's file-list limit."""
+ABSENCE = " (the absence rule)"
+"""Marks the variant that removes a probed path: the record format's answer for an absent path is the right one."""
+
+
+def probe_variants(path: Path, aside: Path) -> list[tuple[str, Change, Callable[[], None]]]:
+    """The listing variants for one path the scan lists or probes without opening: (name, change, undo)."""
+    held = aside / f"held-{path.name}"
+    is_folder = path.is_dir() and not path.is_symlink()
+    suffix = next((child.suffix for child in sorted(path.iterdir()) if child.suffix), "") if is_folder else ""
+
+    def back() -> None:
+        if held.exists() or held.is_symlink():
+            _clear(path)
+            held.rename(path)
+
+    def hide() -> None:
+        path.rename(held)
+
+    def other_kind() -> None:
+        hide()
+        if is_folder:
+            path.write_bytes(b"not a folder\n")
+        else:
+            path.mkdir()
+
+    def link() -> None:
+        hide()
+        path.symlink_to(held)
+
+    found: list[tuple[str, Change, Callable[[], None]]] = [
+        ("probed path missing" + ABSENCE, hide, back),
+        ("probed path is not a directory" if is_folder else "probed path is a directory", other_kind, back),
+        ("probing raises PermissionError", "probe-permission", back),
+        ("probed path is a link", link, back),
+    ]
+    if not is_folder:
+        return found
+    added: list[Path] = []
+
+    def clean() -> None:
+        while added:
+            _clear(added.pop())
+
+    def entry(kind: str) -> Callable[[], None]:
+        def change() -> None:
+            new = path / f"harness-{kind}{suffix}"
+            added.append(new)
+            if kind == "file":
+                new.write_bytes(b"")
+            elif kind == "folder":
+                new.mkdir()
+            elif kind == "link":
+                new.symlink_to(aside)
+            else:
+                os.mkfifo(new)
+
+        return change
+
+    def many() -> None:
+        for number in range(MANY_ENTRIES):
+            new = path / f"harness-{number:05d}{suffix}"
+            added.append(new)
+            new.write_bytes(b"")
+
+    found += [(f"an entry that is a {kind}", entry(kind), clean) for kind in ("file", "folder", "link", "pipe")]
+    found.append(("many entries", many, clean))
+    return found

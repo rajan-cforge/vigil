@@ -16,15 +16,8 @@ import vigil.readers
 from tests.robustness.campaign import Campaign
 
 MIN_VARIANTS = 12
-OPENS_NO_FILE = {
-    "vigil.readers.rules": "pure functions over rule text",
-    "vigil.readers.sculptor": "reads task file names the scan lists; its module says no file is opened",
-    "vigil.readers.claude_in_chrome": "reads modified times with lstat and scandir; no file is opened",
-    "vigil.readers.credentials": "the package module reads file metadata with lstat only",
-    "vigil.readers.credentials.ssh": "the scan reaches only its cipher-header helper, on a file identifiers opened",
-}
-"""Public reader modules the observation shows opening no file, each with the reason. The test below fails when
-one of them starts to open a file, or when any other public reader opens none."""
+OPENS_AND_PROBES_NOTHING = {"vigil.readers.rules": "pure functions over rule text"}
+"""Public reader modules that touch no path at all, with the reason."""
 
 
 def _public_readers() -> set[str]:
@@ -47,14 +40,16 @@ def test_seed_scan_writes_a_valid_line_for_every_installed_agent(campaign: Campa
 
 @pytest.mark.happy
 def test_every_public_reader_and_discovery_has_its_opened_files_made_hostile(campaign: Campaign) -> None:
-    """The opened set comes from observing the seed scan: every public reader that opens a file, and discovery, has
-    at least one file and twelve variants, and every planned variant ran."""
+    """The opened and probed sets come from observing the seed scan: every public reader, and discovery, opened a
+    file or probed a path, had at least twelve variants run on them, and no variant of the plan was left out
+    (but for a triage sample)."""
     counts = campaign.counts()
-    wanted = (_public_readers() - set(OPENS_NO_FILE)) | {"vigil.discovery"}
-    thin = {m: counts.get(m) for m in sorted(wanted) if counts.get(m, {}).get("variants", 0) < MIN_VARIANTS}
-    assert thin == {}
-    assert sorted(set(counts) & set(OPENS_NO_FILE)) == []
-    assert campaign.ran == len(campaign.plan)
+    wanted = (_public_readers() - set(OPENS_AND_PROBES_NOTHING)) | {"vigil.discovery"}
+    untouched = sorted(m for m in wanted if not counts.get(m, {}).get("files") and not counts.get(m, {}).get("probes"))
+    thin = {m: counts[m] for m in sorted(wanted - set(untouched)) if counts[m]["variants"] < MIN_VARIANTS}
+    assert untouched == [] and thin == {}
+    assert sorted(set(counts) & set(OPENS_AND_PROBES_NOTHING)) == []
+    assert len(campaign.ran) == len(campaign.plan)
 
 
 @pytest.mark.unhappy

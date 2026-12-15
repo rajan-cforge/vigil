@@ -12,12 +12,13 @@ import multiprocessing
 import os
 import re
 import sys
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from tests.robustness import harness
 from tests.robustness.home import SeedHome, build_seed_home
-from tests.robustness.variants import VALID, kind_of, restore, variants
+from tests.robustness.variants import ABSENCE, VALID, kind_of, probe_variants, restore, variants
 from vigil.discovery import _BUNDLE_PLIST_LIMIT
 from vigil.discovery._launchd import _PLIST_MAX_BYTES
 from vigil.discovery._manifest import _MAX_BYTES as MANIFEST_BYTES
@@ -86,31 +87,57 @@ class Campaign:
     """What the session's hostile runs found, and the counts the manifest reports."""
 
     opened: dict[str, set[str]]
+    probed: dict[str, set[str]]
     plan: list[tuple[str, str]]
     seed_problems: list[str]
     check1: list[str] = field(default_factory=list)
     check2: list[str] = field(default_factory=list)
     leaks: list[str] = field(default_factory=list)
-    ran: int = 0
+    ran: list[int] = field(default_factory=list)
 
     def counts(self) -> dict[str, dict[str, int]]:
-        """Per public module: the files it opened and the variants run on them."""
+        """Per public module: the files it opened, the paths it only listed or probed, and the variants that ran on
+        either."""
         found: dict[str, dict[str, int]] = {}
-        per_file = {rel: sum(1 for file, _name in self.plan if file == rel) for rel in self.opened}
-        for rel, modules in self.opened.items():
-            for module in modules:
-                entry = found.setdefault(module, {"files": 0, "variants": 0})
-                entry["files"] += 1
-                entry["variants"] += per_file[rel]
+        per_path: dict[str, int] = {}
+        for index in self.ran:
+            per_path[self.plan[index][0]] = per_path.get(self.plan[index][0], 0) + 1
+        for key, paths in (("files", self.opened), ("probes", self.probed)):
+            for rel, modules in paths.items():
+                for module in modules:
+                    entry = found.setdefault(module, {"files": 0, "probes": 0, "variants": 0})
+                    entry[key] += 1
+                    entry["variants"] += per_path.get(rel, 0)
         return found
 
 
-def _plan(seed: SeedHome, opened: dict[str, set[str]]) -> list[tuple[Path, str, object]]:
-    found = []
-    for path in sorted(opened):
-        data = Path(path).read_bytes()
-        limit = size_limit(Path(path), data, opened[path])
-        found += [(Path(path), name, change) for name, change in variants(Path(path), data, limit, seed.outside)]
+def _undo(path: Path, data: bytes) -> Callable[[], None]:
+    info = path.lstat()
+    return lambda: restore(path, data, info)
+
+
+def probe_paths(seed: SeedHome, run: harness.Run) -> dict[str, set[str]]:
+    """The probed paths that get the listing variants: those of modules that open no file, which nothing else
+    covers. The home folder and the folders above it are left out: every module is handed the home."""
+    openers = {module for modules in run.opened.values() for module in modules}
+    above = {str(seed.home), *(str(parent) for parent in seed.home.parents)}
+    return {
+        path: modules - openers
+        for path, modules in run.probed.items()
+        if modules - openers and path not in above and os.path.lexists(path)
+    }
+
+
+def _plan(seed: SeedHome, run: harness.Run) -> list[tuple[Path, str, object, Callable[[], None]]]:
+    """Every (path, variant name, change, undo) of the campaign, in a fixed order."""
+    found: list[tuple[Path, str, object, Callable[[], None]]] = []
+    for text in sorted(run.opened):
+        path = Path(text)
+        data = path.read_bytes()
+        limit = size_limit(path, data, run.opened[text])
+        found += [(path, name, change, _undo(path, data)) for name, change in variants(path, data, limit, seed.outside)]
+    for text in sorted(probe_paths(seed, run)):
+        found += [(Path(text), name, change, undo) for name, change, undo in probe_variants(Path(text), seed.outside)]
     return found
 
 
@@ -133,27 +160,28 @@ def _shard(base: Path, shard: int, shards: int, allowed: Allowed) -> dict[str, o
     out = base / f"w{shard}-out"
     first = harness.run_scan(seed, out)
     seed_answers = harness.answers(first.lines)
-    plan = _plan(seed, first.opened)
-    result: dict[str, object] = {"plan": len(plan), "check1": [], "check2": [], "leaks": [], "ran": 0}
+    plan = _plan(seed, first)
+    result: dict[str, object] = {"plan": len(plan), "check1": [], "check2": [], "leaks": [], "ran": []}
     absent: dict[Path, dict[str, object]] = {}
-    for index, (path, _name, change) in enumerate(plan):
+    for index, (path, name, change, undo) in enumerate(plan):
         if index % shards != shard or index % _SAMPLE:
             continue
-        data, info = path.read_bytes(), path.lstat()
         try:
             if change == "vanish" and path not in absent:
                 path.unlink()
                 absent[path] = harness.answers(harness.run_scan(seed, out).lines)
-                restore(path, data, info)
-            fault = harness.Fault(str(path), change) if isinstance(change, str) else None
-            if fault is None:
+                undo()
+            fault = None
+            if isinstance(change, str):
+                fault = harness.Fault(str(path), change.removeprefix("probe-"), change.startswith("probe-"))
+            else:
                 change()
             run = harness.run_scan(seed, out, fault=fault)
         finally:
-            restore(path, data, info)
-        result["ran"] += 1
+            undo()
+        result["ran"].append(index)
         result["check1"] += [(index, problem) for problem in harness.validator_problems(run)]
-        if run.error is None and run.lines and not _name.endswith(VALID):
+        if run.error is None and run.lines and not name.endswith((VALID, ABSENCE)):
             gaps = harness.gap_problems(seed_answers, harness.answers(run.lines), absent.get(path))
             result["check2"] += [(index, problem) for problem in gaps]
         result["leaks"] += [(index, problem) for problem in leak_problems(run, seed, allowed)]
@@ -167,8 +195,9 @@ def run_campaign(base: Path, allowed: Allowed) -> Campaign:
     seed = build_seed_home(base / "seed")
     first = harness.run_scan(seed, base / "seed-out", exceptions=True)
     relative = lambda path: os.path.relpath(path, seed.root)  # noqa: E731
-    plan = [(relative(path), label) for path, label, _change in _plan(seed, first.opened)]
-    campaign = Campaign({relative(path): modules for path, modules in first.opened.items()}, plan, [])
+    plan = [(relative(path), label) for path, label, _change, _undo in _plan(seed, first)]
+    probed = {relative(path): modules for path, modules in first.probed.items()}
+    campaign = Campaign({relative(path): modules for path, modules in first.opened.items()}, probed, plan, [])
     campaign.seed_problems = harness.validator_problems(first)
     workers = int(os.environ.get("VIGIL_HARNESS_WORKERS", "0")) or min(8, os.cpu_count() or 2)
     with multiprocessing.get_context("fork").Pool(workers) as pool:

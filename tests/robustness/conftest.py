@@ -43,7 +43,7 @@ def campaign(tmp_path_factory: pytest.TempPathFactory) -> campaigns.Campaign:
     _MANIFEST["bad_input"] = found.counts()
     dump = os.environ.get("VIGIL_HARNESS_PROBLEMS")
     if dump:  # Every problem of the session's runs, for triage; fixture names and invented values only.
-        problems = {"check1": found.check1, "check2": found.check2, "check3": found.leaks, "ran": found.ran}
+        problems = {"check1": found.check1, "check2": found.check2, "check3": found.leaks, "ran": len(found.ran)}
         Path(dump).write_text(json.dumps(problems, indent=1), encoding="utf-8")
     return found
 
