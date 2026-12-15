@@ -315,39 +315,60 @@ def answers(lines: list[dict]) -> dict[str, object]:
     return found
 
 
+def _recorded(seed: object, hostile: object) -> bool:
+    """Whether a changed part of an answer records its gap: it is an answer object that is unknown with a reason or
+    partial, or it has the seed's shape and each part of it that changed does so in turn."""
+    if hostile == seed:
+        return True
+    if isinstance(hostile, dict) and "strength" in hostile:
+        if hostile["strength"] == "unknown":
+            return bool(hostile.get("reason"))
+        if hostile.get("coverage") == "partial":
+            return True
+    if isinstance(hostile, dict) and isinstance(seed, dict) and hostile.keys() == seed.keys():
+        return all(_recorded(seed[key], value) for key, value in hostile.items())
+    if isinstance(hostile, list) and isinstance(seed, list) and len(hostile) == len(seed):
+        return all(_recorded(old, new) for old, new in zip(seed, hostile, strict=True))
+    return False
+
+
 def gap_problems(seed: dict[str, object], hostile: dict[str, object], absent: dict[str, object] | None) -> list[str]:
-    """Check 2: each hostile answer equals the seed's, or is unknown with a reason, or is partial; in the
-    vanishing-file run it may also be the answer the record format gives when the file is absent."""
+    """Check 2: each hostile answer equals the seed's, or is unknown with a reason, or is partial, or differs only
+    in parts that are themselves such answers; in the vanishing-file run it may also be the answer the record format
+    gives when the file is absent. A product whose line is gone must be an open gap of not_installed."""
     problems = []
     absence = hostile.get("scan.not_installed")
     absence = absence if isinstance(absence, dict) else {}
     settled = absence.get("value") if isinstance(absence.get("value"), list) else []
     open_gap = absence.get("strength") == "unknown" or absence.get("coverage") == "partial"
     lines = {path.split(".", 1)[0] for path in hostile}
+    reported: set[str] = set()
+    gone_when_absent = (
+        set()
+        if absent is None
+        else {path.split(".", 1)[0] for path in seed} - {path.split(".", 1)[0] for path in absent}
+    )
     for path in sorted(seed.keys() | hostile.keys()):
         answer = hostile.get(path)
         uid = path.split(".", 1)[0]
         if uid not in lines:
             # Discovery could not settle the install, so the product has no line: that is recorded only when the
             # scan record's not_installed answer is unknown or partial and does not list the product as absent.
-            if not open_gap or uid in settled:
+            if uid not in reported and uid not in gone_when_absent and (not open_gap or uid in settled):
                 problems.append(f"{uid}: the line is gone and not_installed does not record the gap")
-                lines.add(uid)
+            reported.add(uid)
             continue
-        if answer == seed.get(path) or (absent is not None and path in absent and answer == absent[path]):
-            continue
-        if absent is not None and path not in absent and answer is None:
+        if absent is not None and (answer == absent.get(path) or (path not in absent and answer is None)):
             continue
         if answer is None:
             problems.append(f"{path}: the answer is gone")
-        elif not isinstance(answer, dict):
-            problems.append(f"{path}: not an answer object")
-        elif answer.get("strength") == "unknown":
-            if not answer.get("reason"):
-                problems.append(f"{path}: unknown without a reason")
-        elif answer.get("coverage") != "partial":
-            problems.append(f"{path}: a different known answer with complete coverage")
+        elif not _recorded(seed.get(path), answer):
+            unknown = isinstance(answer, dict) and answer.get("strength") == "unknown"
+            problems.append(f"{path}: " + ("unknown without a reason" if unknown else _DIFFERENT))
     return problems
+
+
+_DIFFERENT = "a different known answer with complete coverage"
 
 
 def strings(node: object, path: str = "") -> Iterator[tuple[str, str]]:
