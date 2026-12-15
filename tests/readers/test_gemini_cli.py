@@ -506,3 +506,17 @@ def test_read_gemini_cli_leaves_managed_not_looked_at_without_a_system_path(tmp_
 
     answers = read_gemini_cli(home=tmp_path, admin_policy_gaps=set())
     assert answers[_MANAGED] == {"value": None, "strength": "unknown", "reason": "not-looked-at"}
+
+
+@pytest.mark.happy
+def test_read_gemini_cli_writes_every_hook_event_in_the_records_vocabulary(tmp_path):
+    """Found by the bad-input harness on its seed home: a Notification hook was written as an event the record
+    vocabulary does not hold, and the validator refused the whole Gemini CLI line."""
+    from vigil.readers.gemini_cli import _HOOKS, read_gemini_cli
+    from vigil.record.vocab import in_vocabulary
+
+    hook = [{"hooks": [{"command": "invented-hook-command"}]}]
+    _write(tmp_path, ".gemini/settings.json", {"hooks": {"Notification": hook}})
+    answers = read_gemini_cli(home=tmp_path)
+    assert answers["connections.hooks"]["value"] == [{"event": "notify", "source": "user-settings", "count": 1}]
+    assert all(in_vocabulary("hook event", event) for event in _HOOKS.values())

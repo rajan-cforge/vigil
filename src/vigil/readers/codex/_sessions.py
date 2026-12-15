@@ -172,6 +172,7 @@ def _read(path: Path, agent_id: str, window: tuple[str, str] | None = None) -> _
             stream = _SessionStream(source, max_bytes=_LIMIT)
             while stream.ws() != -1:
                 row = _Row() if window is not None and owner == agent_id else None
+                start = stream.position
                 try:
                     stream.in_record = True
                     try:
@@ -182,7 +183,7 @@ def _read(path: Path, agent_id: str, window: tuple[str, str] | None = None) -> _
                 except _LimitExceeded:
                     raise
                 except BadJson:
-                    stream.skip_to_newline()
+                    stream.skip_to_newline(start)
                     evidence.gaps.add("unreadable")
                     continue
                 if row is not None:

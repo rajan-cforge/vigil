@@ -496,3 +496,19 @@ def test_discovery_keeps_no_private_alias_for_the_chromium_stores() -> None:
     import vigil.discovery
 
     assert not hasattr(vigil.discovery, "_CHROMIUM_STORES")
+
+
+@pytest.mark.unhappy
+def test_discover_reports_a_file_in_place_of_a_browser_folder_as_unreadable(tmp_path: Path) -> None:
+    """Found by the bad-input harness (check 2): a file where a browser's profile store belongs was read as no
+    browser at all, so the extension was reported as not installed, a checked fact."""
+    from vigil.discovery import Roots, discover
+    from vigil.registry import KNOWN_AGENTS, Tri
+
+    home = tmp_path / "home"
+    store = home / "Library" / "Application Support" / "Google"
+    store.mkdir(parents=True)
+    (store / "Chrome").write_text("not a folder", encoding="utf-8")
+    entry = next(e for e in KNOWN_AGENTS if e.slug == "claude-in-chrome")
+    (found,) = discover([entry], Roots(home=home, applications=(), brew=tmp_path / "brew"))
+    assert found.installed.state is Tri.UNKNOWN and found.installed.reason == "unreadable"

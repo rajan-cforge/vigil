@@ -1918,3 +1918,30 @@ def test_scan_readers_import_no_private_name_from_discovery() -> None:
         if alias.name.startswith("_")
     ]
     assert private == []
+
+
+@pytest.mark.unhappy
+def test_listing_reports_a_folder_in_place_of_a_file_as_unreadable(tmp_path: Path) -> None:
+    """Found by the bad-input harness (check 2): a folder where a listed file belongs was passed over, so answers
+    built from the list stayed complete. A folder named as the files are is a gap; any other folder is walked."""
+    from vigil.scan import _readers
+
+    tasks = tmp_path / "tasks"
+    (tasks / "tsk_fixture.json").mkdir(parents=True)
+    (tasks / "nested").mkdir()
+    (tasks / "nested" / "inner.json").write_text("{}", "utf-8")
+    assert _readers._listing(tasks, ".json") == ([tasks / "nested" / "inner.json"], {"unreadable"})
+
+
+@pytest.mark.unhappy
+def test_write_scan_leaves_the_background_service_unknown_when_its_launch_agent_was_not_read(tmp_path: Path) -> None:
+    """Found by the bad-input harness (check 2): with a product's LaunchAgent file unreadable, run-state had no
+    service program for it and the record said it is no background service, with nothing missing."""
+    from tests.robustness.home import build_seed_home
+
+    seed = build_seed_home(tmp_path)
+    agents = seed.machine["roots"].system_launch_agents[0]
+    (agents / "com.ollama.ollama.plist").write_bytes(b"\x00 not a property list")
+    lines = _scan(tmp_path, seed.machine)
+    ollama = next(line for line in lines[1:] if line["ai_agent"]["uid"] == "ollama")
+    assert ollama["run"]["as_background_service"] == {"value": None, "strength": "unknown", "reason": "unreadable"}

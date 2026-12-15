@@ -21,6 +21,7 @@ from pathlib import Path
 from vigil.readers._common import (
     _PATH_CRED_KINDS,
     _SHELL_CRED_KINDS,
+    _UNREAD_ARGS,
     _collect_jsonl_in_dir,
     _read_transcript_activity,
     _safe_dir_entries,
@@ -64,7 +65,7 @@ def default_claude_code_transcripts_dir(home: Path) -> Path:
 def _scan_input(stream: JsonStream) -> tuple[tuple[str, ...], str | None]:
     if stream.ws() != 123:
         stream.skip_value(4)
-        return ((), None)
+        return ((), _UNREAD_ARGS)
     cmd_progs: tuple[str, ...] = ()
     path_marker: str | None = None
 

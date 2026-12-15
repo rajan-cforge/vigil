@@ -371,7 +371,9 @@ def _listing(folder: Path, suffix: str, root: Path | None = None) -> tuple[list[
         for parent, folders, names in os.walk(folder, onerror=_raise):
             kinds = {name: _kind(Path(parent, name), gaps) for name in (*folders, *names)}
             linked = [name for name in folders if kinds[name] != "folder"]
-            folders[:] = [name for name in folders if name not in linked]
+            if suffix and any(name.endswith(suffix) for name in folders if name not in linked):
+                gaps.add("unreadable")  # A folder named as the files are stands where a file belongs.
+            folders[:] = [name for name in folders if name not in linked and not (suffix and name.endswith(suffix))]
             files = [Path(parent, name) for name in names if name.endswith(suffix)]
             if linked or any(kinds[path.name] == "link" for path in files):
                 gaps.add("not-looked-at")

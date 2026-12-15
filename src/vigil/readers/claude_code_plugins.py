@@ -16,7 +16,7 @@ from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-from vigil.readers._json_stream import MAX_FILE_BYTES, UNKNOWN_KEY, JsonStream, read_json_file
+from vigil.readers._json_stream import MAX_FILE_BYTES, UNKNOWN_KEY, BadJson, JsonStream, read_json_file
 from vigil.readers._toml_stream import _SECRET_LIKE, _SERVER_NAME, _SERVER_NAME_LIMIT
 
 _HOOK_EVENTS = {
@@ -122,6 +122,8 @@ def parse_mcp_stream(
             out.extend(scan_mcp_map(stream, 1, declared, named=named))
         elif allow_flat and stream.ws() == 123:
             out.append((k if isinstance(k, str) else None, *_scan_server(stream, 1)))
+        elif isinstance(k, str):
+            raise BadJson  # A declared server that is not a map.
         else:
             stream.skip_value(1)
 
@@ -306,12 +308,16 @@ def _parse_plugin_hooks(stream: JsonStream) -> Counter[str]:
     counts: Counter[str] = Counter()
 
     def on_root(k: str | object, _ln: int) -> None:
-        if k == "hooks" and stream.ws() == 123:
+        if k == "hooks":
+            if stream.ws() != 123:
+                raise BadJson  # Not a map of events: the file's hooks cannot be counted.
             counts.update(scan_hooks_map(stream, 1))
         elif stream.ws() == 91:
             n = _scan_hook_list(stream, 1)
             if n > 0:
                 counts[_HOOK_EVENTS[k] if isinstance(k, str) else "other"] += n
+        elif isinstance(k, str):
+            raise BadJson  # A hook event that is not a list.
         else:
             stream.skip_value(1)
 

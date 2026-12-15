@@ -140,6 +140,8 @@ class _DiscoveredAgent(Agent):
 
     install: InstallFacts = field(default_factory=InstallFacts)
     version_anchors: tuple[tuple[str, str | None], ...] = field(default=(), repr=False)
+    launchd_missing: tuple[str, ...] = ()
+    """Why a registered LaunchAgent label has no program here: its file was unreadable or not looked at."""
 
 
 @dataclass(frozen=True)
@@ -449,7 +451,10 @@ def _extension_dir(directory: Path, search: _Search) -> bool:
     if stat.S_ISLNK(mode):
         search.unsearched = True
         return False
-    return stat.S_ISDIR(mode)
+    if not stat.S_ISDIR(mode):
+        search.unreadable = True  # Something else stands where the folder belongs: what it held is not known.
+        return False
+    return True
 
 
 def _extension_children(directory: Path, search: _Search) -> Iterator[Path]:
@@ -731,6 +736,7 @@ def _discover_entry(
                 components.setdefault(("helper", path), _component(entry, path, "helper", "helper path"))
 
     programs = {}
+    launchd_missing: set[str] = set()
     if entry.launchd_labels:
         search.unsearched |= not roots.system_launch_agents
         for label in entry.launchd_labels:
@@ -743,8 +749,10 @@ def _discover_entry(
                 found = True
             elif label in jobs.unreadable:
                 search.unreadable = True
+                launchd_missing.add("unreadable")
             elif label in jobs.unsearched or label in jobs.ambiguous:
                 search.unsearched = True
+                launchd_missing.add("not-looked-at")
 
     if found and not copies and not install.versions_missing:
         install = replace(install, versions_missing=("cannot-be-known-from-disk",))
@@ -765,6 +773,7 @@ def _discover_entry(
         anchors=tuple(str(path) for path in anchors),
         launchd_programs=programs,
         interpreter_hosted=entry.interpreter_hosted,
+        launchd_missing=tuple(sorted(launchd_missing)),
     )
 
 
