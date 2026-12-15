@@ -415,11 +415,12 @@ def test_read_antigravity_cli_permissions_counts_non_workspace_access_as_a_file_
     )
     result = read_antigravity_cli_permissions(settings_path=settings)
     rule_set = result["permissions.agent.rule_sets"]["value"][0]
-    assert rule_set["allow"] == 1
+    # The validator holds the group counts to the allow count, so the setting is one allow entry as well.
+    assert rule_set["allow"] == 2 == sum(rule_set["groups"].values())
     assert rule_set["groups"]["file-rule-on-home-or-credential-location"] == 1
     assert result["permissions.agent.widest_configured"]["value"] == "file-rule-on-home-or-credential-location"
     line = {"permissions": {"agent": {"rule_sets": result["permissions.agent.rule_sets"]}}}
     line["permissions"]["agent"]["widest_configured"] = result["permissions.agent.widest_configured"]
     from vigil.record.rollup import rollup_problems
 
-    assert [p for p in rollup_problems(line) if "widest_configured" in p] == []
+    assert [p for p in rollup_problems(line) if "widest_configured" in p or "groups" in p] == []
