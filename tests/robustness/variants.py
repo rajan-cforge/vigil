@@ -25,6 +25,9 @@ SIX_TYPES: tuple[tuple[str, object], ...] = (
     ("map", {}),
     ("null", None),
 )
+EVERY_TYPE = os.environ.get("VIGIL_HARNESS_FULL") == "1"
+"""Each key replaced by each of the six types is some 7,300 whole scans, more than a CI job has time for. By default
+each key is replaced by one type, taken in turn so every type is used evenly; VIGIL_HARNESS_FULL=1 runs all six."""
 DEEP = 10_000
 KEY_DEPTH = 3
 VALID = " (still valid content)"
@@ -242,8 +245,8 @@ def variants(path: Path, data: bytes, limit: int, outside: Path) -> list[tuple[s
     parsed = _parsed(kind, data)
     if parsed is not None:
         document, dump = parsed
-        for keys in _key_paths(document):
-            for name, value in SIX_TYPES:
+        for turn, keys in enumerate(_key_paths(document)):
+            for name, value in SIX_TYPES if EVERY_TYPE else (SIX_TYPES[turn % len(SIX_TYPES)],):
                 if kind == "plist" and value is None:
                     continue  # A property list has no null.
                 label = f"key {'.'.join(keys)} replaced by {name}"
