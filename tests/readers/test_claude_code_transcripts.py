@@ -322,7 +322,10 @@ def test_read_claude_code_transcripts_counts_all_shell_programs_and_file_credent
         ],
         "strength": "likely",
         "basis": ["transcript"],
-        "coverage": "complete",
+        # Changed 2026-12-15 (check 2): the Bash use s11 has an input that is not a map, so what it used is not
+        # known. It is counted as before; the answer is partial with an unreadable gap, no longer complete.
+        "coverage": "partial",
+        "missing": ["unreadable"],
         "window_days": 7,
     }
 
