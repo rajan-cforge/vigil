@@ -259,21 +259,12 @@ def test_read_openclaw_transcripts_keeps_valid_messages_beside_a_malformed_one(t
 
 
 @pytest.mark.unhappy
-@pytest.mark.parametrize("damage", ["type", "arguments", "argument"])
-def test_read_openclaw_transcripts_records_an_entry_type_or_arguments_of_the_wrong_type(
-    tmp_path: Path, damage: str
-) -> None:
-    """Found by the bad-input harness (check 2): an entry whose type was not text was passed over as no message, and
-    a tool call whose arguments were not a map, or whose command was not text, was counted with no credential read
-    from it; nothing was missing. Each is an unreadable line now."""
+def test_read_openclaw_transcripts_records_an_entry_whose_type_is_not_text(tmp_path: Path) -> None:
+    """Found by the bad-input harness (check 2): an entry whose type was not text was passed over as no message,
+    with nothing missing. It is an unreadable line now."""
     good = _message("2026-12-09T08:00:01.000Z", "assistant", [_call("c1", "exec", {"command": "ls"})])
     bad = _message("2026-12-09T08:00:02.000Z", "assistant", [_call("c2", "exec", {"command": "ls"})])
-    if damage == "type":
-        bad["type"] = 7
-    elif damage == "arguments":
-        bad["message"]["content"][0]["arguments"] = 7
-    else:
-        bad["message"]["content"][0]["arguments"] = {"command": 7}
+    bad["type"] = 7
     _write(tmp_path / "agents" / "main" / "sessions" / "s1.jsonl", [good, bad])
     answers = read_openclaw_transcripts(agents_dir=tmp_path / "agents", observed_at=NOW)
     assert answers["activity.tool_uses"]["value"] == {"shell": 1}

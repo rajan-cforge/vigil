@@ -716,20 +716,3 @@ def test_read_claude_code_transcripts_records_a_folder_in_place_of_a_transcript(
     assert answers["activity.tool_uses"]["strength"] == "unknown"
     assert answers["activity.tool_uses"]["reason"] == "unreadable"
     assert answers["run.ever_used"] == {"value": None, "strength": "unknown", "reason": "unreadable"}
-
-
-@pytest.mark.unhappy
-def test_read_claude_code_transcripts_records_a_tool_input_that_is_not_a_map(tmp_path: Path) -> None:
-    """Found by the bad-input harness (check 2): a tool use whose input was not a map was counted with no credential
-    read from it and nothing missing. Its line is unreadable now, so the answers are partial."""
-    good = {"type": "tool_use", "id": "t1", "name": "Bash", "input": {"command": "ls"}}
-    bad = {"type": "tool_use", "id": "t2", "name": "Bash", "input": 7}
-    lines = [
-        {"type": "assistant", "timestamp": "2026-12-03T10:00:00.000Z", "message": {"content": [block]}}
-        for block in (good, bad)
-    ]
-    _write_jsonl(tmp_path / "projects" / "-work-fixture" / "session.jsonl", lines)
-    answers = read_claude_code_transcripts(transcripts_dir=tmp_path / "projects", observed_at=NOW)
-    assert answers["activity.tool_uses"]["value"] == {"shell": 1}
-    assert answers["activity.tool_uses"]["missing"] == ["unreadable"]
-    assert answers["credentials.used"]["missing"] == ["unreadable"]

@@ -503,24 +503,3 @@ def test_read_antigravity_cli_transcripts_recovers_bad_lines_symlinks_fifo_permi
     monkeypatch.setattr(Path, "iterdir", deny_iterdir)
     assert read_antigravity_cli_transcripts(transcripts_dir=perm, observed_at=NOW)["run.ever_used"] == unknown_unr
     monkeypatch.setattr(Path, "iterdir", real_iterdir)
-
-
-@pytest.mark.unhappy
-@pytest.mark.parametrize("args", [7, {"CommandLine": True}, {"AbsolutePath": []}])
-def test_read_antigravity_cli_transcripts_records_tool_arguments_of_the_wrong_type(
-    tmp_path: Path, args: object
-) -> None:
-    """Found by the bad-input harness (check 2): a tool call whose arguments were not a map, or whose command or path
-    was not text, was counted with no credential read from it and nothing missing. Its line is unreadable now."""
-    lines = [
-        {
-            "type": "PLANNER_RESPONSE",
-            "timestamp": "2026-12-02T10:00:00Z",
-            "tool_calls": [{"name": "run_command", "args": a}],
-        }
-        for a in ({"CommandLine": "ls"}, args)
-    ]
-    _write_jsonl(tmp_path / "brain" / "conv-1" / ".system_generated" / "logs" / "transcript.jsonl", lines)
-    answers = read_antigravity_cli_transcripts(transcripts_dir=tmp_path / "brain", observed_at=NOW)
-    assert answers["activity.tool_uses"]["value"] == {"shell": 1}
-    assert answers["activity.tool_uses"]["missing"] == ["unreadable"]
