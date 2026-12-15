@@ -116,7 +116,9 @@ def _scan_record(stream: JsonStream) -> tuple[str | None, str | None, list[_Tool
 
     def on_root(key: str | object, _line: int) -> None:
         nonlocal is_message, malformed, role, when
-        if key == "type" and stream.ws() == 34:
+        if key == "type":
+            if stream.ws() != 34:
+                raise BadJson  # An entry whose type is not text: whether it is a message cannot be told.
             is_message = stream.match_string(("message",)) == "message"
         elif key == "timestamp":
             stream.ws()
