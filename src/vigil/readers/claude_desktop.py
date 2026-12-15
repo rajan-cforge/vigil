@@ -10,7 +10,10 @@ Environment variable values, commands, arguments, paths and account ids are skip
 
 from __future__ import annotations
 
+import os
+import plistlib
 import re
+import stat
 from collections.abc import Collection, Mapping, Sequence
 from datetime import datetime
 from pathlib import Path
@@ -346,3 +349,83 @@ def read_claude_desktop(
         folders = {"pinned": config.pinned, "granted": config.granted}
         answers["connections.remote_folders"] = _answer(folders, "likely", "preferences-file")
     return answers
+
+
+APP_BEHAVIOR_KEYS = frozenset(
+    {
+        "disableAutoUpdates",
+        "releaseChannel",
+        "autoUpdaterEnforcementHours",
+        "autoUpdaterIdleRestartHours",
+        "installedUpdateEnforcementHours",
+        "installedUpdateEnforcementEnabled",
+        "updateViaUpdatesHost",
+        "relaunchEnforcementHours",
+        "configRecheckIntervalMinutes",
+        "egressProxyUrl",
+        "egressProxyPacUrl",
+        "disableWslSessions",
+        "claudeCodeProcessWrapperEnabled",
+        "builtinBrowserClientCertificateHosts",
+        "remoteFileDownloads",
+        "organizationAnnouncement",
+        "deploymentLogo",
+        "disableConfigDeprecationWarnings",
+        "sshHostProgramsPreinstalled",
+    }
+)
+"""Claims MD1: the app-behaviour group on the vendor's MDM page ("Update keys and managed precedence", read
+2026-12-14). A managed source that sets only these keys leaves the device's own configuration in force."""
+_MAX_PLIST_BYTES = 1024 * 1024
+_MANAGED = "permissions.agent.managed_settings"
+
+
+def _managed_keys(path: Path) -> tuple[frozenset[str] | None, str | None]:
+    """The top-level key names of one Managed Preferences file, or the gap; None, None when it is absent."""
+    try:
+        mode = os.lstat(path).st_mode
+    except FileNotFoundError:
+        return None, None
+    except OSError:
+        return None, "unreadable"
+    if stat.S_ISLNK(mode):
+        return None, "not-looked-at"
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd, "rb", buffering=0) as source:
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                return None, "unreadable"
+            data = source.read(_MAX_PLIST_BYTES + 1)
+    except OSError:
+        return None, "unreadable"
+    if len(data) > _MAX_PLIST_BYTES:
+        return None, "unreadable"
+    try:
+        document = plistlib.loads(data)
+    except Exception:  # noqa: BLE001 - bad input never raises: any parse failure of a property list is unreadable.
+        return None, "unreadable"
+    if not isinstance(document, dict):
+        return None, "unreadable"
+    return frozenset(str(key) for key in document), None
+
+
+def read_claude_desktop_managed(paths: Sequence[Path] | None) -> dict[str, dict[str, object]]:
+    """Claims MD1: managed when either Managed Preferences file sets a key outside the app-behaviour group. Only key
+    names are compared; no key or value is kept. A bootstrap server is not read, so no is partial."""
+    if paths is None:
+        return {_MANAGED: _unknown("not-looked-at")}
+    if not isinstance(paths, (tuple, list)) or not all(isinstance(p, Path) and p.is_absolute() for p in paths):
+        raise TypeError("paths must be absolute Paths")
+    gaps: set[str] = set()
+    managed = False
+    for path in paths:
+        keys, gap = _managed_keys(path)
+        if gap:
+            gaps.add(gap)
+        managed = managed or bool(keys and keys - APP_BEHAVIOR_KEYS)
+    answer: dict[str, object] = {"value": "yes", "strength": "exact", "basis": ["preferences-file"]}
+    if managed:
+        return {_MANAGED: answer | ({"coverage": "partial", "missing": sorted(gaps)} if gaps else {})}
+    if gaps:
+        return {_MANAGED: _unknown("unreadable" if "unreadable" in gaps else min(gaps))}
+    return {_MANAGED: answer | {"value": "no", "coverage": "partial", "missing": ["not-looked-at"]}}
