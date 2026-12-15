@@ -86,6 +86,8 @@ class Fault:
 
     path: str
     kind: str
+    on_probe: bool = False
+    """Strike when the path is listed or probed (scandir, listdir, lstat, stat), not when it is opened."""
 
     def strike(self) -> None:
         """Called when the scan is about to open the path."""
@@ -106,6 +108,10 @@ class Opens:
     root: str
     fault: Fault | None = None
     seen: dict[str, set[str]] = field(default_factory=dict)
+    probed: dict[str, set[str]] = field(default_factory=dict)
+    """Paths listed or probed without being opened (os.scandir, os.listdir, Path.iterdir, os.lstat, os.stat and the
+    Path forms), with the public modules on the stack; a path the scan probed and then handed to a public reader
+    function is credited to that reader's module too."""
     _undo: list[tuple[object, str, object]] = field(default_factory=list)
 
     def _notice(self, path: object, dir_fd: int | None = None) -> None:
@@ -114,14 +120,59 @@ class Opens:
             return
         if os.path.isfile(text) and not os.path.islink(text):
             self.seen.setdefault(text, set()).update(public_modules())
-        if self.fault is not None and text == self.fault.path:
+        if self.fault is not None and not self.fault.on_probe and text == self.fault.path:
             self.fault.strike()
 
-    def _wrap(self, owner: object, name: str, path_of: Callable[..., tuple[object, int | None]]) -> None:
+    def _probe(self, path: object, dir_fd: int | None = None) -> None:
+        text = _fd_path(path) if isinstance(path, int) else _absolute(path, dir_fd)
+        if text is None or not text.startswith(self.root + os.sep):
+            return
+        self.probed.setdefault(text, set()).update(public_modules())
+        if self.fault is not None and self.fault.on_probe and text == self.fault.path:
+            self.fault.strike()
+
+    def _handed(self, module: str, value: object, depth: int = 0) -> None:
+        """Credit a reader's module with each path, or open file, the scan hands one of its functions."""
+        if isinstance(value, Path):
+            text = str(value)
+            if text in self.probed:
+                self.probed[text].add(module)
+            if text in self.seen:
+                self.seen[text].add(module)
+        elif isinstance(value, io.IOBase):
+            with contextlib.suppress(OSError, ValueError):
+                text = _fd_path(value.fileno())
+                if text is not None and text in self.seen:
+                    self.seen[text].add(module)
+        elif isinstance(value, list | tuple) and depth < 2:
+            for item in value:
+                self._handed(module, item, depth + 1)
+
+    def _wrap_reader_functions(self) -> None:
+        """Wrap each function of a public reader module where another vigil module holds it by name."""
+        for holder in [m for name, m in sorted(sys.modules.items()) if name.startswith("vigil.") and m is not None]:
+            for name, real in list(vars(holder).items()):
+                module = getattr(real, "__module__", "") or ""
+                public = module.startswith("vigil.readers.") and not any(p.startswith("_") for p in module.split("."))
+                if not public or module == holder.__name__ or type(real).__name__ != "function":
+                    continue
+
+                def patched(*args: object, _real: object = real, _module: str = module, **kwargs: object) -> object:
+                    for value in (*args, *kwargs.values()):
+                        self._handed(_module, value)
+                    return _real(*args, **kwargs)
+
+                self._undo.append((holder, name, real))
+                setattr(holder, name, patched)
+
+    def _wrap(
+        self, owner: object, name: str, path_of: Callable[..., tuple[object, int | None]], probe: bool = False
+    ) -> None:
         real = getattr(owner, name)
+        notice = self._probe if probe else self._notice
 
         def patched(*args: object, **kwargs: object) -> object:
-            self._notice(*path_of(*args, **kwargs))
+            notice(*path_of(*args, **kwargs))
             return real(*args, **kwargs)
 
         self._undo.append((owner, name, real))
@@ -136,6 +187,11 @@ class Opens:
         for name in ("open", "read_bytes", "read_text"):
             self._wrap(Path, name, plain)
         self._wrap(sqlite3, "connect", lambda name, *_a, **_kw: (unquote(urlparse(str(name)).path) or name, None))
+        for owner, name in ((os, "scandir"), (os, "listdir"), (os, "lstat"), (os, "stat")):
+            self._wrap(owner, name, lambda path=".", *_a, **kw: (path, kw.get("dir_fd")), probe=True)
+        for name in ("iterdir", "lstat", "stat"):
+            self._wrap(Path, name, plain, probe=True)
+        self._wrap_reader_functions()
         return self
 
     def __exit__(self, *_exc: object) -> None:
@@ -221,6 +277,7 @@ class Run:
     surfaces: dict[str, str]
     opened: dict[str, set[str]]
     raised: set[tuple[str, str]]
+    probed: dict[str, set[str]] = field(default_factory=dict)
 
 
 @contextlib.contextmanager
@@ -272,7 +329,8 @@ def run_scan(
     surfaces |= {"stdout": out.getvalue(), "stderr": err.getvalue()}
     surfaces["exceptions"] = "\n".join(sorted(f"{where} {text}" for text, where in raised.texts))
     lines = [json.loads(line) for line in record.splitlines()] if record else []
-    return Run(error, lines, surfaces, opens.seen, raised.texts)
+    probed = {path: modules for path, modules in opens.probed.items() if path not in opens.seen}
+    return Run(error, lines, surfaces, opens.seen, raised.texts, probed)
 
 
 def validator_problems(run: Run) -> list[str]:
