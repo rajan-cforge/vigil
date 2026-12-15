@@ -239,7 +239,9 @@ def read_antigravity_cli_permissions(
         allow_n, ask_n, deny_n, groups = perms
         if non_ws:
             # Owner, 2026-12-15: the setting opens files outside the workspace, so it is counted as one entry of
-            # the file-rule group. widest_configured then follows from the counts, as the validator requires.
+            # the file-rule group. The validator holds the group counts to the allow count, so it is one allow
+            # entry as well; widest_configured then follows from the counts.
+            allow_n += 1
             groups = {**groups, _NON_WORKSPACE_GROUP: groups.get(_NON_WORKSPACE_GROUP, 0) + 1}
         if tool_perm == "always-proceed":
             default_mode = "bypass"
