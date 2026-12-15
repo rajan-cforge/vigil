@@ -619,5 +619,8 @@ def test_read_claude_code_plugins_files_with_a_key_of_the_wrong_type_are_unreada
 
     target.write_text('{"fixture-server": 7}', encoding="utf-8")
     assert read_json_file(target, servers) == ("unreadable", None)
-    target.write_text('{"another-key": 7, "fixture-server": {"command": "invented"}}', encoding="utf-8")
+    # In the flat form every key is a server: one that is not a map makes the file unreadable too.
+    target.write_text('{"another-server": 7, "fixture-server": {"command": "invented"}}', encoding="utf-8")
+    assert read_json_file(target, servers) == ("unreadable", None)
+    target.write_text('{"another-server": {}, "fixture-server": {"command": "invented"}}', encoding="utf-8")
     assert read_json_file(target, servers)[0] == "ok"
