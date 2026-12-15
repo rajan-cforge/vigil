@@ -29,6 +29,7 @@ from vigil.readers.antigravity_cli_transcripts import (
     default_antigravity_cli_transcripts_dir,
     read_antigravity_cli_transcripts,
 )
+from vigil.readers.claude_code import USER_SETTINGS_RELPATH, read_claude_code_rules
 from vigil.readers.claude_code_connections import default_claude_code_connection_paths, read_claude_code_connections
 from vigil.readers.claude_code_modes import default_claude_code_mode_paths, read_claude_code_modes
 from vigil.readers.claude_code_transcripts import default_claude_code_transcripts_dir, read_claude_code_transcripts
@@ -531,6 +532,30 @@ def _project_gaps_to(answers: dict[str, object], fields: Sequence[str], gaps: ob
         answers[field] = {**answer, "coverage": "partial", "missing": missing}
 
 
+_SHARED_FIELDS = (_RULE_SETS, "permissions.agent.widest_configured")
+
+
+def _shared_claude_code_rules(machine: Mapping, home: Path, readers: dict) -> dict[str, object]:
+    """Claude Desktop's rule sets: its Code tab runs on Claude Code's settings (the owner's applicability table,
+    2026-12-14). Likely at best, as the rules are read but no claims row quotes the vendor on the sharing. Read
+    whether or not Claude Code itself is installed; project discovery's gaps are kept."""
+    managed = machine.get("claude_code_managed_settings")
+    rules = lambda: read_claude_code_rules(  # noqa: E731 - one call, named for _call
+        managed_path=managed if isinstance(managed, Path) else None,
+        user_path=home / USER_SETTINGS_RELPATH,
+        home=home,
+        project_dirs=machine.get("project_dirs"),
+    )
+    found = _call(readers, "agent-settings", _SHARED_FIELDS, rules)
+    answers = {field: found[field] for field in _SHARED_FIELDS}
+    for field, answer in answers.items():
+        if isinstance(answer, Mapping) and answer.get("strength") != "unknown":
+            answers[field] = {**answer, "strength": "likely"}
+    _project_gaps_to(answers, _SHARED_FIELDS, machine.get("project_gaps"))
+    shared = {"value": ["claude-code"], "strength": "likely", "basis": ["registry"], "coverage": "complete"}
+    return {**answers, "permissions.agent.shared_settings_with": shared}
+
+
 def product_answers(agent: Agent, machine: Mapping, roots: Roots, readers: dict) -> dict[str, object]:
     """The answers of every reader for one installed product other than Claude Code's rules."""
     home, now = roots.home, machine.get("now")
@@ -651,12 +676,16 @@ def product_answers(agent: Agent, machine: Mapping, roots: Roots, readers: dict)
         desktop.update(_call(readers, "agent-settings", (_MANAGED,), managed))
         # Claims HL6: an acceptance dialog is reported; no vendor page says where its answer is kept.
         desktop[_ACCEPTED] = _unknown("undocumented-by-vendor")
-        # Its mode is one install-wide setting (OBS-D11); no rule set is read, so only auto or bypass decides.
+        desktop.update(_shared_claude_code_rules(machine, home, readers))
+        # The widest mode its sessions record (OBS-D11) over the shared rules. A mode the reader does not know could
+        # be wider than any rule, so the rules do not answer for it.
+        mode = desktop.get(_STARTING)
+        known = not (isinstance(mode, Mapping) and mode.get("value") == "other")
         desktop["permissions.agent.widest_in_force"] = install_widest_in_force(
-            _unknown("no-reader"),
+            desktop[_RULE_SETS],
             agent_id=agent.id,
             version=agent.version,
-            starting_mode=desktop.get("permissions.agent.starting_mode"),
+            starting_mode=mode if known else _unknown("cannot-be-known-from-disk"),
         )
         return desktop
     if agent.id == "antigravity-cli":
