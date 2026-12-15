@@ -34,6 +34,8 @@ VALID = " (still valid content)"
 """Marks a variant that leaves the file well formed with another meaning: a list replaced by an empty list, a map
 by an empty map, a text by another text, an empty line-based file. Checks 1 and 3 hold for it as for any other; check
 2 cannot, because a different known answer is the right answer for different valid content."""
+OTHER_VALID_FORMS = {("package.json", ("bin",), "string")}
+"""Replacements of another type that the file's own format allows: npm takes `bin` as one path as well as a map."""
 LONG_LINE = 1024 * 1024 + 1
 """No reader documents a per-line limit (each bounds the whole file), so the long line is one over 1 MiB."""
 
@@ -252,7 +254,7 @@ def variants(path: Path, data: bytes, limit: int, outside: Path) -> list[tuple[s
                 if kind == "plist" and value is None:
                     continue  # A property list has no null.
                 label = f"key {'.'.join(keys)} replaced by {name}"
-                if _same_type(document, keys, value):
+                if _same_type(document, keys, value) or (path.name, keys, name) in OTHER_VALID_FORMS:
                     label += VALID
                 found.append((label, _write(path, dump(_replaced(document, keys, value)))))
 
@@ -347,6 +349,7 @@ def probe_variants(path: Path, aside: Path) -> list[tuple[str, Change, Callable[
             added.append(new)
             new.write_bytes(b"")
 
-    found += [(f"an entry that is a {kind}", entry(kind), clean) for kind in ("file", "folder", "link", "pipe")]
-    found.append(("many entries", many, clean))
+    # A new regular file named as its neighbours are is valid content: the right answer may well differ.
+    found += [(f"an entry that is a {kind}", entry(kind), clean) for kind in ("folder", "link", "pipe")]
+    found += [("an entry that is a file" + VALID, entry("file"), clean), ("many entries" + VALID, many, clean)]
     return found
