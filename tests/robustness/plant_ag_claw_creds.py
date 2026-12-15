@@ -321,6 +321,7 @@ def _plant_openclaw(home: Path, now: int, canary: _Name, secret: _Name) -> None:
         {
             "agents": {"defaults": {"sandbox": {"mode": "non-main"}, "workspace": f"/{canary('claw-workspace')}"}},
             "tools": {"exec": {"host": "gateway", "mode": "allowlist", "security": "allowlist"}},
+            "wizard": {"securityAcknowledgedAt": canary("claw-wizard-acknowledged")},
             "channels": {
                 "telegram": {
                     "enabled": True,
