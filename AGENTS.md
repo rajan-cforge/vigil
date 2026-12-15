@@ -91,9 +91,9 @@ tests/<package>/   mirrors src/vigil/<package>/
 | Owner | Rajan | `AGENTS.md`, `CLAUDE.md`, `docs/`, `pyproject.toml`, `requirements-dev.*`, `CODEOWNERS`, `.github/review-gate/`, and every ruling |
 
 The builder never reviews or merges its own work. The reviewer does not edit a builder's
-branch; it may open pull requests for owner-owned files when the owner asks, and those are
-reviewed by a builder session before they merge. A needed change to an owner-owned file goes
-in the report as a request.
+branch; it may open pull requests for owner-owned files when the owner asks. Such a pull
+request merges on the owner's approval, recorded on the pull request, with no builder review
+(owner, 2026-12-15). A needed change to an owner-owned file goes in the report as a request.
 
 ### Shared helpers
 
@@ -170,7 +170,10 @@ when it is cheap. Group counts in `permissions.agent.rule_sets[].groups` are bes
 - One worktree per builder session, under `~/Projects/vigil-wt/<name>`, on its own branch.
   Work only there.
 - When a branch is ready for review, its author pushes that branch and opens a pull request
-  against `main` (owner, 2026-12-04). CI runs on it. The builder never merges, pushes to
+  against `main` (owner, 2026-12-04). CI runs on it.
+- The builder does not wait for the owner to relay reviews (owner, 2026-12-15). While it has
+  an open pull request or waits on another's merge, it checks GitHub every 10 minutes for a
+  new review verdict, a merge or a failed check, and acts on what it finds. The builder never merges, pushes to
   `main` or force-pushes a reviewed commit. A fix after review is a new commit on the same
   branch. No agent changes git configuration, repository settings, rulesets, secrets or
   variables.
