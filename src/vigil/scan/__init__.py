@@ -143,6 +143,8 @@ def _run_states(machine: Mapping, installed: list[Agent], readers: dict[str, dic
             agent.id: {"run.running": _unknown("unreadable"), "run.instances": _unknown("unreadable")}
             for agent in installed
         }
+    for agent in installed:
+        _unread_service(agent, answers[agent.id])
     readers["processes"] = dict(_RAN) if snapshot is not None else dict(_FAILED)
     readers["listening-sockets"] = dict(_RAN)
     for agent in installed:
@@ -152,6 +154,15 @@ def _run_states(machine: Mapping, installed: list[Agent], readers: dict[str, dic
             readers["listening-sockets"] = dict(_FAILED)
             answers[agent.id]["exposure.listening"] = _unknown("unreadable")
     return answers
+
+
+def _unread_service(agent: Agent, answers: dict[str, object]) -> None:
+    """A registered LaunchAgent discovery could not read leaves no service program for run-state to match, so "no
+    background service" would be a guess: the answer is unknown, with discovery's reason."""
+    service = answers.get("run.as_background_service")
+    missing = agent.launchd_missing if isinstance(agent, _DiscoveredAgent) else ()
+    if missing and isinstance(service, dict) and service.get("value") == "no":
+        answers["run.as_background_service"] = _unknown("unreadable" if "unreadable" in missing else missing[0])
 
 
 def _settings(machine: Mapping, roots: Roots, readers: dict[str, dict], version: object) -> dict[str, dict]:
