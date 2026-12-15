@@ -503,3 +503,44 @@ def test_read_antigravity_cli_transcripts_recovers_bad_lines_symlinks_fifo_permi
     monkeypatch.setattr(Path, "iterdir", deny_iterdir)
     assert read_antigravity_cli_transcripts(transcripts_dir=perm, observed_at=NOW)["run.ever_used"] == unknown_unr
     monkeypatch.setattr(Path, "iterdir", real_iterdir)
+
+
+@pytest.mark.unhappy
+@pytest.mark.parametrize(
+    ("name", "args", "kind"),
+    [
+        ("run_command", 7, "shell"),
+        ("run_command", {"CommandLine": True}, "shell"),
+        ("read_file", {"Path": []}, "file-read"),
+    ],
+)
+def test_read_antigravity_cli_transcripts_records_tool_arguments_of_the_wrong_type(
+    tmp_path: Path, name: str, args: object, kind: str
+) -> None:
+    """Found by the bad-input harness (check 2): a shell or file call whose arguments were not a map, or whose
+    command or path was not text, was counted with no credential read from it and nothing missing. It is still
+    counted; what it used is an unreadable gap. A tool whose arguments name no credential is as before."""
+    calls = [{"name": name, "args": args}, {"name": "custom_tool", "args": "not-a-map"}]
+    line = {"type": "PLANNER_RESPONSE", "timestamp": "2026-12-02T10:00:00Z", "tool_calls": calls}
+    _write_jsonl(tmp_path / "brain" / "conv-1" / ".system_generated" / "logs" / "transcript.jsonl", [line])
+    answers = read_antigravity_cli_transcripts(transcripts_dir=tmp_path / "brain", observed_at=NOW)
+    assert answers["activity.tool_uses"]["value"] == {kind: 1, "other": 1}
+    assert answers["credentials.used"]["missing"] == ["unreadable"]
+
+
+@pytest.mark.unhappy
+def test_read_antigravity_cli_transcripts_keeps_what_was_read_beside_an_argument_it_could_not_read(
+    tmp_path: Path,
+) -> None:
+    """A call with a readable command and a path that is not text keeps the credential its command shows, and the
+    unread path is an unreadable gap (review of the first fix, which dropped what had been read)."""
+    args = {"CommandLine": "aws s3 ls", "Path": 7}
+    line = {"type": "PLANNER_RESPONSE", "timestamp": "2026-12-02T10:00:00Z"}
+    line["tool_calls"] = [
+        {"name": "run_command", "args": args},
+        {"name": "read_file", "args": {"Path": "~/.ssh/k", "TargetFile": 7}},
+    ]
+    _write_jsonl(tmp_path / "brain" / "conv-1" / ".system_generated" / "logs" / "transcript.jsonl", [line])
+    used = read_antigravity_cli_transcripts(transcripts_dir=tmp_path / "brain", observed_at=NOW)["credentials.used"]
+    assert sorted(entry["kind"] for entry in used["value"]) == ["aws-long-lived-key", "ssh-private-key"]
+    assert used["coverage"] == "partial" and used["missing"] == ["unreadable"]

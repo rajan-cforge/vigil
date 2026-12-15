@@ -227,11 +227,21 @@ _PATH_CRED_KINDS = {
     "keychains": "other",
 }
 _ToolHit = tuple[bytes | None, str, tuple[tuple[str, str, str], ...]]
+_UNREAD_ARGS = "\x00unread:"
+"""Starts the path marker of a tool call whose arguments are not a map, or hold a command or path that is not text;
+the marker that was read, if any, follows it. No key of _PATH_CRED_KINDS starts so."""
+_UNREAD_CREDENTIAL = ("", "", "")
+"""Stands among a tool use's credentials for a part of its arguments that could not be read: the transcript core
+turns it into an unreadable gap and counts no credential for it."""
 
 
 def _tool_credentials(kind: str, programs: tuple[str, ...], marker: str | None) -> tuple[tuple[str, str, str], ...]:
     """The (credential kind, how, strength) a tool use gives: one per declared shell program, or the file tool's
-    credential location. Every transcript reader shares it."""
+    credential location; and, for a shell or file tool with an argument that could not be read, the unread mark
+    beside whatever was read. Every transcript reader shares it."""
+    if marker is not None and marker.startswith(_UNREAD_ARGS):
+        read = _tool_credentials(kind, programs, marker.removeprefix(_UNREAD_ARGS) or None)
+        return (*read, _UNREAD_CREDENTIAL) if kind == "shell" or kind in _FILE_TOOL_KINDS else read
     if kind == "shell":
         return tuple((_SHELL_CRED_KINDS[program], "default-use", "likely") for program in programs)
     if kind in _FILE_TOOL_KINDS and marker is not None:
@@ -249,12 +259,13 @@ def _scan_args(stream: JsonStream) -> tuple[tuple[str, ...], str | None]:
     its path names; the command text itself is never kept. Shared by the Antigravity CLI and OpenClaw readers."""
     if stream.ws() != 123:
         stream.skip_value(3)
-        return ((), None)
+        return ((), _UNREAD_ARGS)
     cmd_progs: tuple[str, ...] = ()
     path_marker: str | None = None
+    unread = False
 
     def on_arg(k: str | object, _ln: int) -> None:
-        nonlocal cmd_progs, path_marker
+        nonlocal cmd_progs, path_marker, unread
         if k in _ARG_CMD_KEYS and stream.ws() == 34:
             cmd_progs = stream.match_command_programs(_SHELL_CRED_KINDS)
         elif k in _ARG_PATH_KEYS and stream.ws() == 34:
@@ -262,10 +273,11 @@ def _scan_args(stream: JsonStream) -> tuple[tuple[str, ...], str | None]:
             if hit is not None:
                 path_marker = hit
         else:
+            unread = unread or isinstance(k, str)  # A command or path that is not text.
             stream.skip_value(4)
 
     stream.scan_object(_ARG_KEYS, on_arg)
-    return (cmd_progs, path_marker)
+    return (cmd_progs, f"{_UNREAD_ARGS}{path_marker or ''}" if unread else path_marker)
 
 
 def _safe_dir_entries(folder: Path, missing: set[str]) -> tuple[list[tuple[Path, os.stat_result]] | None, bool]:
@@ -302,8 +314,11 @@ def _collect_jsonl_in_dir(entries: list[tuple[Path, os.stat_result]], out: list[
     for entry, st in entries:
         if stat.S_ISLNK(st.st_mode):
             missing.add("not-looked-at")
-        elif not stat.S_ISDIR(st.st_mode) and entry.name.endswith(".jsonl"):
-            out.append(entry)
+        elif entry.name.endswith(".jsonl"):
+            if stat.S_ISDIR(st.st_mode):
+                missing.add("unreadable")  # A folder where a transcript belongs: its session cannot be read.
+            else:
+                out.append(entry)
 
 
 _EARLIEST_MS = 978_307_200_000
@@ -421,6 +436,9 @@ def _read_transcript_activity(
                         seen_tool_ids.add(tid)
                     tool_uses[kind] += 1
                     for cred in creds:
+                        if cred == _UNREAD_CREDENTIAL:
+                            missing.add("unreadable")
+                            continue
                         cred_counts[cred] += 1
                         prev = cred_bounds.get(cred)
                         cred_bounds[cred] = (

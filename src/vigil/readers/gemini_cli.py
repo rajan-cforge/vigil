@@ -32,7 +32,7 @@ _HOOKS = {
     "BeforeTool": "before-tool-use",
     "AfterTool": "after-tool-use",
     "PreCompress": "before-compaction",
-    "Notification": "notification",
+    "Notification": "notify",
 }
 _TOOL_KINDS = {
     "run_shell_command": "shell",

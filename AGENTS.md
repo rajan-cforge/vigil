@@ -125,7 +125,7 @@ in the report as a request.
   `vigil.record`, to `vigil.runstate`, and to each module under `vigil.readers`. Agents do
   not run it per branch (owner, 2026-12-04). The reviewer runs it after each merge batch; a
   module below 80% gets a follow-up branch from its owner, and every module meets 80%
-  before a release.
+  before the second release. It is not a condition of the first release (owner, 2026-12-15).
 - Tests never touch the real home directory, real settings, real processes' command lines
   or the network. Machine state comes in as fixtures.
 - Report pass and fail counts as your own run, and say whether anyone reran them.

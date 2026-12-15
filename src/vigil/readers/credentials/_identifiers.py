@@ -145,7 +145,8 @@ def _npm(source: str) -> _Selection:
     if parser.sections() != ["npm"] or parser.defaults():
         return [], True
     scopes: dict[str, dict[str, str]] = {}
-    for key, value in parser["npm"].items():
+    # The section view looks each key up again, and a failed lookup inside it raises an error that names the key.
+    for key, value in parser.items("npm", raw=True):
         match = _NPM_SETTING.fullmatch(key)
         if match:
             scope, field = match.groups()

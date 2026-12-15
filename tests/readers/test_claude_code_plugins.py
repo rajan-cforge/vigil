@@ -599,3 +599,25 @@ def test_read_claude_code_plugins_answer_validates_args_and_records_gaps(
     ans = _readers.product_answers(agent, {"now": 0}, roots, readers)
     assert ans["connections.plugins"] == {"value": None, "strength": "unknown", "reason": "unreadable"}
     assert readers["agent-settings"] == {"state": "failed", "reason": "unreadable"}
+
+
+@pytest.mark.unhappy
+def test_read_claude_code_plugins_files_with_a_key_of_the_wrong_type_are_unreadable(tmp_path: Path) -> None:
+    """Found by the bad-input harness (check 2): a plugin's hooks file whose `hooks` was not a map, or an event or a
+    declared server that was not of its type, was passed over, and the counts stayed exact with nothing missing."""
+    from vigil.readers._json_stream import read_json_file
+    from vigil.readers.claude_code_plugins import _HOOK_EVENTS, _parse_plugin_hooks, parse_mcp_stream
+
+    event = next(iter(_HOOK_EVENTS))
+    target = tmp_path / "file.json"
+    for text in ('{"hooks": true}', '{"hooks": []}', json.dumps({event: 7})):
+        target.write_text(text, encoding="utf-8")
+        assert read_json_file(target, _parse_plugin_hooks) == ("unreadable", None), text
+
+    def servers(stream: object) -> list:
+        return parse_mcp_stream(stream, allow_flat=True, declared=("fixture-server",))
+
+    target.write_text('{"fixture-server": 7}', encoding="utf-8")
+    assert read_json_file(target, servers) == ("unreadable", None)
+    target.write_text('{"another-key": 7, "fixture-server": {"command": "invented"}}', encoding="utf-8")
+    assert read_json_file(target, servers)[0] == "ok"

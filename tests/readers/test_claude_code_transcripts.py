@@ -322,7 +322,10 @@ def test_read_claude_code_transcripts_counts_all_shell_programs_and_file_credent
         ],
         "strength": "likely",
         "basis": ["transcript"],
-        "coverage": "complete",
+        # Changed 2026-12-15 (check 2): the Bash use s11 has an input that is not a map, so what it used is not
+        # known. It is counted as before; the answer is partial with an unreadable gap, no longer complete.
+        "coverage": "partial",
+        "missing": ["unreadable"],
         "window_days": 7,
     }
 
@@ -703,3 +706,33 @@ def test_read_claude_code_transcripts_handles_symlinks_fifo_oversize_permissions
     no_ts_res = read_claude_code_transcripts(transcripts_dir=no_ts, observed_at=NOW)
     assert no_ts_res["run.ever_used"] == {"value": "yes", "strength": "exact", "basis": ["transcript"]}
     assert no_ts_res["run.last_active_at"] == unknown_unr
+
+
+@pytest.mark.unhappy
+def test_read_claude_code_transcripts_records_a_folder_in_place_of_a_transcript(tmp_path: Path) -> None:
+    """Found by the bad-input harness (check 2): a folder where a transcript file belongs was passed over without a
+    word, so the answers stayed known and complete as if the session had never been."""
+    project = tmp_path / "projects" / "-work-fixture"
+    (project / "session-a.jsonl").mkdir(parents=True)
+    (project / "session-b").mkdir()
+    answers = read_claude_code_transcripts(transcripts_dir=tmp_path / "projects", observed_at=NOW)
+    assert answers["activity.tool_uses"]["strength"] == "unknown"
+    assert answers["activity.tool_uses"]["reason"] == "unreadable"
+    assert answers["run.ever_used"] == {"value": None, "strength": "unknown", "reason": "unreadable"}
+
+
+@pytest.mark.unhappy
+def test_read_claude_code_transcripts_records_a_shell_tool_input_that_is_not_a_map(tmp_path: Path) -> None:
+    """Found by the bad-input harness (check 2): a shell tool use whose input was not a map was counted with no
+    credential read from it and nothing missing. It is still counted; what it used is an unreadable gap."""
+    good = {"type": "tool_use", "id": "t1", "name": "Bash", "input": {"command": "ls"}}
+    bad = {"type": "tool_use", "id": "t2", "name": "Bash", "input": 7}
+    lines = [
+        {"type": "assistant", "timestamp": "2026-12-03T10:00:00.000Z", "message": {"content": [block]}}
+        for block in (good, bad)
+    ]
+    _write_jsonl(tmp_path / "projects" / "-work-fixture" / "session.jsonl", lines)
+    answers = read_claude_code_transcripts(transcripts_dir=tmp_path / "projects", observed_at=NOW)
+    assert answers["activity.tool_uses"]["value"] == {"shell": 2}
+    assert answers["credentials.used"]["coverage"] == "partial"
+    assert answers["credentials.used"]["missing"] == ["unreadable"]
