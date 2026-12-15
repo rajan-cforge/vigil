@@ -156,7 +156,7 @@ class Raised:
 
     def _add(self, error: BaseException, code: object) -> None:
         try:
-            text = f"{type(error).__name__}: {error} {error.args!r}"
+            text = f"{type(error).__name__}: {error}"
             if isinstance(error, OSError):
                 for name in (error.filename, error.filename2):
                     if name is not None:
@@ -319,8 +319,21 @@ def gap_problems(seed: dict[str, object], hostile: dict[str, object], absent: di
     """Check 2: each hostile answer equals the seed's, or is unknown with a reason, or is partial; in the
     vanishing-file run it may also be the answer the record format gives when the file is absent."""
     problems = []
+    absence = hostile.get("scan.not_installed")
+    absence = absence if isinstance(absence, dict) else {}
+    settled = absence.get("value") if isinstance(absence.get("value"), list) else []
+    open_gap = absence.get("strength") == "unknown" or absence.get("coverage") == "partial"
+    lines = {path.split(".", 1)[0] for path in hostile}
     for path in sorted(seed.keys() | hostile.keys()):
         answer = hostile.get(path)
+        uid = path.split(".", 1)[0]
+        if uid not in lines:
+            # Discovery could not settle the install, so the product has no line: that is recorded only when the
+            # scan record's not_installed answer is unknown or partial and does not list the product as absent.
+            if not open_gap or uid in settled:
+                problems.append(f"{uid}: the line is gone and not_installed does not record the gap")
+                lines.add(uid)
+            continue
         if answer == seed.get(path) or (absent is not None and path in absent and answer == absent[path]):
             continue
         if absent is not None and path not in absent and answer is None:

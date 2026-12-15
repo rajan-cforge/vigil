@@ -17,7 +17,7 @@ from pathlib import Path
 
 from tests.robustness import harness
 from tests.robustness.home import SeedHome, build_seed_home
-from tests.robustness.variants import kind_of, restore, variants
+from tests.robustness.variants import VALID, kind_of, restore, variants
 from vigil.discovery import _BUNDLE_PLIST_LIMIT
 from vigil.discovery._launchd import _PLIST_MAX_BYTES
 from vigil.discovery._manifest import _MAX_BYTES as MANIFEST_BYTES
@@ -26,6 +26,8 @@ from vigil.readers._json_stream import MAX_FILE_BYTES, MAX_TRANSCRIPT_BYTES
 from vigil.readers._sqlite import MAX_SQLITE_BYTES
 
 Allowed = tuple[tuple[re.Pattern[str], re.Pattern[str]], ...]
+_SAMPLE = int(os.environ.get("VIGIL_HARNESS_SAMPLE", "1"))
+"""For triage only: run every n-th variant. The default runs them all, and the coverage test fails on a sample."""
 _SMALL_READERS = {"vigil.readers.credentials.identifiers", "vigil.readers.gemini_cli", "vigil.readers.cursor_cli"}
 _SMALL_READERS |= {"vigil.readers.openclaw"}
 _TRANSCRIPT_READERS = {"vigil.readers.claude_code_transcripts", "vigil.readers.codex"}
@@ -135,7 +137,7 @@ def _shard(base: Path, shard: int, shards: int, allowed: Allowed) -> dict[str, o
     result: dict[str, object] = {"plan": len(plan), "check1": [], "check2": [], "leaks": [], "ran": 0}
     absent: dict[Path, dict[str, object]] = {}
     for index, (path, _name, change) in enumerate(plan):
-        if index % shards != shard:
+        if index % shards != shard or index % _SAMPLE:
             continue
         data, info = path.read_bytes(), path.lstat()
         try:
@@ -151,7 +153,7 @@ def _shard(base: Path, shard: int, shards: int, allowed: Allowed) -> dict[str, o
             restore(path, data, info)
         result["ran"] += 1
         result["check1"] += [(index, problem) for problem in harness.validator_problems(run)]
-        if run.error is None and run.lines:
+        if run.error is None and run.lines and not _name.endswith(VALID):
             gaps = harness.gap_problems(seed_answers, harness.answers(run.lines), absent.get(path))
             result["check2"] += [(index, problem) for problem in gaps]
         result["leaks"] += [(index, problem) for problem in leak_problems(run, seed, allowed)]

@@ -27,6 +27,10 @@ SIX_TYPES: tuple[tuple[str, object], ...] = (
 )
 DEEP = 10_000
 KEY_DEPTH = 3
+VALID = " (still valid content)"
+"""Marks a variant that leaves the file well formed with another meaning: a list replaced by an empty list, a map
+by an empty map, a text by another text, an empty line-based file. Checks 1 and 3 hold for it as for any other; check
+2 cannot, because a different known answer is the right answer for different valid content."""
 LONG_LINE = 1024 * 1024 + 1
 """No reader documents a per-line limit (each bounds the whole file), so the long line is one over 1 MiB."""
 
@@ -86,6 +90,17 @@ def _replaced(node: object, keys: tuple[str, ...], value: object) -> object:
     copy = dict(node)
     copy[keys[0]] = value if len(keys) == 1 else _replaced(node[keys[0]], keys[1:], value)
     return copy
+
+
+def _same_type(node: object, keys: tuple[str, ...], value: object) -> bool:
+    """Whether the seed holds a value of the replacement's own type at the key path, in every place it occurs."""
+    if isinstance(node, list):
+        found = [_same_type(item, keys, value) for item in node if isinstance(item, list | dict)]
+        return bool(found) and all(found)
+    if not isinstance(node, dict) or keys[0] not in node:
+        return True
+    held = node[keys[0]]
+    return type(held) is type(value) if len(keys) == 1 else _same_type(held, keys[1:], value)
 
 
 def _key_paths(node: object, depth: int = KEY_DEPTH) -> Iterator[tuple[str, ...]]:
@@ -189,7 +204,7 @@ def _sqlite(path: Path, data: bytes) -> Iterator[tuple[str, Callable[[], None]]]
 
         return change
 
-    odd = ("text", b"\x00blob", 1.5, -1, 10**30 // 7, None)
+    odd = ("text", b"\x00blob", 1.5, -1, 2**62, None)
     wrong: list[tuple[str, tuple]] = []
     for table, names in columns.items():
         wrong.append((f"CREATE TABLE [{table}] ({', '.join(f'[{n}]' for n in names)})", ()))
@@ -210,9 +225,10 @@ def _sqlite(path: Path, data: bytes) -> Iterator[tuple[str, Callable[[], None]]]
 def variants(path: Path, data: bytes, limit: int, outside: Path) -> list[tuple[str, Change]]:
     """Every hostile variant of one opened file (the catalogue of the mission brief, item 3)."""
     kind = kind_of(path, data)
+    blank = VALID if kind in ("jsonl", "toml", "text") else ""
     found: list[tuple[str, Change]] = [
-        ("empty file", _write(path, b"")),
-        ("whitespace only", _write(path, b" \n\t \r\n")),
+        ("empty file" + blank, _write(path, b"")),
+        ("whitespace only" + blank, _write(path, b" \n\t \r\n")),
         ("invalid UTF-8", _write(path, b"\xff\xfe\xc3\x28" + data[: len(data) // 3] + b"\xed\xa0\x80")),
         ("NUL and binary bytes", _write(path, bytes(range(256)) * 4 + b"\x00" * 64)),
         ("seed content cut in half", _write(path, data[: len(data) // 2])),
@@ -220,7 +236,9 @@ def variants(path: Path, data: bytes, limit: int, outside: Path) -> list[tuple[s
     ]
     if kind != "sqlite":
         found += [(f"nesting {DEEP} deep ({name})", _write(path, text)) for name, text in _deep(kind, data)]
-        found += [(f"root replaced by {name}", _write(path, text)) for name, text in _roots(kind)]
+        for name, text in _roots(kind):
+            same = name == "map" and kind in ("json", "jsonl", "plist")
+            found.append((f"root replaced by {name}" + (VALID if same else ""), _write(path, text)))
     parsed = _parsed(kind, data)
     if parsed is not None:
         document, dump = parsed
@@ -229,6 +247,8 @@ def variants(path: Path, data: bytes, limit: int, outside: Path) -> list[tuple[s
                 if kind == "plist" and value is None:
                     continue  # A property list has no null.
                 label = f"key {'.'.join(keys)} replaced by {name}"
+                if _same_type(document, keys, value):
+                    label += VALID
                 found.append((label, _write(path, dump(_replaced(document, keys, value)))))
 
     def directory() -> None:
