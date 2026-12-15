@@ -766,3 +766,21 @@ def test_read_jsonl_file_recovering_and_skip_to_newline_pass_a_line_that_fails_a
     assert stream.position == start == 2
     stream.skip_to_newline(start)  # Nothing of this record was read: its line is skipped.
     assert stream.position == 4
+
+
+@pytest.mark.happy
+def test_json_stream_position_counts_the_bytes_read() -> None:
+    stream = JsonStream(io.BytesIO(b'  {"a": 1}\n'))
+    assert stream.position == 0
+    stream.ws()
+    assert stream.position == 2
+    stream.scan_object((), lambda _key, _line: stream.skip_value(1))
+    assert stream.position == 10
+
+
+@pytest.mark.unhappy
+def test_json_stream_position_stops_where_a_bad_record_failed() -> None:
+    stream = JsonStream(io.BytesIO(b"7\n"))
+    with pytest.raises(BadJson):
+        stream.scan_object((), lambda _key, _line: stream.skip_value(1))
+    assert stream.position == 0  # The record failed at its first byte: nothing of it was read.
