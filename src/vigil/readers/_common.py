@@ -302,8 +302,11 @@ def _collect_jsonl_in_dir(entries: list[tuple[Path, os.stat_result]], out: list[
     for entry, st in entries:
         if stat.S_ISLNK(st.st_mode):
             missing.add("not-looked-at")
-        elif not stat.S_ISDIR(st.st_mode) and entry.name.endswith(".jsonl"):
-            out.append(entry)
+        elif entry.name.endswith(".jsonl"):
+            if stat.S_ISDIR(st.st_mode):
+                missing.add("unreadable")  # A folder where a transcript belongs: its session cannot be read.
+            else:
+                out.append(entry)
 
 
 _EARLIEST_MS = 978_307_200_000
