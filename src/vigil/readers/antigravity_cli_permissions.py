@@ -25,13 +25,12 @@ from vigil.readers._rule_stream import (
     classify_shell_rule_stream,
 )
 from vigil.readers.rules import compute_widest_configured
-from vigil.record.vocab import VOCABULARIES
 
 SETTINGS_RELPATH = Path(".gemini/antigravity-cli/settings.json")
 _AGENT_MODES = {"": "manual", "auto": "auto", "default": "manual", "accept-edits": "accept-edits", "plan": "plan"}
 _TOOL_PERMS = ("request-review", "proceed-in-sandbox", "strict", "always-proceed")
 _ACTIONS = ("command", "unsandboxed", "read_file", "write_file", "mcp")
-_WIDEST_ORDER = VOCABULARIES["widest_configured"]
+_NON_WORKSPACE_GROUP = "file-rule-on-home-or-credential-location"
 _UNRESTRICTED_TARGETS = ("*", "**", ":*", "regex:.*", "regex:.+")
 
 
@@ -238,6 +237,10 @@ def read_antigravity_cli_permissions(
     else:
         agent_mode, tool_perm, sandbox_explicit, non_ws, trusted_count, proxy_cred, perms = parsed
         allow_n, ask_n, deny_n, groups = perms
+        if non_ws:
+            # Owner, 2026-12-15: the setting opens files outside the workspace, so it is counted as one entry of
+            # the file-rule group. widest_configured then follows from the counts, as the validator requires.
+            groups = {**groups, _NON_WORKSPACE_GROUP: groups.get(_NON_WORKSPACE_GROUP, 0) + 1}
         if tool_perm == "always-proceed":
             default_mode = "bypass"
         elif tool_perm == "strict":
@@ -283,10 +286,6 @@ def read_antigravity_cli_permissions(
         coverage="partial",
         missing=("undocumented-by-vendor",),
     )
-    if non_ws:
-        floor = "file-rule-on-home-or-credential-location"
-        if _WIDEST_ORDER.index(str(widest["value"])) > _WIDEST_ORDER.index(floor):
-            widest["value"] = floor
 
     in_settings = [{"kind": "password-like-in-settings", "count": 1, "scope": "user"}] if proxy_cred else []
     answers = {

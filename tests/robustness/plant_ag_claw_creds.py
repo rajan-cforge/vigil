@@ -221,7 +221,7 @@ def _plant_antigravity(home: Path, project: Path, now: int, canary: _Name, secre
             "agentMode": "auto",
             "toolPermission": "request-review",
             "enableTerminalSandbox": True,
-            "allowNonWorkspaceAccess": False,
+            "allowNonWorkspaceAccess": True,
             "trustedWorkspaces": [str(project), f"/{canary('ag-trusted-workspace')}"],
             "sandboxProxy": {
                 "host": f"{canary('ag-proxy-host')}.example",
