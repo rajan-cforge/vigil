@@ -30,6 +30,7 @@ from vigil.scan import write_scan
 
 SURFACES = ("record", "report", "logs", "stdout", "stderr", "exceptions")
 CANARY = re.compile(r"zq[cs][0-9]{4}")
+_REAL_OPEN = builtins.open
 _MONITORING = getattr(sys, "monitoring", None)
 RUN_SECONDS = 20
 """A whole scan of the seed home takes a fraction of a second; one that has not returned by now never will."""
@@ -112,6 +113,9 @@ class Opens:
     """Paths listed or probed without being opened (os.scandir, os.listdir, Path.iterdir, os.lstat, os.stat and the
     Path forms), with the public modules on the stack; a path the scan probed and then handed to a public reader
     function is credited to that reader's module too."""
+    contents: dict[bytes, set[str]] | None = None
+    """When set (the observing run), the bytes of each opened file: a reader function handed an opened file's whole
+    content, as text or bytes or an in-memory stream, is credited with that file, for it reads the file all the same."""
     _undo: list[tuple[object, str, object]] = field(default_factory=list)
 
     def _notice(self, path: object, dir_fd: int | None = None) -> None:
@@ -119,6 +123,9 @@ class Opens:
         if text is None or not text.startswith(self.root + os.sep):
             return
         if os.path.isfile(text) and not os.path.islink(text):
+            if self.contents is not None and text not in self.seen:
+                with contextlib.suppress(OSError), _REAL_OPEN(text, "rb") as source:
+                    self.contents.setdefault(source.read(), set()).add(text)
             self.seen.setdefault(text, set()).update(public_modules())
         if self.fault is not None and not self.fault.on_probe and text == self.fault.path:
             self.fault.strike()
@@ -138,6 +145,11 @@ class Opens:
             if text in self.probed:
                 self.probed[text].add(module)
             if text in self.seen:
+                self.seen[text].add(module)
+        elif isinstance(value, io.BytesIO | bytes | str) and self.contents is not None:
+            data = value.getvalue() if isinstance(value, io.BytesIO) else value
+            data = data.encode("utf-8", "surrogatepass") if isinstance(data, str) else data
+            for text in self.contents.get(data, ()) if len(data) >= 16 else ():
                 self.seen[text].add(module)
         elif isinstance(value, io.IOBase):
             with contextlib.suppress(OSError, ValueError):
@@ -301,11 +313,12 @@ def run_scan(
     omit: tuple[str, ...] = (),
     fault: Fault | None = None,
     exceptions: bool = EXCEPTIONS_IN_EVERY_RUN,
+    observe: bool = False,
 ) -> Run:
     """Run write_scan and the machine report on the seed home; never raises: a raise is the run's `error`."""
     out_dir.mkdir(parents=True, exist_ok=True)
     logs, out, err, raised = _Logs(), io.StringIO(), io.StringIO(), Raised()
-    opens = Opens(str(seed.root), fault)
+    opens = Opens(str(seed.root), fault, contents={} if observe else None)
     error, record, report = None, "", ""
     earlier = signal.signal(signal.SIGALRM, _alarm)
     with _captured(logs, out, err), raised if exceptions else contextlib.nullcontext():
