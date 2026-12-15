@@ -603,9 +603,15 @@ class JsonStream:
         if byte != -1:
             raise BadJson
 
-    def skip_to_newline(self) -> None:
-        """Discard remaining bytes on the current line through LF or EOF."""
-        if self._last_byte == 10:
+    @property
+    def position(self) -> int:
+        """Return the count of bytes read so far."""
+        return self._bytes_read
+
+    def skip_to_newline(self, record_start: int | None = None) -> None:
+        """Discard remaining bytes on the current line through LF or EOF. A record that already read its line's LF
+        has nothing left to discard; one that failed at record_start, before reading a byte, still has its line."""
+        if self._last_byte == 10 and self._bytes_read != record_start:
             return
         while self._next() not in (10, -1):
             pass
@@ -667,13 +673,14 @@ def read_jsonl_file_recovering(
     def _run(stream: JsonStream) -> int:
         skipped = 0
         while stream.ws() != -1:
+            start = stream.position
             try:
                 on_record(stream)
                 stream.end_line()
             except _LimitExceeded:
                 raise
             except BadJson:
-                stream.skip_to_newline()
+                stream.skip_to_newline(start)
                 if not (ignore_trailing_eof and stream._last_byte == -1):  # noqa: SLF001
                     skipped += 1
         return skipped
