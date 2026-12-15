@@ -158,7 +158,7 @@ def _shard(base: Path, shard: int, shards: int, allowed: Allowed) -> dict[str, o
     _coverage_off()
     seed = build_seed_home(base / f"w{shard}")
     out = base / f"w{shard}-out"
-    first = harness.run_scan(seed, out)
+    first = harness.run_scan(seed, out, observe=True)
     seed_answers = harness.answers(first.lines)
     plan = _plan(seed, first)
     result: dict[str, object] = {"plan": len(plan), "check1": [], "check2": [], "leaks": [], "ran": []}
@@ -193,7 +193,7 @@ def _shard(base: Path, shard: int, shards: int, allowed: Allowed) -> dict[str, o
 def run_campaign(base: Path, allowed: Allowed) -> Campaign:
     """Observe the seed scan, then run every variant of every opened file across forked workers."""
     seed = build_seed_home(base / "seed")
-    first = harness.run_scan(seed, base / "seed-out", exceptions=True)
+    first = harness.run_scan(seed, base / "seed-out", exceptions=True, observe=True)
     relative = lambda path: os.path.relpath(path, seed.root)  # noqa: E731
     plan = [(relative(path), label) for path, label, _change, _undo in _plan(seed, first)]
     probed = {relative(path): modules for path, modules in first.probed.items()}
