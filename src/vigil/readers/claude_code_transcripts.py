@@ -68,9 +68,10 @@ def _scan_input(stream: JsonStream) -> tuple[tuple[str, ...], str | None]:
         return ((), _UNREAD_ARGS)
     cmd_progs: tuple[str, ...] = ()
     path_marker: str | None = None
+    unread = False
 
     def on_in(k: str | object, _ln: int) -> None:
-        nonlocal cmd_progs, path_marker
+        nonlocal cmd_progs, path_marker, unread
         if k == "command" and stream.ws() == 34:
             cmd_progs = stream.match_command_programs(_SHELL_CRED_KINDS)
         elif k in ("file_path", "path", "notebook_path") and stream.ws() == 34:
@@ -78,10 +79,11 @@ def _scan_input(stream: JsonStream) -> tuple[tuple[str, ...], str | None]:
             if hit is not None:
                 path_marker = hit
         else:
+            unread = unread or isinstance(k, str)  # A command or path that is not text, as in _scan_args.
             stream.skip_value(5)
 
     stream.scan_object(("command", "file_path", "path", "notebook_path"), on_in)
-    return (cmd_progs, path_marker)
+    return (cmd_progs, f"{_UNREAD_ARGS}{path_marker or ''}" if unread else path_marker)
 
 
 def _scan_block(stream: JsonStream) -> _ToolHit | None:
