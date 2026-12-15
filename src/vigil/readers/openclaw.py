@@ -3,11 +3,10 @@
 from __future__ import annotations
 
 import ipaddress
-import re
 from collections import Counter
 from pathlib import Path
 
-from vigil.readers._common import _SHELL_PROGRAMS, _load_json_object, _unknown
+from vigil.readers._common import _SHELL_PROGRAMS, _load_json_object, _release, _unknown
 from vigil.readers._rule_stream import classify_shell_rule_stream
 from vigil.readers.rules import compute_widest_configured
 
@@ -246,8 +245,7 @@ def _version_default(version: object, host: str | None) -> str | None:
     """Claims R17b: the documented policy when no layer sets one, by installed version and exec host; None when not
     sourced. A sandbox host defaults to deny; gateway, node and auto (the gateway unless a sandbox runtime is active,
     so never narrower) take the gateway's default."""
-    parts = re.match(r"(\d+)\.(\d+)\.(\d+)", version) if isinstance(version, str) else None
-    found = tuple(int(part) for part in parts.groups()) if parts else None
+    found = _release(version)
     sourced = found is not None and (found <= _LAST_ALLOWLIST_DEFAULT or found >= _FIRST_FULL_DEFAULT)
     if not sourced:
         return None

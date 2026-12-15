@@ -125,6 +125,12 @@ def _version(version: object) -> tuple[int, ...] | None:
     return tuple(int(part) for part in parts.groups()) if parts else None
 
 
+def _documented_bypass(agent_id: object, version: object) -> bool:
+    """Claims HL1: from 0.42.0 Sculptor's Claude Code harness approves every tool; nothing documents it earlier."""
+    found = _version(version)
+    return agent_id == "sculptor" and found is not None and found >= (0, 42, 0)
+
+
 def _project_modes_ignored(agent_id: object, version: object) -> bool:
     """Claims R6: from Claude Code v2.1.257, auto and bypassPermissions in project or local settings do not take
     effect; the entry is skipped and the next scope decides. Before that version, or with none known, they count."""
@@ -166,7 +172,18 @@ def install_widest_in_force(
     defaults) passes its starting_mode answer: it is every context's mode, and unknown when it is unknown, since it
     could be bypass. When that mode is bypass or auto, it decides even if the rule sets are unknown. The modes'
     dropped rules (claims R5) are Claude Code's; no row says another product drops any.
+
+    Sculptor's answer is its vendor's documentation (claims HL1), whatever its starting mode: its Pi harness is the
+    gap, and no value is wider.
     """
+    if _documented_bypass(agent_id, version):
+        return {
+            "value": "bypass-mode",
+            "strength": "likely",
+            "basis": ["vendor-documentation"],
+            "coverage": "partial",
+            "missing": ["not-looked-at", "undocumented-by-vendor"],
+        }
     mode_gaps: list[str] = []
     if starting_mode is not None:
         mode = starting_mode.get("value") if isinstance(starting_mode, dict) else None

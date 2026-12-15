@@ -50,7 +50,7 @@ from vigil.readers.grok_build_permissions import default_grok_build_permission_p
 from vigil.readers.openclaw import read_openclaw
 from vigil.readers.openclaw_transcripts import default_openclaw_agents_dir, read_openclaw_transcripts
 from vigil.readers.rules import compute_widest_configured
-from vigil.readers.sculptor import default_sculptor_tasks_dir, read_sculptor_tasks
+from vigil.readers.sculptor import default_sculptor_tasks_dir, read_sculptor_permissions, read_sculptor_tasks
 from vigil.record import install_widest_in_force
 from vigil.record.identifiers import identifier_problems
 from vigil.registry import KNOWN_AGENTS, Agent
@@ -119,6 +119,7 @@ _GEMINI_FIELDS += ("permissions.agent.rule_sets", "permissions.agent.sandbox", "
 _GEMINI_FIELDS += ("permissions.agent.widest_configured", "run.ever_used", "run.last_active_at")
 _GEMINI_FIELDS += ("permissions.agent.managed_settings",)
 _OAUTH_FILE = Path(".gemini/oauth_creds.json")
+_SCULPTOR_FIELDS = (_BYPASS, _STARTING, "permissions.agent.sandbox", "permissions.agent.widest_configured")
 _DESKTOP_FIELDS = ("connections.tool_servers", "credentials.in_settings", "permissions.agent.bypass_available")
 _DESKTOP_FIELDS += ("connections.remote_control", "connections.account_connectors", "permissions.agent.starting_mode")
 _DESKTOP_FIELDS += ("permissions.agent.browser_mode", "permissions.agent.network_domains", "connections.browser_tools")
@@ -746,8 +747,16 @@ def product_answers(agent: Agent, machine: Mapping, roots: Roots, readers: dict)
     if agent.id == "sculptor":
         tasks, gaps = _listing(default_sculptor_tasks_dir(home), ".json", home)
         named = lambda: read_sculptor_tasks(tasks, observed_at=observed, listing_gaps=gaps)  # noqa: E731
+        gaps_of = getattr(getattr(agent, "install", None), "versions_missing", ())
+        documented = lambda: read_sculptor_permissions(agent.version, version_gaps=gaps_of)  # noqa: E731
+        sculptor = _call(readers, "agent-settings", _SCULPTOR_FIELDS, documented)
+        # Claims HL1: bypass from its first documented version; before it, unknown for the starting mode's reason.
+        sculptor["permissions.agent.widest_in_force"] = install_widest_in_force(
+            sculptor[_STARTING], agent_id=agent.id, version=agent.version
+        )
         # Claims MD4: no managed-settings location is documented.
-        return {_MANAGED: _unknown("undocumented-by-vendor")} | _call(readers, "transcripts", _TIMED, named)
+        sculptor[_MANAGED] = _unknown("undocumented-by-vendor")
+        return sculptor | _call(readers, "transcripts", _TIMED, named)
     if agent.id == "claude-in-chrome":
         # Every Chromium browser discovery looks in for extensions; the reader reads modified times only (OBS-D21).
         browsers = [home / "Library/Application Support" / store for store in CHROMIUM_STORES]

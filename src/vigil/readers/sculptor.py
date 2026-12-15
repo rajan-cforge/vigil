@@ -3,6 +3,8 @@
 Each task is `~/.sculptor/logs/tasks/tsk_<ULID>.json`; a ULID's first ten characters are its creation time in
 milliseconds, in Crockford's base 32 (case-insensitive). No file is opened: a task file may not even parse (OBS-D22).
 The answers are likely, as a name dates a task's creation, not its every action. Tool uses are not read.
+
+Its permission answers come from the vendor's documentation by installed version (claims HL1); no file is read for them.
 """
 
 from __future__ import annotations
@@ -11,11 +13,15 @@ from collections.abc import Collection, Sequence
 from datetime import datetime
 from pathlib import Path
 
-from vigil.readers._common import _unknown, iso_from_epoch_ms, window_activity
+from vigil.readers._common import _release, _unknown, iso_from_epoch_ms, window_activity
 
 TASKS_RELPATH = Path(".sculptor/logs/tasks")
 _CROCKFORD = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
 _FIELDS = ("activity.active_days", "run.last_active_at", "run.ever_used")
+
+_FIRST_DOCUMENTED = (0, 42, 0)
+"""Claims HL1: the first version whose documentation says its Claude Code harness approves every tool."""
+_PERMISSIONS = ("bypass_available", "starting_mode", "sandbox", "widest_configured")
 
 
 def default_sculptor_tasks_dir(home: Path) -> Path:
@@ -63,3 +69,21 @@ def read_sculptor_tasks(
         "run.last_active_at": last_active,
         "run.ever_used": _answer("yes" if times else "no", set()),
     }
+
+
+def read_sculptor_permissions(version: object, *, version_gaps: Collection[str] = ()) -> dict[str, object]:
+    """Sculptor's permission answers for the installed version (claims HL1), with why discovery read no version."""
+    release = _release(version)
+    if release is None:
+        reason = "unreadable" if "unreadable" in version_gaps else "cannot-be-known-from-disk"
+        return {f"permissions.agent.{name}": _unknown(reason) for name in _PERMISSIONS}
+    answers: dict[str, object] = {
+        f"permissions.agent.{name}": _unknown("undocumented-by-vendor") for name in _PERMISSIONS
+    }
+    if release >= _FIRST_DOCUMENTED:
+        # Starting mode and sandbox stay undocumented: they depend on the harness, and the Pi harness's are not given.
+        documented = {"value": "yes", "strength": "likely", "basis": ["vendor-documentation"]}
+        answers["permissions.agent.bypass_available"] = documented
+        # HL1 rules bypass-mode here, but the record format's widest_configured holds rule groups, never a mode.
+        answers["permissions.agent.widest_configured"] = _unknown("no-reader")
+    return answers
