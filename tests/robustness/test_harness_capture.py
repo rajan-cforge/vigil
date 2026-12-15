@@ -2,11 +2,26 @@
 
 from __future__ import annotations
 
+import contextlib
 import sys
+from collections.abc import Iterator
 
 import pytest
 
 from tests.robustness import harness
+
+
+@contextlib.contextmanager
+def _no_other_tracer() -> Iterator[None]:
+    """On 3.11 the capture is a trace function, and a coverage tracer that is already running puts itself back in
+    its place at the first call, so the capture sees nothing under `coverage run`. These tests check the capture
+    itself, so they pause any tracer while they run."""
+    previous = sys.gettrace()
+    sys.settrace(None)
+    try:
+        yield
+    finally:
+        sys.settrace(previous)
 
 
 def _raise_and_catch() -> None:
@@ -25,7 +40,7 @@ def _open_missing() -> None:
 
 @pytest.mark.happy
 def test_raised_records_each_exception_text_with_the_function_that_raised_it() -> None:
-    with harness.Raised() as raised:
+    with _no_other_tracer(), harness.Raised() as raised:
         _raise_and_catch()
         _raise_and_catch()
     assert ("ValueError: fixture text", "test_harness_capture.py:_raise_and_catch") in raised.texts
@@ -33,7 +48,7 @@ def test_raised_records_each_exception_text_with_the_function_that_raised_it() -
 
 @pytest.mark.unhappy
 def test_raised_takes_an_operating_system_errors_path_out_of_its_text() -> None:
-    with harness.Raised() as raised:
+    with _no_other_tracer(), harness.Raised() as raised:
         _open_missing()
     texts = {text for text, _where in raised.texts if text.startswith("FileNotFoundError")}
     assert texts and not any("fixture-file" in text for text in texts)
