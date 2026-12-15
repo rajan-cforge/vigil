@@ -269,3 +269,18 @@ def test_read_openclaw_transcripts_records_an_entry_whose_type_is_not_text(tmp_p
     answers = read_openclaw_transcripts(agents_dir=tmp_path / "agents", observed_at=NOW)
     assert answers["activity.tool_uses"]["value"] == {"shell": 1}
     assert answers["activity.tool_uses"]["missing"] == ["unreadable"]
+
+
+@pytest.mark.unhappy
+@pytest.mark.parametrize("arguments", [7, {"command": 7}])
+def test_read_openclaw_transcripts_records_shell_arguments_of_the_wrong_type(tmp_path: Path, arguments: object) -> None:
+    """Found by the bad-input harness (check 2): a shell call whose arguments were not a map, or whose command was
+    not text, was counted with no credential read from it and nothing missing. It is still counted; what it used is
+    an unreadable gap."""
+    good = _message("2026-12-09T08:00:01.000Z", "assistant", [_call("c1", "exec", {"command": "ls"})])
+    bad = _message("2026-12-09T08:00:02.000Z", "assistant", [_call("c2", "exec", {"command": "ls"})])
+    bad["message"]["content"][0]["arguments"] = arguments
+    _write(tmp_path / "agents" / "main" / "sessions" / "s1.jsonl", [good, bad])
+    answers = read_openclaw_transcripts(agents_dir=tmp_path / "agents", observed_at=NOW)
+    assert answers["activity.tool_uses"]["value"] == {"shell": 2}
+    assert answers["credentials.used"]["missing"] == ["unreadable"]
