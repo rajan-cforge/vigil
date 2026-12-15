@@ -16,7 +16,7 @@ from tests.robustness.home import SeedHome, build_seed_home
 _MANIFEST: dict[str, object] = {}
 
 
-@pytest.fixture(scope="session", autouse=True)
+@pytest.fixture(scope="package", autouse=True)
 def _no_real_machine() -> Iterator[None]:
     """Snapshots come from the seed home's mapping; the real process and socket tables fail the run if reached."""
     from vigil import runstate
