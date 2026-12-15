@@ -402,3 +402,24 @@ def test_read_antigravity_cli_permissions_scan_wiring_records_reader_failure(
     in_settings = ans["credentials.in_settings"]
     assert in_settings["coverage"] == "partial" and "unreadable" in in_settings["missing"]
     assert readers["agent-settings"] == {"state": "failed", "reason": "unreadable"}
+
+
+@pytest.mark.unhappy
+def test_read_antigravity_cli_permissions_counts_non_workspace_access_as_a_file_rule_group(tmp_path: Path) -> None:
+    """Found by the bad-input harness; owner's ruling of 2026-12-15. With allowNonWorkspaceAccess true the reader
+    lifted widest_configured to the file-rule group while no rule set counted that group, so the validator refused
+    the whole line. The setting is counted in the user rule set's groups, and the roll-up follows from the count."""
+    settings = tmp_path / "settings.json"
+    settings.write_text(
+        json.dumps({"allowNonWorkspaceAccess": True, "permissions": {"allow": ["command(git status)"]}}), "utf-8"
+    )
+    result = read_antigravity_cli_permissions(settings_path=settings)
+    rule_set = result["permissions.agent.rule_sets"]["value"][0]
+    assert rule_set["allow"] == 1
+    assert rule_set["groups"]["file-rule-on-home-or-credential-location"] == 1
+    assert result["permissions.agent.widest_configured"]["value"] == "file-rule-on-home-or-credential-location"
+    line = {"permissions": {"agent": {"rule_sets": result["permissions.agent.rule_sets"]}}}
+    line["permissions"]["agent"]["widest_configured"] = result["permissions.agent.widest_configured"]
+    from vigil.record.rollup import rollup_problems
+
+    assert [p for p in rollup_problems(line) if "widest_configured" in p] == []
