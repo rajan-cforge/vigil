@@ -739,3 +739,30 @@ def test_JsonStream_read_int_reads_a_fraction_an_exponent_or_too_many_digits_as_
 def test_JsonStream_read_int_refuses_what_is_not_a_json_number(raw: bytes) -> None:
     with pytest.raises(BadJson):
         JsonStream(io.BytesIO(raw)).read_int()
+
+
+@pytest.mark.unhappy
+def test_read_jsonl_file_recovering_and_skip_to_newline_pass_a_line_that_fails_at_its_first_byte(
+    tmp_path: Path,
+) -> None:
+    """Found by the bad-input harness: a record that failed before any of its bytes was read, on a line after
+    another line, was never skipped, so the reader met it again for ever and the scan did not return."""
+    log = tmp_path / "scalars.jsonl"
+    log.write_bytes(b'1\n2\n{"id": "ok"}\n\x00\x01\n-3\n')
+    calls: list[int] = []
+
+    def on_rec(stream: JsonStream) -> None:
+        calls.append(stream.line)
+        if len(calls) > 50:
+            raise RuntimeError("the reader is not moving past a bad line")
+        stream.scan_object(("id",), lambda _key, _line: stream.skip_value(1))
+
+    assert read_jsonl_file_recovering(log, on_rec) == ("ok", 4)
+    assert calls == [1, 2, 3, 4, 5]
+    stream = JsonStream(io.BytesIO(b"a\nb\nc\n"))
+    stream.skip_to_newline()
+    start = stream.position
+    stream.skip_to_newline()  # A newline was the last byte read and no start is given: nothing more is skipped.
+    assert stream.position == start == 2
+    stream.skip_to_newline(start)  # Nothing of this record was read: its line is skipped.
+    assert stream.position == 4

@@ -1624,3 +1624,25 @@ def test_read_codex_project_rule_names_follow_record_disclosure(tmp_path):
     assert scan["item_refused"] == []
     assert item["permissions"]["agent"]["rule_sets"]["value"][0]["project"] == "[omitted]"
     assert "example-project" not in repr(item)
+
+
+@pytest.mark.unhappy
+def test_read_codex_session_passes_a_line_that_fails_at_its_first_byte(tmp_path, monkeypatch):
+    """Found by the bad-input harness: a session line that is a bare number failed before any byte was read and was
+    never skipped, so the session reader looped on it for ever and the scan did not return."""
+    from vigil.readers.codex import _sessions
+
+    session = tmp_path / "rollout-fixture.jsonl"
+    session.write_bytes(b"1\n2\n\x00\x01\n-3\n")
+    calls = []
+    real = _sessions._record
+
+    def counted(stream, row):
+        calls.append(stream.line)
+        if len(calls) > 50:
+            raise RuntimeError("the session reader is not moving past a bad line")
+        return real(stream, row)
+
+    monkeypatch.setattr(_sessions, "_record", counted)
+    evidence = _sessions._read(session, "codex-cli")
+    assert calls == [1, 2, 3, 4] and evidence.gaps == {"unreadable"} and not evidence.used
