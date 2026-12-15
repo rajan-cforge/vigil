@@ -703,3 +703,16 @@ def test_read_claude_code_transcripts_handles_symlinks_fifo_oversize_permissions
     no_ts_res = read_claude_code_transcripts(transcripts_dir=no_ts, observed_at=NOW)
     assert no_ts_res["run.ever_used"] == {"value": "yes", "strength": "exact", "basis": ["transcript"]}
     assert no_ts_res["run.last_active_at"] == unknown_unr
+
+
+@pytest.mark.unhappy
+def test_read_claude_code_transcripts_records_a_folder_in_place_of_a_transcript(tmp_path: Path) -> None:
+    """Found by the bad-input harness (check 2): a folder where a transcript file belongs was passed over without a
+    word, so the answers stayed known and complete as if the session had never been."""
+    project = tmp_path / "projects" / "-work-fixture"
+    (project / "session-a.jsonl").mkdir(parents=True)
+    (project / "session-b").mkdir()
+    answers = read_claude_code_transcripts(transcripts_dir=tmp_path / "projects", observed_at=NOW)
+    assert answers["activity.tool_uses"]["strength"] == "unknown"
+    assert answers["activity.tool_uses"]["reason"] == "unreadable"
+    assert answers["run.ever_used"] == {"value": None, "strength": "unknown", "reason": "unreadable"}
