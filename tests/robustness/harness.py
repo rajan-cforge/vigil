@@ -431,6 +431,11 @@ def gap_problems(seed: dict[str, object], hostile: dict[str, object], absent: di
             continue
         if absent is not None and (answer == absent.get(path) or (path not in absent and answer is None)):
             continue
+        if path.endswith(".run.instances") and _version_gap(hostile.get(f"{uid}.install.versions_on_disk")):
+            # A session names its version only when the copy's version was read; the install answer holds the gap.
+            answer, kept = _without_version(answer), _without_version(seed.get(path))
+            if answer == kept:
+                continue
         if answer is None:
             problems.append(f"{path}: the answer is gone")
         elif not _recorded(seed.get(path), answer):
@@ -440,6 +445,19 @@ def gap_problems(seed: dict[str, object], hostile: dict[str, object], absent: di
 
 
 _DIFFERENT = "a different known answer with complete coverage"
+
+
+def _version_gap(versions: object) -> bool:
+    return isinstance(versions, dict) and (
+        versions.get("strength") == "unknown" or versions.get("coverage") == "partial"
+    )
+
+
+def _without_version(answer: object) -> object:
+    if not isinstance(answer, dict) or not isinstance(answer.get("value"), list):
+        return answer
+    sessions = [{k: v for k, v in s.items() if k != "version"} if isinstance(s, dict) else s for s in answer["value"]]
+    return {**answer, "value": sessions}
 
 
 def strings(node: object, path: str = "") -> Iterator[tuple[str, str]]:
