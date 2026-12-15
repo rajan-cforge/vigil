@@ -109,3 +109,63 @@ def test_write_scan_writes_the_documented_headline_answers(tmp_path: Path, monke
     assert items["cursor"]["bypass_previously_accepted"] == _UNDOCUMENTED
     assert items["claude-desktop"]["bypass_previously_accepted"] == _UNDOCUMENTED
     assert "zq-when" not in json.dumps(lines)
+
+
+# --- Sculptor (HL1).
+_SCULPTOR = ("widest_in_force", "widest_configured", "starting_mode", "bypass_available", "sandbox")
+
+
+@pytest.mark.happy
+def test_product_answers_gives_sculptors_documented_answers_from_0_42_0(tmp_path: Path) -> None:
+    answers = _answers(_every_product(tmp_path), "sculptor", "0.42.0")
+    assert answers[_A + "widest_in_force"]["value"] == "bypass-mode"
+    assert answers[_A + "bypass_available"]["value"] == "yes"
+    assert answers[_A + "starting_mode"] == answers[_A + "sandbox"] == _UNDOCUMENTED
+    assert _A + "bypass_previously_accepted" not in answers
+
+
+@pytest.mark.unhappy
+def test_product_answers_leaves_an_earlier_sculptor_undocumented(tmp_path: Path) -> None:
+    answers = _answers(_every_product(tmp_path), "sculptor", "0.41.9")
+    assert {name: answers[_A + name] for name in _SCULPTOR} == dict.fromkeys(_SCULPTOR, _UNDOCUMENTED)
+
+
+@pytest.mark.unhappy
+def test_product_answers_declares_sculptors_permissions_when_the_reader_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from vigil.scan import _readers
+
+    def broken(*_args: object, **_kwargs: object) -> None:
+        raise OSError("zq")
+
+    monkeypatch.setattr(_readers, "read_sculptor_permissions", broken)
+    answers = _answers(_every_product(tmp_path), "sculptor", "0.41.9")
+    assert {name: answers[_A + name] for name in _SCULPTOR} == dict.fromkeys(_SCULPTOR, _UNREADABLE)
+
+
+def _sculptor_line(tmp_path: Path, version: object) -> dict:
+    """Sculptor's record line from a planted app bundle, through discovery and the writer."""
+    import plistlib
+
+    machine = _every_product(tmp_path)
+    contents = machine["roots"].applications[0] / "Sculptor.app" / "Contents"
+    (contents / "MacOS").mkdir(parents=True)
+    (contents / "MacOS" / "run").write_bytes(b"\x00")
+    info = {"CFBundleIdentifier": "com.electron.sculptor", "CFBundleExecutable": "run"}
+    (contents / "Info.plist").write_bytes(plistlib.dumps({**info, "CFBundleShortVersionString": version}))
+    lines = _scan(tmp_path, machine)
+    assert lines[0]["item_refused"] == []
+    return next(line for line in lines[1:] if line["ai_agent"]["uid"] == "sculptor")["permissions"]["agent"]
+
+
+@pytest.mark.happy
+def test_write_scan_writes_sculptors_documented_bypass(tmp_path: Path) -> None:
+    assert _sculptor_line(tmp_path, "0.42.0")["widest_in_force"]["value"] == "bypass-mode"
+
+
+@pytest.mark.unhappy
+@pytest.mark.parametrize("version", [42, True, ["0.42.0"], {"a": "0.42.0"}])
+def test_write_scan_reads_a_malformed_sculptor_version_as_unreadable(tmp_path: Path, version: object) -> None:
+    agent = _sculptor_line(tmp_path, version)
+    assert {name: agent[name] for name in _SCULPTOR} == dict.fromkeys(_SCULPTOR, _UNREADABLE)

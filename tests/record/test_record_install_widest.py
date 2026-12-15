@@ -523,3 +523,51 @@ def test_rollup_problems_rejects_arbitrary_rollups_with_an_unrecorded_install_mo
     assert problem not in check(line)
     agent["widest_in_force"] = dict(prev, value="no-allow-rules")
     assert problem in check(line)
+
+
+# --- HL1: Sculptor's in-force answer is the vendor's documentation, from 0.42.0.
+_UNDOCUMENTED = {"value": None, "strength": "unknown", "reason": "undocumented-by-vendor"}
+
+
+@pytest.mark.happy
+@pytest.mark.parametrize("version", ["0.42.0", "0.42.1", "1.0.0"])
+def test_install_widest_in_force_is_bypass_for_sculptor_from_its_documented_version(
+    product: Product, version: str
+) -> None:
+    """The Claude Code harness approves every tool; the Pi harness is the gap, and no value is wider."""
+    answer = product.function("install_widest_in_force")(_UNDOCUMENTED, agent_id="sculptor", version=version)
+    assert answer == {
+        "value": "bypass-mode",
+        "strength": "likely",
+        "basis": ["vendor-documentation"],
+        "coverage": "partial",
+        "missing": ["not-looked-at", "undocumented-by-vendor"],
+    }
+
+
+@pytest.mark.unhappy
+@pytest.mark.parametrize("version", ["0.41.9", "0.36.0", None, "nightly", 42])
+def test_install_widest_in_force_stays_unknown_for_an_undocumented_sculptor(product: Product, version: object) -> None:
+    answer = product.function("install_widest_in_force")(_UNDOCUMENTED, agent_id="sculptor", version=version)
+    assert answer == _UNDOCUMENTED
+
+
+@pytest.mark.unhappy
+@pytest.mark.parametrize(("version", "accepted"), [("0.42.0", True), ("0.41.9", False)])
+def test_rollup_problems_takes_sculptors_bypass_only_from_its_documented_version(
+    product: Product, version: str, accepted: bool
+) -> None:
+    line = spec.example(1)
+    line["ai_agent"].update(uid="sculptor", version=version)
+    agent = line["permissions"]["agent"]
+    del line["run"]["instances"], agent["rule_sets"], agent["widest_configured"]
+    agent["starting_mode"] = _UNDOCUMENTED
+    agent["widest_in_force"] = {
+        "value": "bypass-mode",
+        "strength": "likely",
+        "basis": ["vendor-documentation"],
+        "coverage": "partial",
+        "missing": ["not-looked-at", "undocumented-by-vendor"],
+    }
+    problems = [p for p in product.function("rollup_problems")(line) if "widest_in_force" in p]
+    assert (problems == []) is accepted

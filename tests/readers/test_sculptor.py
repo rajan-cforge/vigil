@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from vigil.readers.sculptor import default_sculptor_tasks_dir, read_sculptor_tasks
+from vigil.readers.sculptor import default_sculptor_tasks_dir, read_sculptor_permissions, read_sculptor_tasks
 from vigil.record import validate_line
 
 NOW = datetime(2026, 12, 10, 19, 0, 0, tzinfo=UTC)
@@ -126,3 +126,43 @@ def test_read_sculptor_tasks_answers_pass_the_record_validator(tmp_path: Path) -
             node = node.setdefault(key, {})
         node[last] = answer
     assert validate_line(json.dumps(line)) == []
+
+
+# --- HL1: the permission answers the vendor documents, from 0.42.0, for agents on its Claude Code harness.
+_P = "permissions.agent."
+
+
+@pytest.mark.happy
+@pytest.mark.parametrize("version", ["0.42.0", "0.42.0rc1", "0.50.3", "1.0.0"])
+def test_read_sculptor_permissions_answers_from_the_first_documented_version(version: str) -> None:
+    """Bypass is documented for the Claude Code harness; starting mode and sandbox are not for the Pi harness. The
+    record has no widest_configured value for a mode, so no reader answers that field from 0.42.0."""
+    undocumented = {"value": None, "strength": "unknown", "reason": "undocumented-by-vendor"}
+    assert read_sculptor_permissions(version) == {
+        _P + "bypass_available": {"value": "yes", "strength": "likely", "basis": ["vendor-documentation"]},
+        _P + "starting_mode": undocumented,
+        _P + "sandbox": undocumented,
+        _P + "widest_configured": {"value": None, "strength": "unknown", "reason": "no-reader"},
+    }
+
+
+@pytest.mark.unhappy
+@pytest.mark.parametrize(
+    ("version", "gaps", "reason"),
+    [
+        ("0.41.9", (), "undocumented-by-vendor"),
+        ("0.36.0", (), "undocumented-by-vendor"),
+        ("0.9.0", (), "undocumented-by-vendor"),
+        (None, (), "cannot-be-known-from-disk"),
+        (None, ("not-looked-at", "unreadable"), "unreadable"),
+        ("zq-nightly", (), "cannot-be-known-from-disk"),
+        (42, (), "cannot-be-known-from-disk"),
+        (["0.42.0"], (), "cannot-be-known-from-disk"),
+    ],
+)
+def test_read_sculptor_permissions_never_answers_for_a_version_not_documented(
+    version: object, gaps: tuple[str, ...], reason: str
+) -> None:
+    answers = read_sculptor_permissions(version, version_gaps=gaps)
+    assert set(answers) == {_P + name for name in ("bypass_available", "starting_mode", "sandbox", "widest_configured")}
+    assert all(answer == {"value": None, "strength": "unknown", "reason": reason} for answer in answers.values())
