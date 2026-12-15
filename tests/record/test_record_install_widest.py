@@ -571,3 +571,25 @@ def test_rollup_problems_takes_sculptors_bypass_only_from_its_documented_version
     }
     problems = [p for p in product.function("rollup_problems")(line) if "widest_in_force" in p]
     assert (problems == []) is accepted
+
+
+# --- An install-wide mode is never narrowed by a mode a rule set carries (Claude Desktop over shared settings).
+@pytest.mark.unhappy
+@pytest.mark.parametrize(
+    ("mode", "carried", "value"),
+    [
+        ("bypass", "manual", "bypass-mode"),
+        ("bypass", "auto", "bypass-mode"),
+        ("auto", "accept-edits", "auto-mode"),
+        ("auto", "bypass", "bypass-mode"),
+        ("manual", "bypass", "bypass-mode"),
+        ("manual", "accept-edits", "runs-other-commands"),
+    ],
+)
+def test_install_widest_in_force_takes_the_wider_of_the_install_mode_and_a_rule_sets_mode(
+    product: Product, mode: str, carried: str, value: str
+) -> None:
+    """A wider permission is never reported as narrower: the sessions' mode and the settings' mode both count."""
+    rules = _sets(_set("user", {"runs-other-commands": 1}, mode=carried))
+    answer = product.function("install_widest_in_force")(rules, agent_id="claude-desktop", starting_mode=_mode(mode))
+    assert answer["value"] == value
