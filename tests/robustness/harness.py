@@ -34,9 +34,13 @@ _REAL_OPEN = builtins.open
 _MONITORING = getattr(sys, "monitoring", None)
 RUN_SECONDS = 20
 """A whole scan of the seed home takes a fraction of a second; one that has not returned by now never will."""
-EXCEPTIONS_IN_EVERY_RUN = _MONITORING is not None
-"""Python 3.12 and later report each raise cheaply (sys.monitoring). On 3.11 the only way is a trace function, far
-too slow for thousands of hostile runs, so there the exception surface is captured for the no-repeat runs only."""
+EXCEPTIONS_IN_EVERY_RUN = _MONITORING is not None and sys.version_info >= (3, 13)
+"""Python 3.13 and later report each raise cheaply enough (sys.monitoring) to capture the exception surface in every
+hostile run. On 3.11 the only way is a trace function, far too slow for thousands of runs. On 3.12 the monitoring
+capture reports every generator's StopIteration and GeneratorExit and the scans run slower: in every run, it made
+the campaign miss CI's time limit. On both, the exception surface is captured for the no-repeat runs only."""
+_WHERE: dict[object, str] = {}
+"""The "file:function" label of each code object that raised, made once: a hostile run raises thousands of times."""
 
 
 def public_modules() -> list[str]:
@@ -231,7 +235,10 @@ class Raised:
                         text = text.replace(repr(name), "").replace(os.fsdecode(name), "")
         except Exception:  # noqa: BLE001 - an exception whose text cannot be made has no text to check
             return
-        where = f"{Path(getattr(code, 'co_filename', '?')).name}:{getattr(code, 'co_name', '?')}"
+        where = _WHERE.get(code)
+        if where is None:
+            where = f"{os.path.basename(getattr(code, 'co_filename', '?'))}:{getattr(code, 'co_name', '?')}"
+            _WHERE[code] = where
         self.texts.add((text, where))
 
     def _trace(self, frame: object, event: str, arg: object) -> object:
