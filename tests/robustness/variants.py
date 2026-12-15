@@ -34,8 +34,23 @@ VALID = " (still valid content)"
 """Marks a variant that leaves the file well formed with another meaning: a list replaced by an empty list, a map
 by an empty map, a text by another text, an empty line-based file. Checks 1 and 3 hold for it as for any other; check
 2 cannot, because a different known answer is the right answer for different valid content."""
-OTHER_VALID_FORMS = {("package.json", ("bin",), "string")}
-"""Replacements of another type that the file's own format allows: npm takes `bin` as one path as well as a map."""
+OTHER_VALID_FORMS = {
+    ("package.json", ("bin",), "string"),
+    ("jsonl", ("message", "content"), "string"),
+    ("jsonl", ("message", "content"), "list"),
+}
+"""Replacements of another type that the file's own format allows, by file name or kind: npm takes `bin` as one path
+as well as a map; a transcript message's content is a text or a list of blocks, and the readers take both."""
+
+
+def _other_valid_form(path: Path, kind: str, keys: tuple[str, ...], name: str) -> bool:
+    if (path.name, keys, name) in OTHER_VALID_FORMS or (kind, keys, name) in OTHER_VALID_FORMS:
+        return True
+    # A plugin's flat server file: a top-level key that is not a map is taken as a note, not a server
+    # (tests/readers/test_claude_code_plugins.py holds that form), so the file stays valid with one server fewer.
+    return path.name == ".mcp.json" and len(keys) == 1 and keys[0] != "mcpServers" and name != "map"
+
+
 LONG_LINE = 1024 * 1024 + 1
 """No reader documents a per-line limit (each bounds the whole file), so the long line is one over 1 MiB."""
 
@@ -254,7 +269,7 @@ def variants(path: Path, data: bytes, limit: int, outside: Path) -> list[tuple[s
                 if kind == "plist" and value is None:
                     continue  # A property list has no null.
                 label = f"key {'.'.join(keys)} replaced by {name}"
-                if _same_type(document, keys, value) or (path.name, keys, name) in OTHER_VALID_FORMS:
+                if _same_type(document, keys, value) or _other_valid_form(path, kind, keys, name):
                     label += VALID
                 found.append((label, _write(path, dump(_replaced(document, keys, value)))))
 

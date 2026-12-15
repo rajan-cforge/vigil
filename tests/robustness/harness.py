@@ -396,8 +396,15 @@ def _recorded(seed: object, hostile: object) -> bool:
             return bool(hostile.get("reason"))
         if hostile.get("coverage") == "partial":
             return True
-    if isinstance(hostile, dict) and isinstance(seed, dict) and hostile.keys() == seed.keys():
-        return all(_recorded(seed[key], value) for key, value in hostile.items())
+    if isinstance(hostile, dict) and isinstance(seed, dict) and hostile.keys() <= seed.keys():
+        # A part derived from an answer may be left out once that answer is unknown: the unknown beside it is the
+        # record of the gap. Nothing else may go missing.
+        now_unknown = any(
+            isinstance(value, dict) and value.get("strength") == "unknown" and value != seed[key]
+            for key, value in hostile.items()
+        )
+        if hostile.keys() == seed.keys() or now_unknown:
+            return all(_recorded(seed[key], value) for key, value in hostile.items())
     if isinstance(hostile, list) and isinstance(seed, list) and len(hostile) == len(seed):
         return all(_recorded(old, new) for old, new in zip(seed, hostile, strict=True))
     return False
