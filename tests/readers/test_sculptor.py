@@ -135,14 +135,23 @@ _P = "permissions.agent."
 @pytest.mark.happy
 @pytest.mark.parametrize("version", ["0.42.0", "0.42.0rc1", "0.50.3", "1.0.0"])
 def test_read_sculptor_permissions_answers_from_the_first_documented_version(version: str) -> None:
-    """Bypass is documented for the Claude Code harness; starting mode and sandbox are not for the Pi harness. The
-    record has no widest_configured value for a mode, so no reader answers that field from 0.42.0."""
-    undocumented = {"value": None, "strength": "unknown", "reason": "undocumented-by-vendor"}
+    """HL1 as amended: every session of the Claude Code harness starts with approvals off. The Pi harness is the gap,
+    and no mode is wider. widest_configured is computed from rule sets, and Sculptor has none, so it is not written."""
+    documented = {"strength": "likely", "basis": ["vendor-documentation"], "coverage": "partial"}
     assert read_sculptor_permissions(version) == {
         _P + "bypass_available": {"value": "yes", "strength": "likely", "basis": ["vendor-documentation"]},
-        _P + "starting_mode": undocumented,
-        _P + "sandbox": undocumented,
-        _P + "widest_configured": {"value": None, "strength": "unknown", "reason": "no-reader"},
+        _P + "starting_mode": {
+            **documented,
+            "value": "bypass",
+            "missing": ["undocumented-by-vendor"],
+            "determined_by": "built-in-default-for-version",
+        },
+        _P + "widest_in_force": {
+            **documented,
+            "value": "bypass-mode",
+            "missing": ["not-looked-at", "undocumented-by-vendor"],
+        },
+        _P + "sandbox": {"value": None, "strength": "unknown", "reason": "undocumented-by-vendor"},
     }
 
 
@@ -164,5 +173,5 @@ def test_read_sculptor_permissions_never_answers_for_a_version_not_documented(
     version: object, gaps: tuple[str, ...], reason: str
 ) -> None:
     answers = read_sculptor_permissions(version, version_gaps=gaps)
-    assert set(answers) == {_P + name for name in ("bypass_available", "starting_mode", "sandbox", "widest_configured")}
+    assert set(answers) == {_P + name for name in ("bypass_available", "starting_mode", "sandbox", "widest_in_force")}
     assert all(answer == {"value": None, "strength": "unknown", "reason": reason} for answer in answers.values())

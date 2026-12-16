@@ -1,5 +1,5 @@
 """The headline answers the scan gives from vendor documentation or from settings another agent shares (claims D5,
-R17b, HL1 to HL3 and HL6): each cell, its value, basis and reason, through product_answers and write_scan."""
+R17b, HL1 to HL3, HL6 and DS1): each cell, its value, basis and reason, through product_answers and write_scan."""
 
 from __future__ import annotations
 
@@ -116,7 +116,7 @@ def test_write_scan_writes_the_documented_headline_answers(tmp_path: Path, monke
 
 
 # --- Sculptor (HL1).
-_SCULPTOR = ("widest_in_force", "widest_configured", "starting_mode", "bypass_available", "sandbox")
+_SCULPTOR = ("widest_in_force", "starting_mode", "bypass_available", "sandbox")
 
 
 @pytest.mark.happy
@@ -124,14 +124,17 @@ def test_product_answers_gives_sculptors_documented_answers_from_0_42_0(tmp_path
     answers = _answers(_every_product(tmp_path), "sculptor", "0.42.0")
     assert answers[_A + "widest_in_force"]["value"] == "bypass-mode"
     assert answers[_A + "bypass_available"]["value"] == "yes"
-    assert answers[_A + "starting_mode"] == answers[_A + "sandbox"] == _UNDOCUMENTED
-    assert _A + "bypass_previously_accepted" not in answers
+    assert answers[_A + "starting_mode"]["value"] == "bypass"
+    assert answers[_A + "sandbox"] == _UNDOCUMENTED
+    for name in ("widest_configured", "bypass_previously_accepted"):
+        assert _A + name not in answers, name
 
 
 @pytest.mark.unhappy
 def test_product_answers_leaves_an_earlier_sculptor_undocumented(tmp_path: Path) -> None:
     answers = _answers(_every_product(tmp_path), "sculptor", "0.41.9")
     assert {name: answers[_A + name] for name in _SCULPTOR} == dict.fromkeys(_SCULPTOR, _UNDOCUMENTED)
+    assert _A + "widest_configured" not in answers
 
 
 @pytest.mark.unhappy
@@ -165,15 +168,22 @@ def _written(tmp_path: Path, machine: dict, slug: str) -> tuple[dict, dict]:
     return lines[0], next(line for line in lines[1:] if line["ai_agent"]["uid"] == slug)["permissions"]["agent"]
 
 
-def _sculptor_line(tmp_path: Path, version: object) -> dict:
+def _sculptor_line(tmp_path: Path, version: object, *, running: bool = False) -> dict:
     machine = _every_product(tmp_path)
-    _bundle(machine, "Sculptor", "com.electron.sculptor", version)
+    program = _bundle(machine, "Sculptor", "com.electron.sculptor", version)
+    if running:
+        machine["processes"] = (ProcessInfo(511, 1, USER_ID, str(program), NOW),)
     return _written(tmp_path, machine, "sculptor")[1]
 
 
 @pytest.mark.happy
-def test_write_scan_writes_sculptors_documented_bypass(tmp_path: Path) -> None:
-    assert _sculptor_line(tmp_path, "0.42.0")["widest_in_force"]["value"] == "bypass-mode"
+@pytest.mark.parametrize("running", [False, True])
+def test_write_scan_writes_sculptors_documented_bypass(tmp_path: Path, running: bool) -> None:
+    """Valid with a session running, when the format leaves the install's starting mode out, or with none."""
+    agent = _sculptor_line(tmp_path, "0.42.0", running=running)
+    assert agent["widest_in_force"]["value"] == "bypass-mode"
+    assert ("starting_mode" in agent) is not running
+    assert "widest_configured" not in agent
 
 
 @pytest.mark.unhappy
@@ -183,7 +193,7 @@ def test_write_scan_reads_a_malformed_sculptor_version_as_unreadable(tmp_path: P
     assert {name: agent[name] for name in _SCULPTOR} == dict.fromkeys(_SCULPTOR, _UNREADABLE)
 
 
-# --- Claude Desktop: its Code tab runs on Claude Code's settings (the owner's applicability table, 2026-12-14).
+# --- Claude Desktop: its Code tab reads Claude Code's settings (DS1).
 def _desktop_machine(tmp_path: Path, settings: str | None, mode: str | None = "acceptEdits") -> dict:
     machine = _every_product(tmp_path)
     home = machine["roots"].home
@@ -202,17 +212,17 @@ def _allow(*rules: str, mode: str | None = None) -> str:
 
 @pytest.mark.happy
 def test_product_answers_gives_claude_desktop_the_settings_it_shares_with_claude_code(tmp_path: Path) -> None:
-    """The shared rule sets, likely as the sharing is the owner's ruling, and the widest group they allow."""
+    """DS1: the vendor states the sharing, so the rules keep the strength they were read with."""
     answers = _answers(_desktop_machine(tmp_path, _allow("Bash(python3 *)")), "claude-desktop")
     assert answers[_A + "shared_settings_with"] == {
         "value": ["claude-code"],
-        "strength": "likely",
+        "strength": "exact",
         "basis": ["registry"],
         "coverage": "complete",
     }
     widest = answers[_A + "widest_configured"]
-    assert (widest["value"], widest["strength"]) == ("interpreter-or-shell", "likely")
-    assert answers[_A + "rule_sets"]["strength"] == "likely"
+    assert (widest["value"], widest["strength"]) == ("interpreter-or-shell", "exact")
+    assert answers[_A + "rule_sets"]["strength"] == "exact"
     assert answers[_A + "widest_in_force"]["value"] == "interpreter-or-shell"
     assert "no-reader" not in answers[_A + "widest_in_force"]["missing"]
     assert _A + "projects" not in answers
@@ -287,3 +297,67 @@ def test_product_answers_leaves_claude_desktops_in_force_unknown_in_a_mode_it_do
     assert answers[_A + "starting_mode"]["value"] == "other"
     assert answers[_A + "widest_in_force"]["reason"] == "cannot-be-known-from-disk"
     assert "zqInventedMode" not in json.dumps(answers)
+
+
+@pytest.mark.happy
+@pytest.mark.parametrize(
+    ("user", "project", "value"),
+    [
+        (None, None, "off"),
+        ({"enabled": True}, None, "on"),
+        ({"enabled": False}, None, "off"),
+        ({"enabled": True}, {"enabled": False}, "some-sessions"),
+    ],
+)
+def test_product_answers_gives_claude_desktop_claude_codes_sandbox(
+    tmp_path: Path, user: dict | None, project: dict | None, value: str
+) -> None:
+    """DS1: the shared settings decide, and likely as the vendor's page never names the sandbox settings. Cowork's
+    VM is not counted (DS2)."""
+    machine = _desktop_machine(tmp_path, json.dumps({"sandbox": user} if user else {}))
+    folder = tmp_path / "shared-project"
+    (folder / ".claude").mkdir(parents=True)
+    (folder / ".claude" / "settings.json").write_text(json.dumps({"sandbox": project} if project else {}), "utf-8")
+    machine["project_dirs"] = [folder]
+    desktop, code = (_answers(machine, slug)[_A + "sandbox"] for slug in ("claude-desktop", "claude-code"))
+    assert (desktop["value"], desktop["strength"]) == (value, "likely")
+    assert {**desktop, "strength": code["strength"]} == code
+
+
+@pytest.mark.unhappy
+@pytest.mark.parametrize("settings", ["{", "[" * 5000])
+def test_product_answers_reads_claude_desktops_malformed_shared_sandbox_as_unreadable(
+    tmp_path: Path, settings: str
+) -> None:
+    assert _answers(_desktop_machine(tmp_path, settings), "claude-desktop")[_A + "sandbox"] == _UNREADABLE
+
+
+@pytest.mark.unhappy
+def test_product_answers_declares_claude_desktops_sandbox_when_the_reader_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from vigil.scan import _readers
+
+    def broken(**_kwargs: object) -> None:
+        raise OSError("zq")
+
+    monkeypatch.setattr(_readers, "read_claude_code_modes", broken)
+    assert _answers(_desktop_machine(tmp_path, None), "claude-desktop")[_A + "sandbox"] == _UNREADABLE
+
+
+@pytest.mark.unhappy
+def test_product_answers_carries_project_discoverys_gaps_to_claude_desktops_sandbox(tmp_path: Path) -> None:
+    """A project discovery missed could switch the shared sandbox: the answer stays partial, with the reason."""
+    machine = _desktop_machine(tmp_path, "{}") | {"project_dirs": [], "project_gaps": ("unreadable",)}
+    sandbox = _answers(machine, "claude-desktop")[_A + "sandbox"]
+    assert sandbox["coverage"] == "partial" and "unreadable" in sandbox["missing"]
+
+
+@pytest.mark.happy
+def test_product_answers_keeps_claude_desktops_own_bypass_answers(tmp_path: Path) -> None:
+    """DS1 does not cover bypass: Claude Code's recorded acceptance and switch never answer for Claude Desktop."""
+    settings = {"skipDangerousModePermissionPrompt": True, "permissions": {"disableBypassPermissionsMode": "disable"}}
+    plain = _answers(_desktop_machine(tmp_path / "a", "{}"), "claude-desktop")
+    answers = _answers(_desktop_machine(tmp_path / "b", json.dumps(settings)), "claude-desktop")
+    for name in ("bypass_available", "bypass_previously_accepted", "managed_settings"):
+        assert answers[_A + name] == plain[_A + name], name

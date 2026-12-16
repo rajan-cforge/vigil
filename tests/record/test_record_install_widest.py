@@ -525,43 +525,21 @@ def test_rollup_problems_rejects_arbitrary_rollups_with_an_unrecorded_install_mo
     assert problem in check(line)
 
 
-# --- HL1: Sculptor's in-force answer is the vendor's documentation, from 0.42.0.
+# --- HL1 as amended: Sculptor has no rule sets, and its in-force answer follows its starting mode.
 _UNDOCUMENTED = {"value": None, "strength": "unknown", "reason": "undocumented-by-vendor"}
 
 
-@pytest.mark.happy
-@pytest.mark.parametrize("version", ["0.42.0", "0.42.1", "1.0.0"])
-def test_install_widest_in_force_is_bypass_for_sculptor_from_its_documented_version(
-    product: Product, version: str
-) -> None:
-    """The Claude Code harness approves every tool; the Pi harness is the gap, and no value is wider."""
-    answer = product.function("install_widest_in_force")(_UNDOCUMENTED, agent_id="sculptor", version=version)
-    assert answer == {
-        "value": "bypass-mode",
-        "strength": "likely",
-        "basis": ["vendor-documentation"],
-        "coverage": "partial",
-        "missing": ["not-looked-at", "undocumented-by-vendor"],
-    }
-
-
-@pytest.mark.unhappy
-@pytest.mark.parametrize("version", ["0.41.9", "0.36.0", None, "nightly", 42])
-def test_install_widest_in_force_stays_unknown_for_an_undocumented_sculptor(product: Product, version: object) -> None:
-    answer = product.function("install_widest_in_force")(_UNDOCUMENTED, agent_id="sculptor", version=version)
-    assert answer == _UNDOCUMENTED
-
-
-@pytest.mark.unhappy
-@pytest.mark.parametrize(("version", "accepted"), [("0.42.0", True), ("0.41.9", False)])
-def test_rollup_problems_takes_sculptors_bypass_only_from_its_documented_version(
-    product: Product, version: str, accepted: bool
-) -> None:
+def _sculptor(starting_mode: dict | None, *, running: bool) -> dict:
     line = spec.example(1)
-    line["ai_agent"].update(uid="sculptor", version=version)
+    line["ai_agent"].update(uid="sculptor", version="0.42.0")
     agent = line["permissions"]["agent"]
-    del line["run"]["instances"], agent["rule_sets"], agent["widest_configured"]
-    agent["starting_mode"] = _UNDOCUMENTED
+    del agent["rule_sets"], agent["widest_configured"]
+    if running:
+        line["run"]["instances"]["value"] = [{"starting_mode": _UNDOCUMENTED, "widest_in_force": _UNDOCUMENTED}]
+    else:
+        del line["run"]["instances"]
+    if starting_mode is not None:
+        agent["starting_mode"] = starting_mode
     agent["widest_in_force"] = {
         "value": "bypass-mode",
         "strength": "likely",
@@ -569,8 +547,28 @@ def test_rollup_problems_takes_sculptors_bypass_only_from_its_documented_version
         "coverage": "partial",
         "missing": ["not-looked-at", "undocumented-by-vendor"],
     }
-    problems = [p for p in product.function("rollup_problems")(line) if "widest_in_force" in p]
-    assert (problems == []) is accepted
+    return line
+
+
+def _in_force_problems(product: Product, line: dict) -> list[str]:
+    found = product.function("rollup_problems")(line)
+    return [problem for problem in found if problem.startswith("permissions.agent.widest_in_force")]
+
+
+@pytest.mark.happy
+def test_rollup_problems_takes_sculptors_bypass_from_its_starting_mode(product: Product) -> None:
+    assert _in_force_problems(product, _sculptor(_mode("bypass"), running=False)) == []
+
+
+@pytest.mark.happy
+def test_rollup_problems_takes_sculptors_bypass_while_sessions_run(product: Product) -> None:
+    """The format leaves the install's starting mode out while sessions are listed: its outcome still stands."""
+    assert _in_force_problems(product, _sculptor(None, running=True)) == []
+
+
+@pytest.mark.unhappy
+def test_rollup_problems_rejects_sculptors_bypass_without_its_starting_mode(product: Product) -> None:
+    assert _in_force_problems(product, _sculptor(_UNDOCUMENTED, running=False)) != []
 
 
 # --- An install-wide mode is never narrowed by a mode a rule set carries (Claude Desktop over shared settings).
