@@ -165,6 +165,12 @@ def _at_file(path: Path, marks: Iterable[_Mark]) -> Iterator[_Location]:
     return ((path, line, shape) for line, shape in marks)
 
 
+def _release(version: object) -> tuple[int, int, int] | None:
+    """The first three numbers of a version string, or None when it does not start with them."""
+    parts = re.match(r"(\d{1,9})\.(\d{1,9})\.(\d{1,9})", version) if isinstance(version, str) else None
+    return (int(parts[1]), int(parts[2]), int(parts[3])) if parts else None
+
+
 def _bound_document(document: dict) -> None:
     stack = [(document, 0)]
     while stack:

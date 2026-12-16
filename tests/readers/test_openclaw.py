@@ -538,3 +538,48 @@ def test_read_openclaw_lets_a_definite_deny_decide_without_an_approvals_file(tmp
 @pytest.mark.unhappy
 def test_read_openclaw_leaves_an_automatic_host_unknown_with_an_unknown_sandbox_mode(tmp_path):
     assert _sandboxed(tmp_path, "auto", "invented", "2026.5.7")["reason"] == "cannot-be-known-from-disk"
+
+
+# --- HL3: the setup wizard's risk acknowledgement, from its key name alone.
+@pytest.mark.happy
+@pytest.mark.parametrize("value", ["2026-12-01T00:00:00Z", 5, True, [], {"a": 1}, None])
+def test_read_openclaw_takes_the_recorded_risk_acknowledgement_from_its_name_alone(tmp_path, value):
+    """HL3's ruling: yes when the key is present. Its value is never examined, so no type of it matters or leaks."""
+    from vigil.readers.openclaw import read_openclaw
+
+    _settings(tmp_path, "openclaw.json", {"wizard": {"securityAcknowledgedAt": value}})
+    answer = read_openclaw(home=tmp_path)["permissions.agent.bypass_previously_accepted"]
+    assert answer == {"value": "yes", "strength": "likely", "basis": ["settings-file"]}
+
+
+@pytest.mark.unhappy
+@pytest.mark.parametrize("document", [{}, {"wizard": {}}, {"wizard": {"lastRunAt": "invented"}}])
+def test_read_openclaw_never_reads_a_missing_acknowledgement_as_no(tmp_path, document):
+    """The vendor documents what the key's presence means, not its absence."""
+    from vigil.readers.openclaw import read_openclaw
+
+    absent = read_openclaw(home=tmp_path)["permissions.agent.bypass_previously_accepted"]
+    assert absent == {"value": None, "strength": "unknown", "reason": "not-looked-at"}
+    _settings(tmp_path, "openclaw.json", document)
+    answer = read_openclaw(home=tmp_path)["permissions.agent.bypass_previously_accepted"]
+    assert answer == {"value": None, "strength": "unknown", "reason": "cannot-be-known-from-disk"}
+
+
+@pytest.mark.unhappy
+@pytest.mark.parametrize("wizard", [5, True, "invented", ["securityAcknowledgedAt"], None])
+def test_read_openclaw_reads_a_malformed_wizard_section_as_unreadable(tmp_path, wizard):
+    from vigil.readers.openclaw import read_openclaw
+
+    _settings(tmp_path, "openclaw.json", {"wizard": wizard})
+    answer = read_openclaw(home=tmp_path)["permissions.agent.bypass_previously_accepted"]
+    assert answer == {"value": None, "strength": "unknown", "reason": "unreadable"}
+
+
+@pytest.mark.unhappy
+def test_read_openclaw_carries_an_unread_configs_gap_to_the_acknowledgement(tmp_path):
+    from vigil.readers.openclaw import read_openclaw
+
+    (tmp_path / ".openclaw").mkdir()
+    (tmp_path / ".openclaw" / "openclaw.json").write_text("{", encoding="utf-8")
+    answer = read_openclaw(home=tmp_path)["permissions.agent.bypass_previously_accepted"]
+    assert answer == {"value": None, "strength": "unknown", "reason": "unreadable"}

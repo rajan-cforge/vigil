@@ -29,6 +29,7 @@ from vigil.readers.antigravity_cli_transcripts import (
     default_antigravity_cli_transcripts_dir,
     read_antigravity_cli_transcripts,
 )
+from vigil.readers.claude_code import USER_SETTINGS_RELPATH, read_claude_code_rules
 from vigil.readers.claude_code_connections import default_claude_code_connection_paths, read_claude_code_connections
 from vigil.readers.claude_code_modes import default_claude_code_mode_paths, read_claude_code_modes
 from vigil.readers.claude_code_transcripts import default_claude_code_transcripts_dir, read_claude_code_transcripts
@@ -50,7 +51,7 @@ from vigil.readers.grok_build_permissions import default_grok_build_permission_p
 from vigil.readers.openclaw import read_openclaw
 from vigil.readers.openclaw_transcripts import default_openclaw_agents_dir, read_openclaw_transcripts
 from vigil.readers.rules import compute_widest_configured
-from vigil.readers.sculptor import default_sculptor_tasks_dir, read_sculptor_tasks
+from vigil.readers.sculptor import default_sculptor_tasks_dir, read_sculptor_permissions, read_sculptor_tasks
 from vigil.record import install_widest_in_force
 from vigil.record.identifiers import identifier_problems
 from vigil.registry import KNOWN_AGENTS, Agent
@@ -82,6 +83,7 @@ _GROK_PERM_FIELDS = (
     "permissions.agent.managed_settings",
     "permissions.agent.starting_mode",
     "permissions.agent.bypass_available",
+    "permissions.agent.bypass_previously_accepted",
     "permissions.agent.sandbox",
     "permissions.agent.projects",
     "permissions.agent.rule_sets",
@@ -105,16 +107,20 @@ _AG_PERM_FIELDS = (
 )
 _IN_REACH = "credentials.in_reach"
 _MANAGED = "permissions.agent.managed_settings"
+_BYPASS = "permissions.agent.bypass_available"
+_ACCEPTED = "permissions.agent.bypass_previously_accepted"
+_STARTING = "permissions.agent.starting_mode"
 _IN_SETTINGS = "credentials.in_settings"
 _OPENCLAW_FIELDS = ("permissions.agent.sandbox", "permissions.agent.rule_sets", "permissions.agent.widest_configured")
 _OPENCLAW_FIELDS += ("connections.remote_control", "credentials.in_settings", "permissions.agent.starting_mode")
-_OPENCLAW_FIELDS += ("exposure.configured", "exposure.gateway_auth")
+_OPENCLAW_FIELDS += ("exposure.configured", "exposure.gateway_auth", _ACCEPTED)
 _GEMINI_FIELDS = ("activity.active_days", "activity.tool_uses", "connections.hooks", "connections.plugins")
 _GEMINI_FIELDS += ("connections.tool_servers", "credentials.in_settings", "permissions.agent.bypass_available")
 _GEMINI_FIELDS += ("permissions.agent.rule_sets", "permissions.agent.sandbox", "permissions.agent.starting_mode")
 _GEMINI_FIELDS += ("permissions.agent.widest_configured", "run.ever_used", "run.last_active_at")
 _GEMINI_FIELDS += ("permissions.agent.managed_settings",)
 _OAUTH_FILE = Path(".gemini/oauth_creds.json")
+_SCULPTOR_FIELDS = (_BYPASS, _STARTING, "permissions.agent.sandbox", "permissions.agent.widest_in_force")
 _DESKTOP_FIELDS = ("connections.tool_servers", "credentials.in_settings", "permissions.agent.bypass_available")
 _DESKTOP_FIELDS += ("connections.remote_control", "connections.account_connectors", "permissions.agent.starting_mode")
 _DESKTOP_FIELDS += ("permissions.agent.browser_mode", "permissions.agent.network_domains", "connections.browser_tools")
@@ -526,6 +532,45 @@ def _project_gaps_to(answers: dict[str, object], fields: Sequence[str], gaps: ob
         answers[field] = {**answer, "coverage": "partial", "missing": missing}
 
 
+_SHARED_FIELDS = (_RULE_SETS, "permissions.agent.widest_configured")
+_SANDBOX = "permissions.agent.sandbox"
+
+
+def _claude_code_modes(machine: Mapping, home: Path) -> Mapping[str, object]:
+    """The modes reader on Claude Code's settings, for Claude Code and for Claude Desktop, which shares them."""
+    managed = machine.get("claude_code_managed_settings")
+    _managed, user, remote = default_claude_code_mode_paths(home)
+    return read_claude_code_modes(
+        managed_path=managed if isinstance(managed, Path) else None,
+        user_path=user,
+        project_dirs=machine.get("project_dirs"),
+        remote_managed_path=remote,
+    )
+
+
+def _shared_claude_code_settings(machine: Mapping, home: Path, readers: dict) -> dict[str, object]:
+    """Claude Desktop's rule sets and sandbox: its Code tab reads Claude Code's settings files (claims DS1). The vendor
+    states it for the rules, which keep their strength; the sandbox is inferred, so likely at best, and Cowork's VM is
+    not counted (DS2). Desktop's bypass answers are its own. Read whether or not Claude Code itself is installed;
+    project discovery's gaps are kept."""
+    managed = machine.get("claude_code_managed_settings")
+    rules = lambda: read_claude_code_rules(  # noqa: E731 - one call, named for _call
+        managed_path=managed if isinstance(managed, Path) else None,
+        user_path=home / USER_SETTINGS_RELPATH,
+        home=home,
+        project_dirs=machine.get("project_dirs"),
+    )
+    found = _call(readers, "agent-settings", _SHARED_FIELDS, rules)
+    answers = {field: found[field] for field in _SHARED_FIELDS}
+    sandbox = _call(readers, "agent-settings", (_SANDBOX,), lambda: _claude_code_modes(machine, home))[_SANDBOX]
+    if isinstance(sandbox, Mapping) and sandbox.get("strength") != "unknown":
+        sandbox = {**sandbox, "strength": "likely"}
+    answers[_SANDBOX] = sandbox
+    _project_gaps_to(answers, (*_SHARED_FIELDS, _SANDBOX), machine.get("project_gaps"))
+    shared = {"value": ["claude-code"], "strength": "exact", "basis": ["registry"], "coverage": "complete"}
+    return {**answers, "permissions.agent.shared_settings_with": shared}
+
+
 def product_answers(agent: Agent, machine: Mapping, roots: Roots, readers: dict) -> dict[str, object]:
     """The answers of every reader for one installed product other than Claude Code's rules."""
     home, now = roots.home, machine.get("now")
@@ -533,14 +578,8 @@ def product_answers(agent: Agent, machine: Mapping, roots: Roots, readers: dict)
     if agent.id == "claude-code":
         managed = machine.get("claude_code_managed_settings")
         managed_mcp = machine.get("claude_code_managed_mcp")
-        _managed, user, remote = default_claude_code_mode_paths(home)
         _mm, _ms, user_state, user_settings, remote_settings, plugins_dir = default_claude_code_connection_paths(home)
-        modes = lambda: read_claude_code_modes(  # noqa: E731 - one call, named for _call
-            managed_path=managed if isinstance(managed, Path) else None,
-            user_path=user,
-            project_dirs=machine.get("project_dirs"),
-            remote_managed_path=remote,
-        )
+        modes = lambda: _claude_code_modes(machine, home)  # noqa: E731 - one call, named for _call
         connections = lambda: read_claude_code_connections(  # noqa: E731 - one call, named for _call
             managed_mcp_path=managed_mcp if isinstance(managed_mcp, Path) else None,
             managed_settings_path=managed if isinstance(managed, Path) else None,
@@ -611,6 +650,8 @@ def product_answers(agent: Agent, machine: Mapping, roots: Roots, readers: dict)
         claw.update(_call(readers, "transcripts", _ACTIVITY, activity))
         # Claims MD3: the Policy plugin reports drift and enforces nothing; no managed location is documented.
         claw[_MANAGED] = _unknown("undocumented-by-vendor")
+        # Claims R17b: exec security full, documented in every version the row quotes, turns approvals off.
+        claw[_BYPASS] = {"value": "yes", "strength": "exact", "basis": ["vendor-documentation"]}
         # The exec security mode (R17, R17b) is the install-wide mode: full is the widest; unknown stays unknown. A
         # denied agent's allowlist is a rule set marked not in force, which the rollup leaves out.
         claw["permissions.agent.widest_in_force"] = install_widest_in_force(
@@ -642,12 +683,18 @@ def product_answers(agent: Agent, machine: Mapping, roots: Roots, readers: dict)
         preferences = preferences if isinstance(preferences, tuple) else None
         managed = lambda: read_claude_desktop_managed(preferences)  # noqa: E731
         desktop.update(_call(readers, "agent-settings", (_MANAGED,), managed))
-        # Its mode is one install-wide setting (OBS-D11); no rule set is read, so only auto or bypass decides.
+        # Claims HL6: an acceptance dialog is reported; no vendor page says where its answer is kept.
+        desktop[_ACCEPTED] = _unknown("undocumented-by-vendor")
+        desktop.update(_shared_claude_code_settings(machine, home, readers))
+        # The widest mode its sessions record (OBS-D11) over the shared rules. A mode the reader does not know could
+        # be wider than any rule, so the rules do not answer for it.
+        mode = desktop.get(_STARTING)
+        known = not (isinstance(mode, Mapping) and mode.get("value") == "other")
         desktop["permissions.agent.widest_in_force"] = install_widest_in_force(
-            _unknown("no-reader"),
+            desktop[_RULE_SETS],
             agent_id=agent.id,
             version=agent.version,
-            starting_mode=desktop.get("permissions.agent.starting_mode"),
+            starting_mode=mode if known else _unknown("cannot-be-known-from-disk"),
         )
         return desktop
     if agent.id == "antigravity-cli":
@@ -738,14 +785,23 @@ def product_answers(agent: Agent, machine: Mapping, roots: Roots, readers: dict)
     if agent.id == "sculptor":
         tasks, gaps = _listing(default_sculptor_tasks_dir(home), ".json", home)
         named = lambda: read_sculptor_tasks(tasks, observed_at=observed, listing_gaps=gaps)  # noqa: E731
+        gaps_of = getattr(getattr(agent, "install", None), "versions_missing", ())
+        documented = lambda: read_sculptor_permissions(agent.version, version_gaps=gaps_of)  # noqa: E731
+        sculptor = _call(readers, "agent-settings", _SCULPTOR_FIELDS, documented)
         # Claims MD4: no managed-settings location is documented.
-        return {_MANAGED: _unknown("undocumented-by-vendor")} | _call(readers, "transcripts", _TIMED, named)
+        sculptor[_MANAGED] = _unknown("undocumented-by-vendor")
+        return sculptor | _call(readers, "transcripts", _TIMED, named)
     if agent.id == "claude-in-chrome":
         # Every Chromium browser discovery looks in for extensions; the reader reads modified times only (OBS-D21).
         browsers = [home / "Library/Application Support" / store for store in CHROMIUM_STORES]
         ids = next(entry.extension_ids for entry in KNOWN_AGENTS if entry.slug == agent.id)
         storage = lambda: read_claude_in_chrome(browser_dirs=browsers, extension_ids=ids)  # noqa: E731
         # Claims MD2: the admin controls are in the vendor's organisation settings.
-        held = {_MANAGED: _unknown("held-in-vendor-account")}
+        held: dict[str, object] = {_MANAGED: _unknown("held-in-vendor-account")}
+        # Claims D5 and HL2: Skip turns approvals off, unless the organisation's account withholds it (MD2); the mode
+        # in use is on disk in no place the docs name. No acceptance step is documented, so that field is not written.
+        skip = {"value": "yes", "strength": "exact", "basis": ["vendor-documentation"]}
+        held[_BYPASS] = {**skip, "coverage": "partial", "missing": ["held-in-vendor-account"]}
+        held[_STARTING] = _unknown("undocumented-by-vendor")
         return held | _call(readers, "transcripts", _HELD_ELSEWHERE, storage)
     return {}

@@ -668,11 +668,13 @@ def test_product_answers_declares_antigravity_clis_connections_when_the_reader_f
 
 
 # --- Claude Desktop (board 2026-12-07): the reader in the scan, its Code sessions, and the install-wide answer.
-def _desktop(tmp_path: Path, mode: str) -> dict:
+def _desktop(tmp_path: Path, mode: str, shared: str | None = None) -> dict:
     from vigil.registry import Agent, Tri, TriValue
     from vigil.scan._readers import product_answers
 
     machine = _every_product(tmp_path)
+    if shared is not None:
+        (machine["roots"].home / ".claude" / "settings.json").write_text(shared, "utf-8")
     app = machine["roots"].home / "Library" / "Application Support" / "Claude"
     folder = app / "claude-code-sessions" / "account" / "org"
     folder.mkdir(parents=True)
@@ -696,8 +698,9 @@ def test_product_answers_reads_claude_desktop_and_its_install_wide_answer(
 
 @pytest.mark.unhappy
 def test_product_answers_leaves_claude_desktops_in_force_unknown_in_a_narrower_mode(tmp_path: Path) -> None:
-    """In a narrower mode the rules would decide, and Claude Desktop has none Vigil reads: unknown, never narrow."""
-    assert _desktop(tmp_path, "acceptEdits")["permissions.agent.widest_in_force"]["strength"] == "unknown"
+    """In a narrower mode the shared rules decide: with those unreadable, unknown, never narrow."""
+    answers = _desktop(tmp_path, "acceptEdits", shared="{")
+    assert answers["permissions.agent.widest_in_force"]["strength"] == "unknown"
 
 
 @pytest.mark.unhappy

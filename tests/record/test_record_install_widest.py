@@ -523,3 +523,71 @@ def test_rollup_problems_rejects_arbitrary_rollups_with_an_unrecorded_install_mo
     assert problem not in check(line)
     agent["widest_in_force"] = dict(prev, value="no-allow-rules")
     assert problem in check(line)
+
+
+# --- HL1 as amended: Sculptor has no rule sets, and its in-force answer follows its starting mode.
+_UNDOCUMENTED = {"value": None, "strength": "unknown", "reason": "undocumented-by-vendor"}
+
+
+def _sculptor(starting_mode: dict | None, *, running: bool) -> dict:
+    line = spec.example(1)
+    line["ai_agent"].update(uid="sculptor", version="0.42.0")
+    agent = line["permissions"]["agent"]
+    del agent["rule_sets"], agent["widest_configured"]
+    if running:
+        line["run"]["instances"]["value"] = [{"starting_mode": _UNDOCUMENTED, "widest_in_force": _UNDOCUMENTED}]
+    else:
+        del line["run"]["instances"]
+    if starting_mode is not None:
+        agent["starting_mode"] = starting_mode
+    agent["widest_in_force"] = {
+        "value": "bypass-mode",
+        "strength": "likely",
+        "basis": ["vendor-documentation"],
+        "coverage": "partial",
+        "missing": ["not-looked-at", "undocumented-by-vendor"],
+    }
+    return line
+
+
+def _in_force_problems(product: Product, line: dict) -> list[str]:
+    found = product.function("rollup_problems")(line)
+    return [problem for problem in found if problem.startswith("permissions.agent.widest_in_force")]
+
+
+@pytest.mark.happy
+def test_rollup_problems_takes_sculptors_bypass_from_its_starting_mode(product: Product) -> None:
+    assert _in_force_problems(product, _sculptor(_mode("bypass"), running=False)) == []
+
+
+@pytest.mark.happy
+def test_rollup_problems_takes_sculptors_bypass_while_sessions_run(product: Product) -> None:
+    """The format leaves the install's starting mode out while sessions are listed: its outcome still stands."""
+    assert _in_force_problems(product, _sculptor(None, running=True)) == []
+
+
+@pytest.mark.unhappy
+def test_rollup_problems_rejects_sculptors_bypass_without_its_starting_mode(product: Product) -> None:
+    assert _in_force_problems(product, _sculptor(_UNDOCUMENTED, running=False)) != []
+
+
+# --- An install-wide mode is never narrowed by a mode a rule set carries (Claude Desktop over shared settings).
+@pytest.mark.unhappy
+@pytest.mark.parametrize(
+    ("mode", "carried", "value"),
+    [
+        ("bypass", "manual", "bypass-mode"),
+        ("bypass", "auto", "bypass-mode"),
+        ("auto", "accept-edits", "auto-mode"),
+        ("auto", "bypass", "bypass-mode"),
+        ("manual", "bypass", "bypass-mode"),
+        ("manual", "accept-edits", "runs-other-commands"),
+    ],
+)
+def test_install_widest_in_force_takes_the_wider_of_the_install_mode_and_a_rule_sets_mode(
+    product: Product, mode: str, carried: str, value: str
+) -> None:
+    """A wider permission is never reported as narrower: the sessions' mode and the settings' mode both count."""
+    rules = _sets(_set("user", {"runs-other-commands": 1}, mode=carried))
+    answer = product.function("install_widest_in_force")(rules, agent_id="claude-desktop", starting_mode=_mode(mode))
+    assert answer["value"] == value

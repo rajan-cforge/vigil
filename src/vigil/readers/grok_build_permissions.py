@@ -10,6 +10,8 @@ Documented locations and keys (docs/claims.md C1-C3, C6-C7, R11):
   boundaries; unless an explicit on/off setting (`enabled` or `type: "insecure_none"`) is present,
   sandbox on/off state cannot be established from disk (`unknown`/`undocumented-by-vendor`).
 - Team dashboard outranks local files (`managed_settings` is `unknown`/`held-in-vendor-account`).
+- No file or store is named for the in-app run mode (C2), Run Everything and its acceptance included, so
+  `bypass_previously_accepted` is `unknown`/`undocumented-by-vendor`.
 """
 
 from __future__ import annotations
@@ -334,6 +336,7 @@ def read_grok_build_permissions(
             "coverage": "partial",
             "missing": ["held-in-vendor-account"],
         },
+        "permissions.agent.bypass_previously_accepted": _unknown("undocumented-by-vendor"),
         "permissions.agent.sandbox": sandbox_ans,
         "permissions.agent.projects": projects_ans,
         "permissions.agent.rule_sets": rule_sets_ans,

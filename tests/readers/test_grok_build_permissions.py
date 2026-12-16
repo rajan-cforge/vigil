@@ -121,6 +121,11 @@ def test_read_grok_build_permissions_absent_files_give_honest_absence(tmp_path: 
             "coverage": "partial",
             "missing": ["held-in-vendor-account"],
         },
+        "permissions.agent.bypass_previously_accepted": {
+            "value": None,
+            "strength": "unknown",
+            "reason": "undocumented-by-vendor",
+        },
         "permissions.agent.sandbox": {
             "value": None,
             "strength": "unknown",

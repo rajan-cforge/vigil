@@ -3,6 +3,8 @@
 Each task is `~/.sculptor/logs/tasks/tsk_<ULID>.json`; a ULID's first ten characters are its creation time in
 milliseconds, in Crockford's base 32 (case-insensitive). No file is opened: a task file may not even parse (OBS-D22).
 The answers are likely, as a name dates a task's creation, not its every action. Tool uses are not read.
+
+Its permission answers come from the vendor's documentation by installed version (claims HL1); no file is read for them.
 """
 
 from __future__ import annotations
@@ -11,11 +13,15 @@ from collections.abc import Collection, Sequence
 from datetime import datetime
 from pathlib import Path
 
-from vigil.readers._common import _unknown, iso_from_epoch_ms, window_activity
+from vigil.readers._common import _release, _unknown, iso_from_epoch_ms, window_activity
 
 TASKS_RELPATH = Path(".sculptor/logs/tasks")
 _CROCKFORD = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
 _FIELDS = ("activity.active_days", "run.last_active_at", "run.ever_used")
+
+_FIRST_DOCUMENTED = (0, 42, 0)
+"""Claims HL1: the first version whose documentation says its Claude Code harness approves every tool."""
+_PERMISSIONS = ("bypass_available", "starting_mode", "sandbox", "widest_in_force")
 
 
 def default_sculptor_tasks_dir(home: Path) -> Path:
@@ -63,3 +69,33 @@ def read_sculptor_tasks(
         "run.last_active_at": last_active,
         "run.ever_used": _answer("yes" if times else "no", set()),
     }
+
+
+def read_sculptor_permissions(version: object, *, version_gaps: Collection[str] = ()) -> dict[str, object]:
+    """Sculptor's permission answers for the installed version (claims HL1), with why discovery read no version."""
+    release = _release(version)
+    if release is None:
+        reason = "unreadable" if "unreadable" in version_gaps else "cannot-be-known-from-disk"
+        return {f"permissions.agent.{name}": _unknown(reason) for name in _PERMISSIONS}
+    answers: dict[str, object] = {
+        f"permissions.agent.{name}": _unknown("undocumented-by-vendor") for name in _PERMISSIONS
+    }
+    if release >= _FIRST_DOCUMENTED:
+        # The Pi harness's mode is the gap, and no mode is wider; a sandbox of its own is not documented. The widest
+        # configured group is computed from rule sets, and Sculptor has none, so that field is not written.
+        documented = {"strength": "likely", "basis": ["vendor-documentation"]}
+        partial = {**documented, "coverage": "partial"}
+        answers["permissions.agent.bypass_available"] = {**documented, "value": "yes"}
+        answers["permissions.agent.starting_mode"] = {
+            **partial,
+            "value": "bypass",
+            "missing": ["undocumented-by-vendor"],
+            "determined_by": "built-in-default-for-version",
+        }
+        # The in-force answer follows the starting mode; launch flags are not read (record format, "Rule groups").
+        answers["permissions.agent.widest_in_force"] = {
+            **partial,
+            "value": "bypass-mode",
+            "missing": ["not-looked-at", "undocumented-by-vendor"],
+        }
+    return answers

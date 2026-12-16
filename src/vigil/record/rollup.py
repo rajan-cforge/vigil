@@ -31,8 +31,9 @@ CODEX_INSTALL_MODE_PRODUCTS = ("codex-cli", "chatgpt-desktop")
 PRECEDENCE = ("managed", "local", "project", "user-local", "user")
 _MODE_VALUES = {"bypass": "bypass-mode", "auto": "auto-mode"}
 """Install-wide modes whose in-force value no rule can widen."""
-_UNRECORDED_INSTALL_MODE_PRODUCTS = ("claude-desktop", "cursor", "openclaw")
-"""Products whose mode roll-up can use settings that do not establish a matched process's mode."""
+_UNRECORDED_INSTALL_MODE_PRODUCTS = ("claude-desktop", "cursor", "openclaw", "sculptor")
+"""Products whose mode roll-up can use settings, or the vendor's documentation for Sculptor (claims HL1), that do not
+establish a matched process's mode."""
 _PROMPT_FREE = ("auto", "bypass")
 """Settings scopes, highest first (claims K1): the first default mode set among them is the starting mode."""
 
@@ -206,6 +207,9 @@ def install_widest_in_force(
     ignored = _project_modes_ignored(agent_id, version)
     drops = agent_id is None or agent_id == "claude-code"
     widest = min((_context_widest(context, default, ignored, drops) for context in contexts), key=order.index)
+    if isinstance(starting_mode, dict):
+        # A mode a rule set carries never narrows a known install-wide auto or bypass.
+        widest = min(widest, _MODE_VALUES.get(starting_mode["value"], widest), key=order.index)
     strength = max("likely", str(rule_sets.get("strength")), key=_rank)
     return {
         "value": widest,
