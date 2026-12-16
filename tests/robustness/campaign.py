@@ -1,5 +1,10 @@
 """Run the whole hostile campaign once per test session, in forked workers, and keep what each check found.
 
+The parent forks every worker itself, from its main thread, before it has any other thread, and gives each a pipe
+for its result. It waits for all of them against one deadline: a worker that is still running then is killed, and
+a worker that dies or raises is reported by number, so a stuck worker fails the session in minutes instead of
+holding it until CI cancels the job.
+
 The seed scan is observed first: the files it opens, and the public modules that opened each, come from that
 observation alone. Each worker plants its own copy of the seed home, builds the same ordered plan of (file, variant)
 pairs, and runs its share: one whole scan per variant with only that file changed, then the file is put back. The
@@ -12,8 +17,10 @@ import multiprocessing
 import os
 import re
 import sys
+import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from multiprocessing.connection import wait
 from pathlib import Path
 
 from tests.robustness import harness
@@ -29,6 +36,9 @@ from vigil.readers._sqlite import MAX_SQLITE_BYTES
 Allowed = tuple[tuple[re.Pattern[str], re.Pattern[str]], ...]
 _SAMPLE = int(os.environ.get("VIGIL_HARNESS_SAMPLE", "1"))
 """For triage only: run every n-th variant. The default runs them all, and the coverage test fails on a sample."""
+SHARD_SECONDS = int(os.environ.get("VIGIL_HARNESS_SHARD_SECONDS", "480"))
+"""How long the parent waits for every worker. A worker's share takes about five minutes on CI's slowest Python;
+the CI job is cancelled at 15 minutes, so a stuck worker is killed and reported well before that."""
 _SMALL_READERS = {"vigil.readers.credentials.identifiers", "vigil.readers.gemini_cli", "vigil.readers.cursor_cli"}
 _SMALL_READERS |= {"vigil.readers.openclaw"}
 _TRANSCRIPT_READERS = {"vigil.readers.claude_code_transcripts", "vigil.readers.codex"}
@@ -190,6 +200,59 @@ def _shard(base: Path, shard: int, shards: int, allowed: Allowed) -> dict[str, o
     return result
 
 
+def _worker(conn: object, base: Path, shard: int, shards: int, allowed: Allowed) -> None:
+    """A worker process: run its share and send the result, or the type of what it raised (never its text)."""
+    try:
+        message: tuple[str, object] = ("ok", _shard(base, shard, shards, allowed))
+    except BaseException as caught:  # noqa: BLE001 - the parent reports it; the worker has nothing else to do
+        message = ("raised", type(caught).__name__)
+    conn.send(message)
+    conn.close()
+
+
+def run_shards(
+    base: Path, workers: int, allowed: Allowed, *, target: Callable[..., None] = _worker, seconds: int = SHARD_SECONDS
+) -> tuple[list[dict[str, object]], list[str]]:
+    """Fork one process per share and collect their results. A worker still running after `seconds` is killed; a
+    worker that dies or raises gives no result. Each such worker is named in the failures returned."""
+    context = multiprocessing.get_context("fork")
+    pending: dict[object, tuple[int, multiprocessing.process.BaseProcess]] = {}
+    for shard in range(workers):
+        here, there = context.Pipe(duplex=False)
+        process = context.Process(target=target, args=(there, base, shard, workers, allowed), daemon=True)
+        process.start()
+        there.close()
+        pending[here] = (shard, process)
+    results: list[dict[str, object]] = []
+    failures: list[str] = []
+    deadline = time.monotonic() + seconds
+    while pending:
+        ready = wait(list(pending), timeout=max(0.0, deadline - time.monotonic()))
+        if not ready:
+            for shard, process in sorted(pending.values(), key=lambda item: item[0]):
+                process.kill()
+                process.join()
+                failures.append(f"worker {shard} had not finished after {seconds} seconds and was stopped")
+            for conn in pending:
+                conn.close()
+            break
+        for conn in ready:
+            shard, process = pending.pop(conn)
+            try:
+                status, value = conn.recv()
+            except EOFError:
+                status, value = "died", None
+            conn.close()
+            process.join()
+            if status == "ok":
+                results.append(value)
+            elif status == "raised":
+                failures.append(f"worker {shard} raised {value}")
+            else:
+                failures.append(f"worker {shard} ended without a result (exit code {process.exitcode})")
+    return results, sorted(failures)
+
+
 def run_campaign(base: Path, allowed: Allowed) -> Campaign:
     """Observe the seed scan, then run every variant of every opened file across forked workers."""
     seed = build_seed_home(base / "seed")
@@ -200,8 +263,8 @@ def run_campaign(base: Path, allowed: Allowed) -> Campaign:
     campaign = Campaign({relative(path): modules for path, modules in first.opened.items()}, probed, plan, [])
     campaign.seed_problems = harness.validator_problems(first)
     workers = int(os.environ.get("VIGIL_HARNESS_WORKERS", "0")) or min(8, os.cpu_count() or 2)
-    with multiprocessing.get_context("fork").Pool(workers) as pool:
-        results = pool.starmap(_shard, [(base, shard, workers, allowed) for shard in range(workers)])
+    results, failures = run_shards(base, workers, allowed)
+    campaign.check1 += failures
     for result in results:
         if result["plan"] != len(plan):
             campaign.check1.append("a worker built a different plan from the observed one")

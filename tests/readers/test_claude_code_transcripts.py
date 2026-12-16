@@ -329,7 +329,7 @@ def test_read_claude_code_transcripts_counts_all_shell_programs_and_file_credent
         "window_days": 7,
     }
 
-    # Exact-only file-tool credential paths (including input before name & non-string path skipped cleanly)
+    # Exact-only file-tool credential paths (including input before name, and a path that is not text)
     fproj = tmp_path / "file-projects" / "p1"
     _write_jsonl(
         fproj / "files.jsonl",
@@ -381,7 +381,10 @@ def test_read_claude_code_transcripts_counts_all_shell_programs_and_file_credent
         ],
         "strength": "exact",
         "basis": ["transcript"],
-        "coverage": "complete",
+        # Changed 2026-12-15 (review of #143): the Read use f4 has a `file_path` that is not text, so what it used
+        # is not known. It is counted as before; the answer is partial with an unreadable gap, no longer complete.
+        "coverage": "partial",
+        "missing": ["unreadable"],
         "window_days": 7,
     }
 
@@ -735,4 +738,48 @@ def test_read_claude_code_transcripts_records_a_shell_tool_input_that_is_not_a_m
     answers = read_claude_code_transcripts(transcripts_dir=tmp_path / "projects", observed_at=NOW)
     assert answers["activity.tool_uses"]["value"] == {"shell": 2}
     assert answers["credentials.used"]["coverage"] == "partial"
+    assert answers["credentials.used"]["missing"] == ["unreadable"]
+
+
+@pytest.mark.unhappy
+@pytest.mark.parametrize(
+    ("name", "tool_input", "kind"),
+    [
+        ("Bash", {"command": 7}, "shell"),
+        ("Read", {"file_path": ["x"]}, "file-read"),
+        ("Edit", {"path": {}}, "file-edit"),
+    ],
+)
+def test_read_claude_code_transcripts_records_a_command_or_path_of_the_wrong_type(
+    tmp_path: Path, name: str, tool_input: dict, kind: str
+) -> None:
+    """Aligned with the shared argument scanner (review of #143): a tool use whose command or path inside its input
+    map is not text is still counted, and what it used is an unreadable gap, not a use with no credential."""
+    good = {"type": "tool_use", "id": "t1", "name": name, "input": {"command": "ls", "file_path": "notes.txt"}}
+    bad = {"type": "tool_use", "id": "t2", "name": name, "input": tool_input}
+    lines = [
+        {"type": "assistant", "timestamp": "2026-12-03T10:00:00.000Z", "message": {"content": [block]}}
+        for block in (good, bad)
+    ]
+    _write_jsonl(tmp_path / "projects" / "-work-fixture" / "session.jsonl", lines)
+    answers = read_claude_code_transcripts(transcripts_dir=tmp_path / "projects", observed_at=NOW)
+    assert answers["activity.tool_uses"]["value"] == {kind: 2}
+    assert answers["credentials.used"]["coverage"] == "partial"
+    assert answers["credentials.used"]["missing"] == ["unreadable"]
+
+
+@pytest.mark.happy
+def test_read_claude_code_transcripts_keeps_a_credential_path_beside_an_unread_one(tmp_path: Path) -> None:
+    """A read tool whose `file_path` names a credential location and whose `path` is not text: the credential is
+    counted, and the unread path is an unreadable gap beside it."""
+    block = {
+        "type": "tool_use",
+        "id": "t1",
+        "name": "Read",
+        "input": {"file_path": "/work/.aws/credentials", "path": 7},
+    }
+    line = {"type": "assistant", "timestamp": "2026-12-03T10:00:00.000Z", "message": {"content": [block]}}
+    _write_jsonl(tmp_path / "projects" / "-work-fixture" / "session.jsonl", [line])
+    answers = read_claude_code_transcripts(transcripts_dir=tmp_path / "projects", observed_at=NOW)
+    assert answers["credentials.used"]["value"]
     assert answers["credentials.used"]["missing"] == ["unreadable"]
