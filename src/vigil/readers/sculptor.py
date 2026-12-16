@@ -21,7 +21,7 @@ _FIELDS = ("activity.active_days", "run.last_active_at", "run.ever_used")
 
 _FIRST_DOCUMENTED = (0, 42, 0)
 """Claims HL1: the first version whose documentation says its Claude Code harness approves every tool."""
-_PERMISSIONS = ("bypass_available", "starting_mode", "sandbox", "widest_configured")
+_PERMISSIONS = ("bypass_available", "starting_mode", "sandbox", "widest_in_force")
 
 
 def default_sculptor_tasks_dir(home: Path) -> Path:
@@ -81,9 +81,21 @@ def read_sculptor_permissions(version: object, *, version_gaps: Collection[str] 
         f"permissions.agent.{name}": _unknown("undocumented-by-vendor") for name in _PERMISSIONS
     }
     if release >= _FIRST_DOCUMENTED:
-        # Starting mode and sandbox stay undocumented: they depend on the harness, and the Pi harness's are not given.
-        documented = {"value": "yes", "strength": "likely", "basis": ["vendor-documentation"]}
-        answers["permissions.agent.bypass_available"] = documented
-        # HL1 rules bypass-mode here, but the record format's widest_configured holds rule groups, never a mode.
-        answers["permissions.agent.widest_configured"] = _unknown("no-reader")
+        # The Pi harness's mode is the gap, and no mode is wider; a sandbox of its own is not documented. The widest
+        # configured group is computed from rule sets, and Sculptor has none, so that field is not written.
+        documented = {"strength": "likely", "basis": ["vendor-documentation"]}
+        partial = {**documented, "coverage": "partial"}
+        answers["permissions.agent.bypass_available"] = {**documented, "value": "yes"}
+        answers["permissions.agent.starting_mode"] = {
+            **partial,
+            "value": "bypass",
+            "missing": ["undocumented-by-vendor"],
+            "determined_by": "built-in-default-for-version",
+        }
+        # The in-force answer follows the starting mode; launch flags are not read (record format, "Rule groups").
+        answers["permissions.agent.widest_in_force"] = {
+            **partial,
+            "value": "bypass-mode",
+            "missing": ["not-looked-at", "undocumented-by-vendor"],
+        }
     return answers

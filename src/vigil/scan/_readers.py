@@ -120,7 +120,7 @@ _GEMINI_FIELDS += ("permissions.agent.rule_sets", "permissions.agent.sandbox", "
 _GEMINI_FIELDS += ("permissions.agent.widest_configured", "run.ever_used", "run.last_active_at")
 _GEMINI_FIELDS += ("permissions.agent.managed_settings",)
 _OAUTH_FILE = Path(".gemini/oauth_creds.json")
-_SCULPTOR_FIELDS = (_BYPASS, _STARTING, "permissions.agent.sandbox", "permissions.agent.widest_configured")
+_SCULPTOR_FIELDS = (_BYPASS, _STARTING, "permissions.agent.sandbox", "permissions.agent.widest_in_force")
 _DESKTOP_FIELDS = ("connections.tool_servers", "credentials.in_settings", "permissions.agent.bypass_available")
 _DESKTOP_FIELDS += ("connections.remote_control", "connections.account_connectors", "permissions.agent.starting_mode")
 _DESKTOP_FIELDS += ("permissions.agent.browser_mode", "permissions.agent.network_domains", "connections.browser_tools")
@@ -533,12 +533,26 @@ def _project_gaps_to(answers: dict[str, object], fields: Sequence[str], gaps: ob
 
 
 _SHARED_FIELDS = (_RULE_SETS, "permissions.agent.widest_configured")
+_SANDBOX = "permissions.agent.sandbox"
 
 
-def _shared_claude_code_rules(machine: Mapping, home: Path, readers: dict) -> dict[str, object]:
-    """Claude Desktop's rule sets: its Code tab runs on Claude Code's settings (the owner's applicability table,
-    2026-12-14). Likely at best, as the rules are read but no claims row quotes the vendor on the sharing. Read
-    whether or not Claude Code itself is installed; project discovery's gaps are kept."""
+def _claude_code_modes(machine: Mapping, home: Path) -> Mapping[str, object]:
+    """The modes reader on Claude Code's settings, for Claude Code and for Claude Desktop, which shares them."""
+    managed = machine.get("claude_code_managed_settings")
+    _managed, user, remote = default_claude_code_mode_paths(home)
+    return read_claude_code_modes(
+        managed_path=managed if isinstance(managed, Path) else None,
+        user_path=user,
+        project_dirs=machine.get("project_dirs"),
+        remote_managed_path=remote,
+    )
+
+
+def _shared_claude_code_settings(machine: Mapping, home: Path, readers: dict) -> dict[str, object]:
+    """Claude Desktop's rule sets and sandbox: its Code tab reads Claude Code's settings files (claims DS1). The vendor
+    states it for the rules, which keep their strength; the sandbox is inferred, so likely at best, and Cowork's VM is
+    not counted (DS2). Desktop's bypass answers are its own. Read whether or not Claude Code itself is installed;
+    project discovery's gaps are kept."""
     managed = machine.get("claude_code_managed_settings")
     rules = lambda: read_claude_code_rules(  # noqa: E731 - one call, named for _call
         managed_path=managed if isinstance(managed, Path) else None,
@@ -548,11 +562,12 @@ def _shared_claude_code_rules(machine: Mapping, home: Path, readers: dict) -> di
     )
     found = _call(readers, "agent-settings", _SHARED_FIELDS, rules)
     answers = {field: found[field] for field in _SHARED_FIELDS}
-    for field, answer in answers.items():
-        if isinstance(answer, Mapping) and answer.get("strength") != "unknown":
-            answers[field] = {**answer, "strength": "likely"}
-    _project_gaps_to(answers, _SHARED_FIELDS, machine.get("project_gaps"))
-    shared = {"value": ["claude-code"], "strength": "likely", "basis": ["registry"], "coverage": "complete"}
+    sandbox = _call(readers, "agent-settings", (_SANDBOX,), lambda: _claude_code_modes(machine, home))[_SANDBOX]
+    if isinstance(sandbox, Mapping) and sandbox.get("strength") != "unknown":
+        sandbox = {**sandbox, "strength": "likely"}
+    answers[_SANDBOX] = sandbox
+    _project_gaps_to(answers, (*_SHARED_FIELDS, _SANDBOX), machine.get("project_gaps"))
+    shared = {"value": ["claude-code"], "strength": "exact", "basis": ["registry"], "coverage": "complete"}
     return {**answers, "permissions.agent.shared_settings_with": shared}
 
 
@@ -563,14 +578,8 @@ def product_answers(agent: Agent, machine: Mapping, roots: Roots, readers: dict)
     if agent.id == "claude-code":
         managed = machine.get("claude_code_managed_settings")
         managed_mcp = machine.get("claude_code_managed_mcp")
-        _managed, user, remote = default_claude_code_mode_paths(home)
         _mm, _ms, user_state, user_settings, remote_settings, plugins_dir = default_claude_code_connection_paths(home)
-        modes = lambda: read_claude_code_modes(  # noqa: E731 - one call, named for _call
-            managed_path=managed if isinstance(managed, Path) else None,
-            user_path=user,
-            project_dirs=machine.get("project_dirs"),
-            remote_managed_path=remote,
-        )
+        modes = lambda: _claude_code_modes(machine, home)  # noqa: E731 - one call, named for _call
         connections = lambda: read_claude_code_connections(  # noqa: E731 - one call, named for _call
             managed_mcp_path=managed_mcp if isinstance(managed_mcp, Path) else None,
             managed_settings_path=managed if isinstance(managed, Path) else None,
@@ -676,7 +685,7 @@ def product_answers(agent: Agent, machine: Mapping, roots: Roots, readers: dict)
         desktop.update(_call(readers, "agent-settings", (_MANAGED,), managed))
         # Claims HL6: an acceptance dialog is reported; no vendor page says where its answer is kept.
         desktop[_ACCEPTED] = _unknown("undocumented-by-vendor")
-        desktop.update(_shared_claude_code_rules(machine, home, readers))
+        desktop.update(_shared_claude_code_settings(machine, home, readers))
         # The widest mode its sessions record (OBS-D11) over the shared rules. A mode the reader does not know could
         # be wider than any rule, so the rules do not answer for it.
         mode = desktop.get(_STARTING)
@@ -779,10 +788,6 @@ def product_answers(agent: Agent, machine: Mapping, roots: Roots, readers: dict)
         gaps_of = getattr(getattr(agent, "install", None), "versions_missing", ())
         documented = lambda: read_sculptor_permissions(agent.version, version_gaps=gaps_of)  # noqa: E731
         sculptor = _call(readers, "agent-settings", _SCULPTOR_FIELDS, documented)
-        # Claims HL1: bypass from its first documented version; before it, unknown for the starting mode's reason.
-        sculptor["permissions.agent.widest_in_force"] = install_widest_in_force(
-            sculptor[_STARTING], agent_id=agent.id, version=agent.version
-        )
         # Claims MD4: no managed-settings location is documented.
         sculptor[_MANAGED] = _unknown("undocumented-by-vendor")
         return sculptor | _call(readers, "transcripts", _TIMED, named)

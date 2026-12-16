@@ -31,8 +31,9 @@ CODEX_INSTALL_MODE_PRODUCTS = ("codex-cli", "chatgpt-desktop")
 PRECEDENCE = ("managed", "local", "project", "user-local", "user")
 _MODE_VALUES = {"bypass": "bypass-mode", "auto": "auto-mode"}
 """Install-wide modes whose in-force value no rule can widen."""
-_UNRECORDED_INSTALL_MODE_PRODUCTS = ("claude-desktop", "cursor", "openclaw")
-"""Products whose mode roll-up can use settings that do not establish a matched process's mode."""
+_UNRECORDED_INSTALL_MODE_PRODUCTS = ("claude-desktop", "cursor", "openclaw", "sculptor")
+"""Products whose mode roll-up can use settings, or the vendor's documentation for Sculptor (claims HL1), that do not
+establish a matched process's mode."""
 _PROMPT_FREE = ("auto", "bypass")
 """Settings scopes, highest first (claims K1): the first default mode set among them is the starting mode."""
 
@@ -125,12 +126,6 @@ def _version(version: object) -> tuple[int, ...] | None:
     return tuple(int(part) for part in parts.groups()) if parts else None
 
 
-def _documented_bypass(agent_id: object, version: object) -> bool:
-    """Claims HL1: from 0.42.0 Sculptor's Claude Code harness approves every tool; nothing documents it earlier."""
-    found = _version(version)
-    return agent_id == "sculptor" and found is not None and found >= (0, 42, 0)
-
-
 def _project_modes_ignored(agent_id: object, version: object) -> bool:
     """Claims R6: from Claude Code v2.1.257, auto and bypassPermissions in project or local settings do not take
     effect; the entry is skipped and the next scope decides. Before that version, or with none known, they count."""
@@ -172,18 +167,7 @@ def install_widest_in_force(
     defaults) passes its starting_mode answer: it is every context's mode, and unknown when it is unknown, since it
     could be bypass. When that mode is bypass or auto, it decides even if the rule sets are unknown. The modes'
     dropped rules (claims R5) are Claude Code's; no row says another product drops any.
-
-    Sculptor's answer is its vendor's documentation (claims HL1), whatever its starting mode: its Pi harness is the
-    gap, and no value is wider.
     """
-    if _documented_bypass(agent_id, version):
-        return {
-            "value": "bypass-mode",
-            "strength": "likely",
-            "basis": ["vendor-documentation"],
-            "coverage": "partial",
-            "missing": ["not-looked-at", "undocumented-by-vendor"],
-        }
     mode_gaps: list[str] = []
     if starting_mode is not None:
         mode = starting_mode.get("value") if isinstance(starting_mode, dict) else None
